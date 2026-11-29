@@ -607,6 +607,21 @@ the native screens.
   Ops One kept for the large ring numeral, body/inputs in Outfit. Checked for
   overflow at 360px on every section.
 
+- ✅ **13.13** Filters, Settings and notifications (Nov 2026). **Knowledge and
+  Library** replace their stacked pill rows with one **Filter** button and a
+  shop-style sheet (`ui/FilterSheet.tsx`: multi-select facets, sort, Reset
+  all, "Show N results", removable chips; bottom sheet on a phone, popover on
+  desktop; memoised filtering). **Settings**: sections open with a smooth
+  height reveal, a real time-zone picker with "Use device time zone", switch
+  rows, Mail account cards with a confirm step on Disconnect, verbose helper
+  text and the VAPID block removed, clearance above the bottom nav; Storage's
+  Export now really saves the PDF, and cloud moves show *soon* instead of
+  failing. **Notifications**: the quick panel shows unread cards you swipe
+  left/right (or tick) to mark read (`notifications/NotificationCard.tsx`,
+  framer-motion drag); Settings → Notifications holds the full history with
+  Mark all read and Clear read (`DELETE /notifications`, read rows only — no
+  migration).
+
 ### ⬜ Phase 14 — Everything you read, searchable
 **Goal: ask "what have I read about attention?" and get an answer out of your
 own books and episodes.** The extraction is done and the data sits unused.

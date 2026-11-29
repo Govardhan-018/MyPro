@@ -87,6 +87,7 @@ describe('sort and search', () => {
     expect(sortGroups(groups, 'recent').map((g) => g.title)).toEqual(['Atlas', 'Zen', 'Unsorted']);
     expect(sortGroups(groups, 'az').map((g) => g.title)).toEqual(['Atlas', 'Zen', 'Unsorted']);
     expect(sortGroups(groups, 'count')[0].title).toBe('Atlas');
+    expect(sortGroups(groups, 'oldest').map((g) => g.title)).toEqual(['Zen', 'Atlas', 'Unsorted']);
   });
 
   it('matches a group by title (all entries) or by entry text (only those)', () => {

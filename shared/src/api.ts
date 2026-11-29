@@ -351,6 +351,8 @@ export function createApi(
       list: (unread = false) => get<NotificationRow[]>('/notifications', { unread }),
       markRead: (id: string) => patch(`/notifications/${id}/read`),
       markAllRead: () => patch('/notifications/read-all'),
+      /** Delete the read ones; unread notifications are kept. */
+      clearRead: () => del('/notifications'),
     },
 
     devices: {

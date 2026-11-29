@@ -173,13 +173,14 @@ export function groupKnowledge(entries: KnowledgeEntry[]): KnowledgeGroup[] {
   });
 }
 
-export type GroupSort = 'recent' | 'az' | 'count';
+export type GroupSort = 'recent' | 'oldest' | 'az' | 'count';
 
 /** Sort groups; "Unsorted" always goes last. */
 export function sortGroups(groups: KnowledgeGroup[], sort: GroupSort): KnowledgeGroup[] {
   const ordered = [...groups].sort((a, b) => {
     if (sort === 'az') return a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
     if (sort === 'count') return b.entries.length - a.entries.length || b.lastAt - a.lastAt;
+    if (sort === 'oldest') return a.lastAt - b.lastAt || a.title.localeCompare(b.title);
     return b.lastAt - a.lastAt || a.title.localeCompare(b.title);
   });
   return [

@@ -9,7 +9,6 @@ import {
   Download,
   FileText,
   Info,
-  RefreshCw,
   Sparkles,
   Upload,
   X,
@@ -24,6 +23,7 @@ import {
   formatBytes,
   performSupabaseUpload,
   getPdfLocally,
+  getPdfBlobByAnyKey,
   deletePdfLocally,
 } from "../../utils/pdfStorage";
 
@@ -147,23 +147,25 @@ export function StorageSyncView({
     }
   };
 
-  // Manual Re-sync action
-  const handleSyncNow = (book: LibraryItem) => {
-    setSyncingTitle(book.title);
-    setSyncProgress(0);
-    performSupabaseUpload(
-      book.pdfFileName || `${book.title}.pdf`,
-      book.fileSizeBytes || 0,
-      (pct) => setSyncProgress(pct),
-    )
-      .then(() => {
-        onUpdateBookStorage(book.title, "sync", "synced", "Just now");
-        triggerToast(`“${book.title}” synchronized.`);
-      })
-      .catch((error: unknown) => {
-        triggerToast(error instanceof Error ? error.message : "Could not sync this PDF.");
-      })
-      .finally(() => setSyncingTitle(null));
+  /**
+   * Save the PDF held on this device to the downloads folder. It used to show
+   * an "Exporting…" message and export nothing.
+   */
+  const exportPdf = async (book: LibraryItem) => {
+    const blob = await getPdfBlobByAnyKey([book.id, book.indexedDbKey, book.title]).catch(() => null);
+    if (!blob) {
+      triggerToast(`There’s no copy of “${book.title}” on this device to export.`);
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = book.pdfFileName || `${book.title}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    triggerToast(`“${book.title}” saved to your downloads.`);
   };
 
   const cloudLimitBytes = 5 * 1024 * 1024 * 1024; // 5 GB Supabase Free Tier
@@ -343,7 +345,9 @@ export function StorageSyncView({
                       </span>
                       <small className="last-sync-time">
                         {isCloud
-                          ? `Last synced ${book.lastSyncedAt || "Today, 11:30 AM"}`
+                          ? book.lastSyncedAt
+                            ? `Last synced ${book.lastSyncedAt}`
+                            : "Not synced yet"
                           : "No cloud upload"}
                       </small>
                     </div>
@@ -363,31 +367,22 @@ export function StorageSyncView({
                         <HardDrive size={14} />
                         <span>Move to Local</span>
                       </button>
-                      <button
-                        type="button"
-                        className="storage-action-btn sync-btn"
-                        onClick={() => handleSyncNow(book)}
-                        title="Re-sync reading progress with Supabase"
-                      >
-                        <RefreshCw size={13} />
-                      </button>
+
                     </>
                   ) : (
-                    <button
-                      type="button"
-                      className="storage-action-btn move-btn cloud-promote"
-                      onClick={() => promptStorageChange(book, "sync")}
-                      title="Upload PDF to your private Supabase vault"
-                    >
+                    /* Cloud storage for PDFs doesn't exist yet, so this can only
+                       say so — it used to be a button that always failed. */
+                    <span className="storage-action-btn storage-soon" title="Cloud storage for PDFs isn’t available yet">
                       <Cloud size={14} />
-                      <span>Move to Cloud</span>
-                    </button>
+                      <span>Cloud · soon</span>
+                    </span>
                   )}
                   <button
                     type="button"
                     className="storage-action-btn download-btn"
-                    onClick={() => triggerToast(`Exporting “${book.title}” PDF to your downloads folder.`)}
-                    title="Download a local PDF copy"
+                    onClick={() => void exportPdf(book)}
+                    title="Save this PDF to your downloads"
+                    aria-label={`Export ${book.title} PDF`}
                   >
                     <Download size={14} />
                   </button>

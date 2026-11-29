@@ -722,7 +722,7 @@ channels: `push | telegram | email | in_app`. Full field table in `backend/READM
 /api/v1/tasks                            GET/POST/PATCH/DELETE
 /api/v1/health/records                   GET/POST/PATCH/DELETE  (requires grant)
 /api/v1/health/grant                     GET/POST/DELETE
-/api/v1/notifications                    GET/PATCH     (+ /read-all, /:id/read)
+/api/v1/notifications                    GET/PATCH/DELETE (+ /read-all, /:id/read; DELETE clears read ones)
 /api/v1/devices                          GET/POST/DELETE
     /unregister                          POST          (withdraw by token)
     /channels                            GET/POST

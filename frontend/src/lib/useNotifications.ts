@@ -30,6 +30,8 @@ export interface NotificationsState {
   dismiss: (id: string) => void;
   markRead: (id: string) => Promise<void>;
   markAllRead: () => Promise<void>;
+  /** Delete the read notifications (unread ones stay). */
+  clearRead: () => Promise<void>;
   reload: () => void;
 }
 
@@ -131,6 +133,15 @@ export function useNotifications(enabled: boolean): NotificationsState {
     }
   }, [load]);
 
+  const clearRead = useCallback(async () => {
+    setItems((current) => current.filter((item) => !item.read_at));
+    try {
+      await api.notifications.clearRead();
+    } catch {
+      void load();
+    }
+  }, [load]);
+
   return {
     items,
     unread: items.filter((item) => !item.read_at).length,
@@ -139,6 +150,7 @@ export function useNotifications(enabled: boolean): NotificationsState {
     dismiss,
     markRead,
     markAllRead,
+    clearRead,
     reload: () => void load(),
   };
 }

@@ -61,6 +61,8 @@ export type LibraryItem = {
   status: "In Progress" | "Completed" | "Want to Read" | "Favorites" | string;
   progress: number; // 0-100 percentage
   accessed: string;
+  /** When it was last opened (ISO), for sorting; `accessed` is its label. */
+  accessedAt?: string;
   tone: string;
   image: string;
   // Book specific properties

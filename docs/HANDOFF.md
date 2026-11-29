@@ -6,6 +6,12 @@ What the last session changed. `docs/PHASES.md` is the durable plan and
 
 ## Latest session — mobile UI overhaul (branch `claude/tender-pasteur-hyrku4`)
 
+**Latest follow-up — filters, Settings, notifications** (PHASES 13.13),
+committed on `main` locally, not pushed. One Filter sheet for Knowledge and
+Library; Settings rebuilt (time-zone picker, switches, mail cards, history);
+swipe-to-read notification cards; `DELETE /notifications` on render clears
+read notifications (needs a render deploy; no migration). Frontend suite 78.
+
 **Follow-up in the same session — typography and the reader** (PHASES 13.12):
 bundled fonts with distinct roles (`lib/fonts.ts`; no more Google Fonts
 request), a reader Typeface picker, and fixes for three reader settings that

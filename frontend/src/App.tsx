@@ -24,6 +24,9 @@ import {
   Quote,
   CalendarDays,
   Check,
+  CheckCheck,
+  LocateFixed,
+  RefreshCw,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -51,9 +54,7 @@ import {
   Save,
   Send,
   Settings,
-  SlidersHorizontal,
   Sparkles,
-  Star,
   StickyNote,
   Stethoscope,
   Thermometer,
@@ -84,8 +85,20 @@ import { CapabilityReadout } from "./components/assistant/CapabilityReadout";
 import { WatchingPanel } from "./components/assistant/WatchingPanel";
 import { ResultBlocks } from "./components/assistant/ResultBlocks";
 import { QuoteCard } from "./components/QuoteCard";
+import {
+  NotificationHistoryItem,
+  SwipeNotificationCard,
+} from "./components/notifications/NotificationCard";
 import { BookCover } from "./components/library/BookCover";
 import { ConcentricRings } from "./components/ui/ConcentricRings";
+import {
+  ActiveFilterChips,
+  FilterButton,
+  FilterSheet,
+  activeFilterCount,
+  type Facet,
+  type FilterValue,
+} from "./components/ui/FilterSheet";
 import { usePreference } from "./lib/preferences";
 import { CalendarView } from "./components/calendar/CalendarView";
 import { useAgenda, dayOrder } from "./lib/useAgenda";
@@ -100,6 +113,7 @@ import {
   forgetAgentBase,
   gmailScopesGrantSend,
   NOTIFICATION_VIEW_NAMES,
+  type NotificationRow,
   type AgentTurnSummary,
   type DisplayBlock,
   type AssistantSettingsRow,
@@ -1706,11 +1720,10 @@ function LibraryView({
   showingSaved?: boolean;
 }) {
   const offlineBooks = useOfflineBooks();
-  const categories = ["All", "Books", "Podcasts", "Articles", "Notes"] as const;
-  const filters = ["All", "In Progress", "Completed", "Want to Read", "Favorites"] as const;
-  const [category, setCategory] = useState<(typeof categories)[number]>("All");
-  const [filter, setFilter] = useState<(typeof filters)[number]>("All");
   const [query, setQuery] = useState("");
+  // Format, status and sort in one value, edited in the Filter sheet.
+  const [filters, setFilters] = useState<FilterValue>(LIBRARY_DEFAULTS);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [addType, setAddType] = useState<AddKind>("Digital Book");
   /** The PDF picked in the add form, kept until the item exists to key it by. */
@@ -1841,8 +1854,8 @@ function LibraryView({
     setShowAdd(false);
     pendingPdfRef.current = null;
     setForm(emptyAddForm);
-    setCategory("All");
-    setFilter("All");
+    // Clear filters so the new item is visible.
+    setFilters(LIBRARY_DEFAULTS);
     setQuery("");
     setToast(`“${title}” added to your library`);
     await request(2600);
@@ -1855,16 +1868,72 @@ function LibraryView({
     if (!showSearch) setQuery("");
   }, [showSearch]);
 
-  const visibleItems = libraryItems.filter((item) => {
-    const matchesCategory = category === "All" || item.type === category;
-    const matchesFilter =
-      filter === "All" ||
-      item.status === filter ||
-      (filter === "Completed" && item.progress === 100) ||
-      (filter === "Favorites" && item.status === "Favorites");
-    const searchText = `${item.title} ${item.creator} ${item.type}`.toLowerCase();
-    return matchesCategory && matchesFilter && searchText.includes(query.toLowerCase());
-  });
+  /** What a filter value shows, sorted. Memoised so typing stays instant. */
+  const itemsFor = useCallback(
+    (value: FilterValue) => {
+      const formats = value.format ?? [];
+      const statuses = value.status ?? [];
+      const q = query.toLowerCase();
+      const matched = libraryItems.filter((item) => {
+        if (formats.length && !formats.includes(item.type)) return false;
+        if (
+          statuses.length &&
+          !statuses.some(
+            (status) => item.status === status || (status === "Completed" && item.progress === 100),
+          )
+        )
+          return false;
+        return `${item.title} ${item.creator} ${item.type}`.toLowerCase().includes(q);
+      });
+      const sortBy = (value.sort ?? [])[0] ?? "opened";
+      const opened = (item: LibraryItem) => (item.accessedAt ? Date.parse(item.accessedAt) : 0);
+      return [...matched].sort((a, b) =>
+        sortBy === "title"
+          ? a.title.localeCompare(b.title, undefined, { sensitivity: "base" })
+          : sortBy === "progress"
+            ? b.progress - a.progress || a.title.localeCompare(b.title)
+            : opened(b) - opened(a) || a.title.localeCompare(b.title),
+      );
+    },
+    [libraryItems, query],
+  );
+  const visibleItems = useMemo(() => itemsFor(filters), [itemsFor, filters]);
+  const countOf = (predicate: (item: LibraryItem) => boolean) => libraryItems.filter(predicate).length;
+  const libraryFacets: Facet[] = [
+    {
+      id: "format",
+      label: "Format",
+      mode: "multi",
+      options: ["Books", "Podcasts", "Articles", "Notes"].map((type) => ({
+        id: type,
+        label: type,
+        count: countOf((item) => item.type === type),
+      })),
+    },
+    {
+      id: "status",
+      label: "Progress",
+      mode: "multi",
+      options: ["In Progress", "Completed", "Want to Read", "Favorites"].map((status) => ({
+        id: status,
+        label: status,
+        count: countOf(
+          (item) => item.status === status || (status === "Completed" && item.progress === 100),
+        ),
+      })),
+    },
+    {
+      id: "sort",
+      label: "Sort by",
+      mode: "single",
+      options: [
+        { id: "opened", label: "Last opened" },
+        { id: "title", label: "Title (A–Z)" },
+        { id: "progress", label: "Completion %" },
+      ],
+    },
+  ];
+  const countLibrary = useCallback((value: FilterValue) => itemsFor(value).length, [itemsFor]);
 
   // The toolbar advertised ⌘K; nothing listened for it until now.
   const searchRef = useRef<HTMLInputElement>(null);
@@ -1916,46 +1985,38 @@ function LibraryView({
       )}
       <SyncStatus showingSaved={showingSaved} />
 
-      <div className={`library-toolbar ${showSearch ? "" : "no-search"}`}>
-        {showSearch && (
-          <label className="library-search">
-            <Search size={17} />
-            <input
-              ref={searchRef}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search your library"
-            />
-            <kbd>⌘ K</kbd>
-          </label>
-        )}
-        <div className="library-categories" role="tablist" aria-label="Library categories">
-          {categories.map((item) => (
-            <button
-              className={category === item ? "active" : ""}
-              onClick={() => setCategory(item)}
-              role="tab"
-              aria-selected={category === item}
-              key={item}
-            >
-              {item}
-            </button>
-          ))}
+      <div className={`library-toolbar filter-toolbar ${showSearch ? "" : "no-search"}`}>
+        <div className="filter-row">
+          {showSearch ? (
+            <label className="library-search">
+              <Search size={17} />
+              <input
+                ref={searchRef}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search your library"
+              />
+              <kbd>⌘ K</kbd>
+            </label>
+          ) : (
+            <span className="filter-row-label">
+              {visibleItems.length} of {libraryItems.length} {libraryItems.length === 1 ? "item" : "items"}
+            </span>
+          )}
+          <FilterButton count={activeFilterCount(filters, LIBRARY_DEFAULTS)} onClick={() => setFilterOpen(true)} />
         </div>
-        <div className="library-filters">
-          <SlidersHorizontal size={14} />
-          {filters.map((item) => (
-            <button
-              className={filter === item ? "active" : ""}
-              onClick={() => setFilter(item)}
-              key={item}
-            >
-              {item === "Favorites" && <Star size={11} />}
-              {item}
-            </button>
-          ))}
-        </div>
+        <ActiveFilterChips facets={libraryFacets} value={filters} defaults={LIBRARY_DEFAULTS} onChange={setFilters} />
       </div>
+      <FilterSheet
+        open={filterOpen}
+        title="Filter library"
+        facets={libraryFacets}
+        value={filters}
+        defaults={LIBRARY_DEFAULTS}
+        countFor={countLibrary}
+        onApply={setFilters}
+        onClose={() => setFilterOpen(false)}
+      />
 
       <div className="library-groups">
         {[
@@ -2426,6 +2487,12 @@ function sourceLocation(entry: KnowledgeEntry): string {
   return hours ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
 }
 
+/** Library filters at rest: every format and status, last opened first. */
+const LIBRARY_DEFAULTS: FilterValue = { format: [], status: [], sort: ["opened"] };
+
+/** Knowledge filters at rest: every kind, every source, newest first. */
+const KNOWLEDGE_DEFAULTS: FilterValue = { kind: [], source: [], sort: ["recent"] };
+
 const knowledgeTabs: { id: "All" | KnowledgeKind; label: string; icon: typeof BookOpen }[] = [
   { id: "All", label: "All", icon: ClipboardList },
   { id: "Note", label: "Notes", icon: StickyNote },
@@ -2443,8 +2510,13 @@ function KnowledgeView({
   items: LibraryItem[];
   onJumpToSource: (title: string, page: number) => void;
 }) {
-  const [tab, setTab] = useState<"All" | KnowledgeKind>("All");
   const [query, setQuery] = useState("");
+  // Every filter in one value, edited in the Filter sheet (kind, source, sort).
+  const [filters, setFilters] = useState<FilterValue>(KNOWLEDGE_DEFAULTS);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const kinds = filters.kind ?? [];
+  const sources = filters.source ?? [];
+  const sort = ((filters.sort ?? [])[0] ?? "recent") as GroupSort;
   const [deleted, setDeleted] = useState<Set<string>>(new Set());
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -2578,38 +2650,92 @@ function KnowledgeView({
   // Grouped by source (book / episode / article), derived — never stored.
   const groups = useMemo(() => groupKnowledge(live), [live]);
   const [groupKey, setGroupKey] = useState<string | null>(null);
-  const [sort, setSort] = useState<GroupSort>("recent");
-  const [typeFilter, setTypeFilter] = useState<"all" | SourceType>("all");
   const openGroup = groups.find((group) => group.key === groupKey) ?? null;
   // A group emptied by deletes closes itself rather than showing nothing.
   useEffect(() => {
     if (groupKey && !openGroup) setGroupKey(null);
   }, [groupKey, openGroup]);
+  // Opening a source shows all of it: the kind filter and search start fresh.
   useEffect(() => {
-    setTab("All");
+    setFilters((f) => ({ ...f, kind: [] }));
     setQuery("");
   }, [groupKey]);
 
-  const shownGroups = useMemo(() => {
-    const byType = typeFilter === "all" ? groups : groups.filter((g) => g.sourceType === typeFilter);
-    const narrowed = tab === "All" ? byType : byType
-      .map((g) => ({ ...g, entries: g.entries.filter((e) => e.kind === tab) }))
-      .filter((g) => g.entries.length);
-    return sortGroups(searchGroups(narrowed, query), sort);
-  }, [groups, typeFilter, tab, query, sort]);
+  /** The groups a filter value would show. Memoised per value. */
+  const groupsFor = useCallback(
+    (value: FilterValue) => {
+      const ks = value.kind ?? [];
+      const ss = value.source ?? [];
+      const byType = ss.length ? groups.filter((g) => ss.includes(g.sourceType)) : groups;
+      const narrowed = ks.length
+        ? byType
+            .map((g) => ({ ...g, entries: g.entries.filter((e) => ks.includes(e.kind)) }))
+            .filter((g) => g.entries.length)
+        : byType;
+      return sortGroups(searchGroups(narrowed, query), ((value.sort ?? [])[0] ?? "recent") as GroupSort);
+    },
+    [groups, query],
+  );
+  const shownGroups = useMemo(() => groupsFor(filters), [groupsFor, filters]);
 
   const scope = openGroup ? openGroup.entries : live;
-  const visible = scope.filter((entry) => {
-    if (tab !== "All" && entry.kind !== tab) return false;
-    const haystack = `${entry.text} ${entry.heading ?? ""} ${entry.bookTitle} ${entry.tags.join(" ")}`.toLowerCase();
-    return haystack.includes(query.toLowerCase());
-  });
+  const entriesFor = useCallback(
+    (value: FilterValue) => {
+      const ks = value.kind ?? [];
+      const q = query.toLowerCase();
+      return scope.filter((entry) => {
+        if (ks.length && !ks.includes(entry.kind)) return false;
+        const haystack = `${entry.text} ${entry.heading ?? ""} ${entry.bookTitle} ${entry.tags.join(" ")}`.toLowerCase();
+        return haystack.includes(q);
+      });
+    },
+    [scope, query],
+  );
+  const visible = useMemo(() => entriesFor(filters), [entriesFor, filters]);
 
-  const counts = knowledgeTabs.map((item) => ({
-    id: item.id,
-    count: item.id === "All" ? scope.length : scope.filter((entry) => entry.kind === item.id).length,
-  }));
+  const kindCount = (id: string) => scope.filter((entry) => entry.kind === id).length;
   const typesPresent = [...new Set(groups.map((g) => g.sourceType))];
+  const knowledgeFacets: Facet[] = [
+    {
+      id: "kind",
+      label: "Entry type",
+      mode: "multi",
+      options: knowledgeTabs
+        .filter(({ id }) => id !== "All")
+        // Notes, Highlights and Quotes always; the rarer kinds once they exist.
+        .filter(({ id }) => ["Note", "Highlight", "Quote"].includes(id) || kindCount(id) > 0 || kinds.includes(id))
+        .map(({ id, label }) => ({ id, label, count: kindCount(id) })),
+    },
+    ...(openGroup
+      ? []
+      : [
+          {
+            id: "source",
+            label: "Source",
+            mode: "multi" as const,
+            options: typesPresent.map((type) => ({
+              id: type,
+              label: SOURCE_LABEL[type],
+              count: groups.filter((g) => g.sourceType === type).length,
+            })),
+          },
+          {
+            id: "sort",
+            label: "Sort by",
+            mode: "single" as const,
+            options: [
+              { id: "recent", label: "Recent" },
+              { id: "oldest", label: "Oldest" },
+              { id: "count", label: "Most entries" },
+              { id: "az", label: "Title (A–Z)" },
+            ],
+          },
+        ]),
+  ];
+  const countFor = useCallback(
+    (value: FilterValue) => (openGroup ? entriesFor(value).length : groupsFor(value).length),
+    [openGroup, entriesFor, groupsFor],
+  );
 
   const renderEntry = (entry: KnowledgeEntry) => (
     <article className="glass-card knowledge-card" key={entry.id}>
@@ -2649,28 +2775,6 @@ function KnowledgeView({
         <time>{knowledgeDate(entry.date)}</time>
       </div>
     </article>
-  );
-
-  const kindTabs = (
-    <div className="library-categories knowledge-tabs" role="tablist">
-      {knowledgeTabs
-        // Kinds with nothing in them are noise ("Notes 0"); keep All and the
-        // one currently selected so a filter never vanishes from under you.
-        .filter(({ id }) => id === "All" || id === tab || (counts.find((c) => c.id === id)?.count ?? 0) > 0)
-        .map(({ id, label, icon: Icon }) => (
-        <button
-          key={id}
-          role="tab"
-          aria-selected={tab === id}
-          className={tab === id ? "active" : ""}
-          onClick={() => setTab(id)}
-        >
-          <Icon size={13} />
-          {label}
-          <kbd>{counts.find((count) => count.id === id)?.count ?? 0}</kbd>
-        </button>
-      ))}
-    </div>
   );
 
   return (
@@ -2721,42 +2825,31 @@ function KnowledgeView({
         </div>
       )}
 
-      <div className="library-toolbar">
-        <label className="library-search">
-          <Search size={17} />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={openGroup ? `Search ${openGroup.title}` : "Search sources and notes"}
-            aria-label="Search knowledge"
-          />
-        </label>
-        {kindTabs}
-        {!openGroup && (
-          <div className="knowledge-group-controls">
-            <div className="knowledge-type-filter" role="group" aria-label="Source type">
-              {(["all", ...typesPresent] as ("all" | SourceType)[]).map((type) => (
-                <button
-                  key={type}
-                  className={typeFilter === type ? "active" : ""}
-                  aria-pressed={typeFilter === type}
-                  onClick={() => setTypeFilter(type)}
-                >
-                  {type === "all" ? "All sources" : SOURCE_LABEL[type]}
-                </button>
-              ))}
-            </div>
-            <label className="knowledge-sort">
-              <span>Sort</span>
-              <select value={sort} onChange={(event) => setSort(event.target.value as GroupSort)}>
-                <option value="recent">Recent</option>
-                <option value="az">A–Z</option>
-                <option value="count">Most items</option>
-              </select>
-            </label>
-          </div>
-        )}
+      <div className="library-toolbar filter-toolbar">
+        <div className="filter-row">
+          <label className="library-search">
+            <Search size={17} />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={openGroup ? `Search ${openGroup.title}` : "Search sources and notes"}
+              aria-label="Search knowledge"
+            />
+          </label>
+          <FilterButton count={activeFilterCount(filters, KNOWLEDGE_DEFAULTS)} onClick={() => setFilterOpen(true)} />
+        </div>
+        <ActiveFilterChips facets={knowledgeFacets} value={filters} defaults={KNOWLEDGE_DEFAULTS} onChange={setFilters} />
       </div>
+      <FilterSheet
+        open={filterOpen}
+        title={openGroup ? `Filter ${openGroup.title}` : "Filter knowledge"}
+        facets={knowledgeFacets}
+        value={filters}
+        defaults={KNOWLEDGE_DEFAULTS}
+        countFor={countFor}
+        onApply={setFilters}
+        onClose={() => setFilterOpen(false)}
+      />
 
       {openGroup ? (
         <div className="knowledge-list">
@@ -3856,6 +3949,9 @@ function HealthTextarea({
  * problems — one the user can undo in their browser, one they cannot — so the
  * panel never collapses them into a single "off".
  */
+/** Asks Settings to open a section on its next mount (sessionStorage). */
+const SETTINGS_OPEN_KEY = "mypro.settings.open";
+
 const PUSH_LABELS: Record<PushStatus, string> = {
   checking: "Checking…",
   unsupported: "Unavailable",
@@ -3895,9 +3991,19 @@ function SettingsView({
   const [librarySearch, setLibrarySearch] = usePreference("librarySearch");
   // Coming back from Google's consent screen lands here with Mail open, so the
   // result is shown where the user started.
-  const [open, setOpen] = useState<
-    "profile" | "notifications" | "mail" | "privacy" | null
-  >(() => (isGmailReturn() ? "mail" : null));
+  const [open, setOpen] = useState<SettingsSectionId | null>(() => {
+    if (isGmailReturn()) return "mail";
+    // The notification panel's "All notification history" opens this section.
+    try {
+      const wanted = sessionStorage.getItem(SETTINGS_OPEN_KEY);
+      sessionStorage.removeItem(SETTINGS_OPEN_KEY);
+      if (wanted === "notifications") return "notifications";
+    } catch {
+      /* storage blocked */
+    }
+    return null;
+  });
+  const [confirmDisconnect, setConfirmDisconnect] = useState<string | null>(null);
   // Web push is disabled inside the native shell: the shell already runs its
   // own `registerForPush()` and `armUpcoming()`, so leaving this on would make
   // every notification arrive twice, drifting apart over time. The native clock
@@ -3927,14 +4033,19 @@ function SettingsView({
   const noteTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(noteTimer.current), []);
 
+  /** A brief "Saved" beside the button, for every change that persists. */
+  const flashSaved = () => {
+    setSavedNote(true);
+    window.clearTimeout(noteTimer.current);
+    noteTimer.current = window.setTimeout(() => setSavedNote(false), 2200);
+  };
+
   const saveProfile = async () => {
     await profile.save({
       display_name: name.trim(),
       timezone: timezone.trim() || browserTimezone(),
     });
-    setSavedNote(true);
-    window.clearTimeout(noteTimer.current);
-    noteTimer.current = window.setTimeout(() => setSavedNote(false), 2200);
+    flashSaved();
   };
 
   if (showStorage) {
@@ -3957,6 +4068,13 @@ function SettingsView({
         ? "Connecting…"
         : "Not connected";
 
+  const deviceZone = browserTimezone();
+  const zones = timeZoneOptions([timezone, profile.profile.timezone, deviceZone]);
+  const profileDirty =
+    name.trim() !== profile.profile.display_name.trim() || (timezone || deviceZone) !== profile.profile.timezone;
+  const readCount = notifications.items.filter((item) => Boolean(item.read_at)).length;
+  const toggle = (section: SettingsSectionId) => setOpen((current) => (current === section ? null : section));
+
   return (
     <div className="page-content foundation-view settings-view">
       <header className="page-heading">
@@ -3974,571 +4092,464 @@ function SettingsView({
 
       <div className="glass-card settings-card">
         {/* ---- Profile & preferences ---- */}
-        <button
-          onClick={() => setOpen((current) => (current === "profile" ? null : "profile"))}
-          aria-expanded={open === "profile"}
+        <SettingsSection
+          id="profile"
+          title="Profile & preferences"
+          summary={profile.loading ? "Loading…" : name || userEmail || "Set up"}
+          open={open === "profile"}
+          onToggle={() => toggle("profile")}
         >
-          <span>Profile &amp; preferences</span>
-          <small>{profile.loading ? "Loading…" : name || userEmail || "Set up"}</small>
-          <ChevronRight size={17} className={open === "profile" ? "rotated" : ""} />
-        </button>
-        {open === "profile" && (
-          <div className="settings-panel">
-            <label className="field-label">
-              DISPLAY NAME
-              <input
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="What should your companion call you?"
-              />
-            </label>
-            <label className="field-label">
-              TIME ZONE
-              <input
-                value={timezone}
-                onChange={(event) => setTimezone(event.target.value)}
-                placeholder={browserTimezone()}
-              />
-            </label>
-            <p className="settings-hint">
-              Schedules and briefs are timed against this. Your browser says{" "}
-              <strong>{browserTimezone()}</strong>.
-            </p>
-            <label className="settings-toggle-row">
-              <input
-                type="checkbox"
-                checked={colorMode}
-                onChange={() => {
-                  onToggleColor();
-                  void profile.save({ color_mode: !colorMode });
-                }}
-              />
-              <span>
-                <strong>Color Mode</strong>
-                <small>Accents warm up across the app. Saved to your profile.</small>
-              </span>
-            </label>
-            <label className="settings-toggle-row">
-              <input
-                type="checkbox"
-                checked={librarySearch}
-                onChange={(event) => setLibrarySearch(event.target.checked)}
-              />
-              <span>
-                <strong>Show Search in Library</strong>
-                <small>The search bar at the top of your Library. Saved on this device.</small>
-              </span>
-            </label>
-            <div className="settings-panel-actions">
-              {savedNote && <span className="settings-saved">Saved</span>}
-              <button className="primary-button" onClick={saveProfile} disabled={profile.saving}>
-                {profile.saving ? "Saving…" : "Save profile"}
+          <label className="field-label">
+            DISPLAY NAME
+            <input
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="What should your companion call you?"
+              autoComplete="nickname"
+            />
+          </label>
+          <div className="field-label">
+            <label htmlFor="settings-timezone">TIME ZONE</label>
+            <select
+              id="settings-timezone"
+              className="settings-select"
+              value={timezone || deviceZone}
+              onChange={(event) => setTimezone(event.target.value)}
+            >
+              {zones.map((zone) => (
+                <option key={zone} value={zone}>
+                  {zone.replace(/_/g, " ")}
+                </option>
+              ))}
+            </select>
+            {(timezone || deviceZone) !== deviceZone && (
+              <button type="button" className="settings-link-button" onClick={() => setTimezone(deviceZone)}>
+                <LocateFixed size={14} /> Use device time zone · {deviceZone.replace(/_/g, " ")}
               </button>
-            </div>
+            )}
           </div>
-        )}
+          <SettingsSwitch
+            label="Color Mode"
+            checked={colorMode}
+            onChange={() => {
+              onToggleColor();
+              void profile.save({ color_mode: !colorMode }).then(flashSaved);
+            }}
+          />
+          <SettingsSwitch
+            label="Show Search in Library"
+            checked={librarySearch}
+            onChange={(next) => {
+              setLibrarySearch(next);
+              flashSaved();
+            }}
+          />
+          <div className="settings-panel-actions">
+            {savedNote && (
+              <span className="settings-saved" role="status">
+                <Check size={14} /> Saved
+              </span>
+            )}
+            <button
+              className="primary-button"
+              onClick={saveProfile}
+              disabled={profile.saving || !profileDirty || !name.trim()}
+            >
+              {profile.saving ? "Saving…" : "Save profile"}
+            </button>
+          </div>
+        </SettingsSection>
 
         {/* ---- Notifications ---- */}
-        <button
-          onClick={() =>
-            setOpen((current) => (current === "notifications" ? null : "notifications"))
-          }
-          aria-expanded={open === "notifications"}
+        <SettingsSection
+          id="notifications"
+          title="Notifications"
+          summary={notifications.unread > 0 ? `${notifications.unread} unread` : liveLabel}
+          open={open === "notifications"}
+          onToggle={() => toggle("notifications")}
         >
-          <span>Notifications</span>
-          <small>
-            {liveLabel}
-            {notifications.unread > 0 ? ` · ${notifications.unread} unread` : ""}
-          </small>
-          <ChevronRight size={17} className={open === "notifications" ? "rotated" : ""} />
-        </button>
-        {open === "notifications" && (
-          <div className="settings-panel">
-            <div className="settings-status-row">
-              <span className={`settings-status-dot live-${notifications.live}`} aria-hidden="true" />
-              <div>
-                <strong>In-app notifications — {liveLabel}</strong>
-                <small>Briefs and nudges arrive the moment they are written.</small>
+          <div className="settings-line">
+            <span className={`settings-status-dot live-${notifications.live}`} aria-hidden="true" />
+            <strong>In-app notifications</strong>
+            <span className={`settings-pill ${notifications.live === "live" ? "is-ok" : ""}`}>{liveLabel}</span>
+          </div>
+          {inShell ? (
+            <>
+              <div className="settings-line">
+                <span
+                  className={`settings-status-dot ${
+                    phone.status?.permission === "granted" ? "live-live" : phone.status ? "push-denied" : "live-connecting"
+                  }`}
+                  aria-hidden="true"
+                />
+                <strong>On this phone</strong>
+                <span className={`settings-pill ${phone.status?.permission === "granted" ? "is-ok" : ""}`}>
+                  {!phone.status
+                    ? "Checking…"
+                    : phone.status.permission === "granted"
+                      ? phone.status.armed
+                        ? `${phone.status.armed} scheduled`
+                        : "Allowed"
+                      : "Off"}
+                </span>
               </div>
-            </div>
-            <div className="settings-panel-actions">
+              <div className="settings-actions-2">
+                {phone.status && phone.status.permission !== "granted" ? (
+                  <button className="primary-button" onClick={phone.fix}>
+                    {phone.status.canAskAgain ? "Allow notifications" : "Open Android settings"}
+                  </button>
+                ) : (
+                  <button className="secondary-button" onClick={phone.sendTest}>
+                    Send a test
+                  </button>
+                )}
+                <button className="secondary-button" onClick={phone.fix}>
+                  Phone settings
+                </button>
+              </div>
+              {phone.status?.lastArm?.error && (
+                <p className="settings-hint settings-hint-error">{phone.status.lastArm.error}</p>
+              )}
+              {phone.testNote && <p className="settings-hint">{phone.testNote}</p>}
+            </>
+          ) : (
+            push.status !== "unsupported" &&
+            push.status !== "checking" && (
+              <div className="settings-line">
+                <span className={`settings-status-dot push-${push.status}`} aria-hidden="true" />
+                <strong>Browser push</strong>
+                {push.status === "idle" || push.status === "error" ? (
+                  <button className="settings-inline-action" onClick={() => void push.subscribe()}>
+                    {push.status === "error" ? "Try again" : "Turn on"}
+                  </button>
+                ) : push.status === "subscribed" ? (
+                  <button className="settings-inline-action" onClick={() => void push.unsubscribe()}>
+                    Turn off
+                  </button>
+                ) : (
+                  <span className="settings-pill">{PUSH_LABELS[push.status]}</span>
+                )}
+              </div>
+            )
+          )}
+
+          <section className="notif-history" aria-label="All notification history">
+            <header className="notif-history-head">
+              <div>
+                <strong>All notification history</strong>
+                <small>
+                  {notifications.items.length} total · {notifications.unread} unread
+                </small>
+              </div>
+              <button
+                type="button"
+                className="icon-button notif-history-refresh"
+                onClick={notifications.reload}
+                aria-label="Refresh notifications"
+              >
+                <RefreshCw size={15} />
+              </button>
+            </header>
+            <div className="settings-actions-2">
               <button
                 className="secondary-button"
                 onClick={() => void notifications.markAllRead()}
                 disabled={notifications.unread === 0}
               >
-                Mark all read
+                <CheckCheck size={15} /> Mark all read
               </button>
-              <button className="secondary-button" onClick={notifications.reload}>
-                Refresh
+              <button
+                className="secondary-button"
+                onClick={() => void notifications.clearRead()}
+                disabled={readCount === 0}
+              >
+                <Trash2 size={15} /> Clear read
               </button>
             </div>
-            {inShell ? (
-              /* In the app, the native clock owns notifications: it arms event
-                 reminders and the brief on the device. Web push is off here
-                 (it would double every alert), so offer a test instead. */
-              <>
-                <div className="settings-status-row">
-                  <span
-                    className={`settings-status-dot ${
-                      phone.status?.permission === "granted"
-                        ? "live-live"
-                        : phone.status
-                          ? "push-denied"
-                          : "live-connecting"
-                    }`}
-                    aria-hidden="true"
+            {notifications.items.length ? (
+              <ul className="notif-history-list">
+                {notifications.items.map((item) => (
+                  <NotificationHistoryItem
+                    key={item.id}
+                    item={item}
+                    onRead={(id) => void notifications.markRead(id)}
                   />
-                  <div>
-                    <strong>
-                      On this phone —{" "}
-                      {!phone.status
-                        ? "checking…"
-                        : phone.status.permission === "granted"
-                          ? "allowed"
-                          : "turned off"}
-                    </strong>
-                    <small>
-                      {phone.status?.permission === "granted"
-                        ? `Reminders, event alerts and your brief are scheduled on the device, so they arrive with the app closed${
-                            phone.status.armed ? ` (${phone.status.armed} scheduled for the next 7 days)` : ""
-                          }. They show as pop-ups and on the lock screen as your Android settings allow.`
-                        : phone.status
-                          ? "Android is blocking MyPro's notifications, so reminders cannot appear. Allow them to fix this."
-                          : "Asking the phone…"}
-                    </small>
-                  </div>
-                </div>
-                {phone.status && phone.status.permission === "granted" && (
-                  <div className="settings-status-row">
-                    <span
-                      className={`settings-status-dot ${
-                        phone.status.push === "ready" ? "live-live" : "live-offline"
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <div>
-                      <strong>
-                        Instant alerts — {phone.status.push === "ready" ? "on" : "unavailable"}
-                      </strong>
-                      <small>
-                        {phone.status.push === "ready"
-                          ? "Finished AI tasks and sent emails reach you even with the app closed."
-                          : (phone.status.pushReason ??
-                            "Finished AI tasks show here and in the app; scheduled reminders are unaffected.")}
-                      </small>
-                    </div>
-                  </div>
-                )}
-                <div className="settings-panel-actions">
-                  {phone.status && phone.status.permission !== "granted" ? (
-                    <button className="primary-button" onClick={phone.fix}>
-                      {phone.status.canAskAgain ? "Allow notifications" : "Open Android settings"}
-                    </button>
-                  ) : (
-                    <button className="primary-button" onClick={phone.sendTest}>
-                      Send a test notification
-                    </button>
-                  )}
-                  <button className="secondary-button" onClick={phone.fix}>
-                    Notification settings
-                  </button>
-                </div>
-                {phone.status?.lastArm && (
-                  <p className={`settings-hint ${phone.status.lastArm.error ? "settings-hint-error" : ""}`}>
-                    {phone.status.lastArm.error
-                      ? phone.status.lastArm.error
-                      : `Reminders synced to this phone ${new Date(phone.status.lastArm.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })} — ${phone.status.lastArm.armed} scheduled for the next 7 days.`}
-                  </p>
-                )}
-                {phone.testNote && <p className="settings-hint">{phone.testNote}</p>}
-                <p className="settings-hint">
-                  Pop-ups not showing? In Android Settings → Notifications → MyPro, set the
-                  “Reminders” category to “Pop on screen”, and turn off battery optimisation for
-                  MyPro if alerts arrive late.
-                </p>
-              </>
+                ))}
+              </ul>
             ) : (
-              <>
-                <div className="settings-status-row">
-                  <span
-                    className={`settings-status-dot push-${push.status}`}
-                    aria-hidden="true"
-                  />
-                  <div>
-                    <strong>When the app is closed — {PUSH_LABELS[push.status]}</strong>
-                    <small>
-                      {push.reason ??
-                        (push.status === "subscribed"
-                          ? "This browser will show notifications even with every MyPro tab closed."
-                          : "Allow notifications and this browser will hear from MyPro even when no tab is open.")}
-                    </small>
-                  </div>
-                </div>
-                <div className="settings-panel-actions">
-                  {push.status === "idle" && (
-                    <button className="primary-button" onClick={() => void push.subscribe()}>
-                      Enable push
-                    </button>
-                  )}
-                  {push.status === "subscribing" && (
-                    <button className="primary-button" disabled>
-                      Enabling…
-                    </button>
-                  )}
-                  {push.status === "subscribed" && (
-                    <button className="secondary-button" onClick={() => void push.unsubscribe()}>
-                      Turn push off
-                    </button>
-                  )}
-                  {push.status === "error" && (
-                    <button className="secondary-button" onClick={() => void push.subscribe()}>
-                      Try again
-                    </button>
-                  )}
-                </div>
-              </>
+              <p className="notif-history-empty">No notifications yet.</p>
             )}
-          </div>
-        )}
+          </section>
+        </SettingsSection>
 
         {/* ---- Mail (Phase 7) ---- */}
-        <button
-          onClick={() => setOpen((current) => (current === "mail" ? null : "mail"))}
-          aria-expanded={open === "mail"}
-        >
-          <span>Mail</span>
-          <small>
-            {gmail.loading
+        <SettingsSection
+          id="mail"
+          title="Mail"
+          summary={
+            gmail.loading
               ? "Checking…"
               : !gmail.configured
-                ? "Not available"
+                ? "Not set up"
                 : gmail.accounts.length
                   ? `${gmail.accounts.length} connected`
-                  : "Not connected"}
-          </small>
-          <ChevronRight size={17} className={open === "mail" ? "rotated" : ""} />
-        </button>
-        {open === "mail" && (
-          <div className="settings-panel">
-            {/* Connection status first: what a person actually wants to know. */}
-            {gmail.loading ? (
-              <Loading variant="inline" size={16} text="Checking your mailboxes…" />
-            ) : gmail.statusError ? (
-              /* The check failed — that says nothing about the server's setup. */
-              <>
-                <div className="settings-status-row">
-                  <span className="settings-status-dot push-error" aria-hidden="true" />
-                  <div>
-                    <strong>Couldn’t check your Gmail connection</strong>
-                    <small>{gmail.statusError} The server may be waking up — try again in a moment.</small>
-                  </div>
-                </div>
-                <div className="settings-panel-actions">
-                  <button className="secondary-button" onClick={gmail.reload}>
-                    Try again
-                  </button>
-                </div>
-              </>
-            ) : !gmail.configured ? (
-              /* Not set up: the one-time setup form, right here — not hidden
-                 behind a collapsed "Developer setup" line nobody noticed. */
-              <div className="gmail-setup">
-                <div className="settings-status-row">
-                  <span className="settings-status-dot push-denied" aria-hidden="true" />
-                  <div>
-                    <strong>Set up Gmail (one time)</strong>
-                    <small>
-                      Paste your Google OAuth client below. The secret is encrypted on the server
-                      and never shown again. After this you’ll just tap “Connect Gmail” and sign in
-                      with Google.
-                    </small>
-                  </div>
-                </div>
-                {gmail.missing.some((name) => name.startsWith("migration")) && (
-                  <p className="settings-hint settings-hint-error">
-                    Saving it here needs the database update <code>0021_google_oauth_config.sql</code>{" "}
-                    — run it in the Supabase SQL editor first, or set <code>GOOGLE_CLIENT_ID</code> and{" "}
-                    <code>GOOGLE_CLIENT_SECRET</code> on Render instead.
-                  </p>
-                )}
-                    <ol className="settings-steps">
-                  <li>
-                    In Google Cloud Console, enable the <strong>Gmail API</strong> and set up the
-                    OAuth consent screen (add yourself as a test user, or publish the app).
-                  </li>
-                  <li>
-                    Create an OAuth client of type <strong>Web application</strong> and add the
-                    redirect URI below as an <em>Authorised redirect URI</em>.
-                  </li>
-                  <li>
-                    Copy its <strong>Client ID</strong> and <strong>Client secret</strong> into the fields
-                    below and tap <strong>Save Google app</strong>. (Or set <code>GOOGLE_CLIENT_ID</code> /{" "}
-                    <code>GOOGLE_CLIENT_SECRET</code> on Render instead.)
-                  </li>
-                </ol>
-                {gmail.redirectUri ? (
-                  <div className="field-label">
-                    AUTHORISED REDIRECT URI (ADD THIS IN GOOGLE CLOUD)
-                    <div className="link-input copy-field">
-                      <input value={gmail.redirectUri} readOnly aria-readonly="true" />
-                      <button
-                        type="button"
-                        className="settings-inline-action"
-                        onClick={() => void navigator.clipboard?.writeText(gmail.redirectUri ?? "")}
-                      >
-                        Copy
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="settings-hint settings-hint-error">
-                    The server can’t tell its own public address. Set{" "}
-                    <code>PUBLIC_API_URL</code> on the API, then reload.
-                  </p>
-                )}
-                <label className="field-label">
-                  CLIENT ID
-                  <input
-                    value={oauthForm.client_id}
-                    onChange={(e) => setOauthForm((f) => ({ ...f, client_id: e.target.value }))}
-                    placeholder="xxxxxxxx.apps.googleusercontent.com"
-                    autoComplete="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                  />
-                </label>
-                <label className="field-label">
-                  CLIENT SECRET
-                  <input
-                    type="password"
-                    value={oauthForm.client_secret}
-                    onChange={(e) =>
-                      setOauthForm((f) => ({ ...f, client_secret: e.target.value }))
-                    }
-                    placeholder="GOCSPX-…"
-                    autoComplete="off"
-                  />
-                </label>
-                <div className="settings-panel-actions">
-                  <button
-                    className="primary-button"
-                    disabled={
-                      gmail.busy ||
-                      !gmail.redirectUri ||
-                      !oauthForm.client_id.trim() ||
-                      !oauthForm.client_secret.trim()
-                    }
-                    onClick={async () => {
-                      await gmail.saveOauthConfig({
-                        client_id: oauthForm.client_id.trim(),
-                        client_secret: oauthForm.client_secret.trim(),
-                      });
-                      setOauthForm({ client_id: "", client_secret: "" });
-                    }}
-                  >
-                    {gmail.busy ? "Saving…" : "Save Google app"}
-                  </button>
-                </div>
+                  : "Not connected"
+          }
+          open={open === "mail"}
+          onToggle={() => toggle("mail")}
+        >
+          {gmail.loading ? (
+            <Loading variant="inline" size={16} text="Checking your mailboxes…" />
+          ) : gmail.statusError ? (
+            <>
+              <div className="settings-line">
+                <span className="settings-status-dot push-error" aria-hidden="true" />
+                <strong>Couldn’t check Gmail</strong>
               </div>
-            ) : (
-              <>
-                {gmail.accounts.map((account) => {
-                  const canSend = gmailScopesGrantSend(account.scopes);
-                  const broken = account.sync_state === "error";
-                  return (
-                    <div className="settings-status-row" key={account.id}>
-                      <span
-                        className={`settings-status-dot mail-${account.sync_state}`}
-                        aria-hidden="true"
-                      />
-                      <div>
-                        <strong>{account.email}</strong>
-                        <small>
-                          <span className={`mail-access-tag ${canSend ? "send" : "read"}`}>
-                            {canSend ? "Can send" : "Read only"}
-                          </span>
-                          {broken
-                            ? ` · Needs attention: ${account.sync_error ?? "reconnect this mailbox"}`
-                            : account.history_id
-                              ? " · Connected and syncing."
-                              : " · Connected. Sync to pull in your recent mail."}
-                        </small>
-                      </div>
-                      <button
-                        className="settings-inline-action"
-                        onClick={() => void gmail.disconnect(account.id)}
-                        disabled={gmail.busy}
-                      >
-                        Disconnect
-                      </button>
-                    </div>
-                  );
-                })}
-
-                {!gmail.accounts.length && (
-                  <p className="settings-hint">
-                    Connect Gmail so your companion can triage your inbox and send the
-                    emails you schedule. You’ll sign in with Google — nothing to configure.
-                  </p>
-                )}
-
-                <div className="settings-panel-actions">
-                  <button
-                    className="primary-button"
-                    onClick={() => void gmail.connect(mailMode)}
-                    disabled={gmail.busy}
-                  >
-                    {gmail.busy
-                      ? "Opening Google…"
-                      : gmail.accounts.length
-                        ? "Connect another"
-                        : "Connect Gmail"}
-                  </button>
-                  {gmail.accounts.length > 0 && (
+              <p className="settings-hint settings-hint-error">{gmail.statusError}</p>
+              <button className="secondary-button settings-full" onClick={gmail.reload}>
+                Try again
+              </button>
+            </>
+          ) : !gmail.configured ? (
+            <div className="gmail-setup">
+              <div className="settings-line">
+                <span className="settings-status-dot push-denied" aria-hidden="true" />
+                <strong>Set up Gmail (one time)</strong>
+              </div>
+              {gmail.missing.some((item) => item.startsWith("migration")) && (
+                <p className="settings-hint settings-hint-error">
+                  Needs <code>0021_google_oauth_config.sql</code> — run it in Supabase first, or set{" "}
+                  <code>GOOGLE_CLIENT_ID</code> / <code>GOOGLE_CLIENT_SECRET</code> on Render.
+                </p>
+              )}
+              <ol className="settings-steps">
+                <li>
+                  In Google Cloud, enable the <strong>Gmail API</strong> and set up the OAuth consent screen.
+                </li>
+                <li>
+                  Create a <strong>Web application</strong> OAuth client with the redirect URI below.
+                </li>
+                <li>Paste its Client ID and secret here.</li>
+              </ol>
+              {gmail.redirectUri ? (
+                <div className="field-label">
+                  REDIRECT URI
+                  <div className="link-input copy-field">
+                    <input value={gmail.redirectUri} readOnly aria-readonly="true" />
                     <button
-                      className="secondary-button"
-                      onClick={() => void gmail.sync()}
+                      type="button"
+                      className="settings-inline-action"
+                      onClick={() => void navigator.clipboard?.writeText(gmail.redirectUri ?? "")}
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <p className="settings-hint settings-hint-error">
+                  Set <code>PUBLIC_API_URL</code> on the API, then reload.
+                </p>
+              )}
+              <label className="field-label">
+                CLIENT ID
+                <input
+                  value={oauthForm.client_id}
+                  onChange={(e) => setOauthForm((f) => ({ ...f, client_id: e.target.value }))}
+                  placeholder="xxxxxxxx.apps.googleusercontent.com"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="field-label">
+                CLIENT SECRET
+                <input
+                  type="password"
+                  value={oauthForm.client_secret}
+                  onChange={(e) => setOauthForm((f) => ({ ...f, client_secret: e.target.value }))}
+                  placeholder="GOCSPX-…"
+                  autoComplete="off"
+                />
+              </label>
+              <button
+                className="primary-button settings-full"
+                disabled={
+                  gmail.busy ||
+                  !gmail.redirectUri ||
+                  !oauthForm.client_id.trim() ||
+                  !oauthForm.client_secret.trim()
+                }
+                onClick={async () => {
+                  await gmail.saveOauthConfig({
+                    client_id: oauthForm.client_id.trim(),
+                    client_secret: oauthForm.client_secret.trim(),
+                  });
+                  setOauthForm({ client_id: "", client_secret: "" });
+                }}
+              >
+                {gmail.busy ? "Saving…" : "Save Google app"}
+              </button>
+            </div>
+          ) : (
+            <>
+              {gmail.accounts.map((account) => {
+                const canSend = gmailScopesGrantSend(account.scopes);
+                const broken = account.sync_state === "error";
+                const confirming = confirmDisconnect === account.id;
+                return (
+                  <div className={`mail-account ${broken ? "is-broken" : ""}`} key={account.id}>
+                    <span className="mail-avatar" aria-hidden="true">
+                      {account.email.charAt(0).toUpperCase()}
+                    </span>
+                    <div className="mail-account-main">
+                      <strong title={account.email}>{account.email}</strong>
+                      <span className="mail-account-meta">
+                        <span className={`mail-access-tag ${canSend ? "send" : "read"}`}>
+                          {canSend ? "Can send" : "Read only"}
+                        </span>
+                        <span>{broken ? "Needs attention" : account.history_id ? "Syncing" : "Connected"}</span>
+                      </span>
+                      {broken && (
+                        <small className="mail-account-error">{account.sync_error ?? "Reconnect this mailbox."}</small>
+                      )}
+                    </div>
+                    <button
+                      className={`mail-disconnect ${confirming ? "is-confirm" : ""}`}
+                      onClick={() => {
+                        if (!confirming) {
+                          setConfirmDisconnect(account.id);
+                          return;
+                        }
+                        setConfirmDisconnect(null);
+                        void gmail.disconnect(account.id);
+                      }}
+                      onBlur={() => confirming && setConfirmDisconnect(null)}
                       disabled={gmail.busy}
                     >
-                      Sync now
+                      {confirming ? "Confirm" : "Disconnect"}
                     </button>
+                  </div>
+                );
+              })}
+
+              {!gmail.accounts.length && <p className="settings-hint">No mailbox connected yet.</p>}
+
+              <div className={gmail.accounts.length ? "settings-actions-2" : "settings-actions-1"}>
+                <button className="primary-button" onClick={() => void gmail.connect(mailMode)} disabled={gmail.busy}>
+                  {gmail.busy ? "Working…" : gmail.accounts.length ? "Connect another" : "Connect Gmail"}
+                </button>
+                {gmail.accounts.length > 0 && (
+                  <button className="secondary-button" onClick={() => void gmail.sync()} disabled={gmail.busy}>
+                    <RefreshCw size={14} /> Sync now
+                  </button>
+                )}
+              </div>
+
+              <SettingsSwitch
+                label="Connect new mailboxes read-only"
+                checked={mailMode === "read"}
+                onChange={(next) => setMailMode(next ? "read" : "send")}
+                disabled={gmail.busy}
+              />
+
+              {gmail.accounts.some((a) => gmailScopesGrantSend(a.scopes)) && (
+                <div className="mail-test">
+                  <strong>Send a test email</strong>
+                  <input
+                    type="email"
+                    inputMode="email"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    placeholder={
+                      gmail.accounts.find((a) => gmailScopesGrantSend(a.scopes))?.email ?? "you@gmail.com"
+                    }
+                    value={testTo}
+                    onChange={(e) => setTestTo(e.target.value)}
+                    aria-label="Send the test email to"
+                  />
+                  <button
+                    className="secondary-button settings-full"
+                    disabled={
+                      gmail.busy || (testTo.trim() !== "" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(testTo.trim()))
+                    }
+                    onClick={() => void gmail.testSend(testTo.trim() || undefined)}
+                  >
+                    {gmail.busy ? "Sending…" : "Send test email"}
+                  </button>
+                  {gmail.testResult && (
+                    <p
+                      className={`settings-hint ${gmail.testResult.ok ? "settings-hint-ok" : "settings-hint-error"}`}
+                      role="status"
+                    >
+                      {gmail.testResult.ok ? "✓ " : ""}
+                      {gmail.testResult.message}
+                    </p>
                   )}
                 </div>
+              )}
+            </>
+          )}
 
-                {/* A real send, right now, through the same path every email takes. */}
-                {gmail.accounts.some((a) => gmailScopesGrantSend(a.scopes)) && (
-                  <div className="mail-test">
-                    <strong>Test sending</strong>
-                    <small>
-                      Sends a real email now — no approval step — so you can confirm sending works.
-                      Leave the address empty to send it to yourself.
-                    </small>
-                    <div className="mail-test-row">
-                      <input
-                        type="email"
-                        inputMode="email"
-                        autoCapitalize="off"
-                        spellCheck={false}
-                        placeholder={gmail.accounts.find((a) => gmailScopesGrantSend(a.scopes))?.email ?? "you@gmail.com"}
-                        value={testTo}
-                        onChange={(e) => setTestTo(e.target.value)}
-                        aria-label="Send the test email to"
-                      />
-                      <button
-                        className="secondary-button"
-                        disabled={gmail.busy || (testTo.trim() !== "" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(testTo.trim()))}
-                        onClick={() => void gmail.testSend(testTo.trim() || undefined)}
-                      >
-                        {gmail.busy ? "Sending…" : "Send test email"}
-                      </button>
-                    </div>
-                    {gmail.testResult && (
-                      <p
-                        className={`settings-hint ${gmail.testResult.ok ? "" : "settings-hint-error"}`}
-                        role="status"
-                      >
-                        {gmail.testResult.ok ? "✓ " : ""}
-                        {gmail.testResult.message}
-                      </p>
-                    )}
-                  </div>
-                )}
+          {(gmail.note || gmail.error) && (
+            <p className={`settings-hint ${gmail.error ? "settings-hint-error" : "settings-hint-ok"}`} role="status">
+              {gmail.error ?? gmail.note}
+            </p>
+          )}
 
-                {/* Access level for the next mailbox. Per-account: one inbox
-                    can be read-only while another may send scheduled email. */}
-                <label className="schedule-confirm-row">
-                  <input
-                    type="checkbox"
-                    checked={mailMode === "read"}
-                    onChange={(e) => setMailMode(e.target.checked ? "read" : "send")}
-                    disabled={gmail.busy}
-                  />
-                  <span>
-                    <strong>Read only</strong>
-                    <small>
-                      {mailMode === "read"
-                        ? "MyPro can read and triage this mailbox but never send from it — scheduled emails won’t work."
-                        : "Leave off to let MyPro send the emails you schedule or approve."}
-                    </small>
-                  </span>
-                </label>
-              </>
-            )}
-
-            {(gmail.note || gmail.error) && (
-              <p className={`settings-hint ${gmail.error ? "settings-hint-error" : ""}`} role="status">
-                {gmail.error ?? gmail.note}
-              </p>
-            )}
-
-            {/* Saved in-app: a way to remove/replace it, tucked away. */}
-            {!gmail.loading && !gmail.statusError && gmail.configured && gmail.source === "settings" && (
-              <details className="settings-advanced">
-                <summary>
-                  Google app settings <ChevronDown size={14} aria-hidden="true" />
-                </summary>
-                <div className="settings-status-row">
-                  <div>
-                    <strong>Google app stored encrypted on the server</strong>
-                    <small>The client secret is never shown. Remove it to enter a different one.</small>
-                  </div>
-                  <button
-                    className="settings-inline-action"
-                    onClick={() => void gmail.deleteOauthConfig()}
-                    disabled={gmail.busy}
-                  >
-                    Remove
-                  </button>
-                </div>
-              </details>
-            )}
-          </div>
-        )}
+          {!gmail.loading && !gmail.statusError && gmail.configured && gmail.source === "settings" && (
+            <details className="settings-advanced">
+              <summary>
+                Google app settings <ChevronDown size={14} aria-hidden="true" />
+              </summary>
+              <div className="settings-line">
+                <strong>Google app stored encrypted</strong>
+                <button
+                  className="settings-inline-action"
+                  onClick={() => void gmail.deleteOauthConfig()}
+                  disabled={gmail.busy}
+                >
+                  Remove
+                </button>
+              </div>
+            </details>
+          )}
+        </SettingsSection>
 
         {/* ---- Storage ---- */}
-        <button onClick={() => setShowStorage(true)}>
+        <button className="settings-row" onClick={() => setShowStorage(true)}>
           <span>Storage &amp; sync</span>
           <small>Manage</small>
           <ChevronRight size={17} />
         </button>
 
         {/* ---- Privacy ---- */}
-        <button
-          onClick={() => setOpen((current) => (current === "privacy" ? null : "privacy"))}
-          aria-expanded={open === "privacy"}
+        <SettingsSection
+          id="privacy"
+          title="Privacy & security"
+          summary="Protected"
+          open={open === "privacy"}
+          onToggle={() => toggle("privacy")}
         >
-          <span>Privacy &amp; security</span>
-          <small>Protected</small>
-          <ChevronRight size={17} className={open === "privacy" ? "rotated" : ""} />
-        </button>
-        {open === "privacy" && (
-          <div className="settings-panel">
-            <ul className="settings-facts">
-              <li>
-                <strong>Your rows are yours.</strong> Row-level security, default deny.
-              </li>
-              <li>
-                <strong>Health needs consent.</strong> A time-boxed grant, enforced in the
-                database.
-              </li>
-              <li>
-                <strong>The model key stays on your laptop.</strong> Chat never runs on the
-                server.
-              </li>
-              <li>
-                <strong>PDFs never leave your device.</strong> Only extracted text syncs.
-              </li>
-            </ul>
-            <p className="settings-hint">
-              <strong>Planned:</strong> health-grant review and a full data export.
-            </p>
-          </div>
-        )}
+          <ul className="settings-facts">
+            <li>
+              <strong>Your rows are yours.</strong> Row-level security, default deny.
+            </li>
+            <li>
+              <strong>Health needs consent.</strong> A time-boxed grant, enforced in the database.
+            </li>
+            <li>
+              <strong>The model key stays on the agent.</strong> Chat never runs in the browser.
+            </li>
+            <li>
+              <strong>PDFs stay on your device.</strong> Only extracted text syncs.
+            </li>
+          </ul>
+        </SettingsSection>
       </div>
 
       <div className="glass-card settings-card">
-        <button className="settings-signout" onClick={onSignOut}>
+        <button className="settings-row settings-signout" onClick={onSignOut}>
           <LogOut size={17} />
           <span>Sign out</span>
           <small>{userEmail ?? ""}</small>
@@ -4546,6 +4557,105 @@ function SettingsView({
       </div>
     </div>
   );
+}
+
+type SettingsSectionId = "profile" | "notifications" | "mail" | "privacy";
+
+/**
+ * One Settings row and the panel it opens. The panel stays mounted and
+ * animates its height with `grid-template-rows` (0fr ↔ 1fr), so opening is a
+ * smooth reveal instead of a pop; `inert` keeps a closed panel out of the tab
+ * order and away from screen readers.
+ */
+function SettingsSection({
+  id,
+  title,
+  summary,
+  open,
+  onToggle,
+  children,
+}: {
+  id: SettingsSectionId;
+  title: string;
+  summary: string;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <button
+        className="settings-row"
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-controls={`settings-${id}`}
+      >
+        <span>{title}</span>
+        <small>{summary}</small>
+        <ChevronDown size={17} className={`settings-chevron ${open ? "rotated" : ""}`} />
+      </button>
+      <div id={`settings-${id}`} className={`settings-collapse ${open ? "is-open" : ""}`} inert={!open}>
+        <div className="settings-collapse-inner">
+          <div className="settings-panel">{children}</div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** A labelled on/off switch row. */
+function SettingsSwitch({
+  label,
+  checked,
+  onChange,
+  disabled = false,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <label className="settings-switch-row">
+      <span>{label}</span>
+      <input
+        type="checkbox"
+        role="switch"
+        className="ui-switch"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+    </label>
+  );
+}
+
+/** Every IANA zone the device knows (or a common set), plus any we must show. */
+function timeZoneOptions(extra: string[]): string[] {
+  let zones: string[] = [];
+  try {
+    const supported = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf;
+    zones = supported ? supported("timeZone") : [];
+  } catch {
+    zones = [];
+  }
+  if (!zones.length) {
+    zones = [
+      "UTC",
+      "Asia/Kolkata",
+      "Asia/Dubai",
+      "Asia/Singapore",
+      "Asia/Tokyo",
+      "Europe/London",
+      "Europe/Berlin",
+      "America/New_York",
+      "America/Chicago",
+      "America/Los_Angeles",
+      "Australia/Sydney",
+    ];
+  }
+  const all = new Set(["UTC", ...zones, ...extra.filter(Boolean)]);
+  return [...all].sort((a, b) => (a === "UTC" ? -1 : b === "UTC" ? 1 : a.localeCompare(b)));
 }
 
 /* ---------- Page transition system ---------- */
@@ -4572,8 +4682,7 @@ const SMALL_ITEMS = [
   ".mail-content > *",
   ".book-row",
   ".cal-item",
-  ".library-categories button",
-  ".library-filters button",
+  ".filter-row",
   ".learning-row",
   ".recent-note-row",
   ".history-row",
@@ -5148,6 +5257,25 @@ function AppShell({
     [],
   );
 
+  // The quick panel shows only what is still unread; the full history lives
+  // in Settings → Notifications.
+  const unreadItems = useMemo(
+    () => notifications.items.filter((item) => !item.read_at),
+    [notifications.items],
+  );
+  /** Tapping a card opens where it points, and counts as reading it. */
+  const openNotification = useCallback(
+    (item: NotificationRow) => {
+      void notifications.markRead(item.id);
+      const target = (item.deeplink ?? "").replace(/^\//, "");
+      if (NOTIFICATION_VIEWS.includes(target as View)) {
+        setBellOpen(false);
+        navigate(target as View);
+      }
+    },
+    [notifications, navigate],
+  );
+
   // Escape closes the notification panel wherever it is opened from.
   useEffect(() => {
     if (!bellOpen) return;
@@ -5349,14 +5477,17 @@ function AppShell({
                 />
                 <div className="notification-panel" role="dialog" aria-label="Notifications">
                   <div className="notification-panel-head">
-                    <span className="section-kicker">NOTIFICATIONS</span>
-                    {notifications.unread > 0 && (
+                    <div>
+                      <span className="section-kicker">NOTIFICATIONS</span>
+                      <h2>{unreadItems.length ? `${unreadItems.length} new` : "All caught up"}</h2>
+                    </div>
+                    {unreadItems.length > 0 && (
                       <button
                         type="button"
-                        className="text-button"
+                        className="notification-mark-all"
                         onClick={() => void notifications.markAllRead()}
                       >
-                        Mark all read
+                        <CheckCheck size={15} /> Mark all read
                       </button>
                     )}
                     <button
@@ -5365,27 +5496,45 @@ function AppShell({
                       onClick={() => setBellOpen(false)}
                       aria-label="Close notifications"
                     >
-                      <X size={15} />
+                      <X size={16} />
                     </button>
                   </div>
-                  {!notifications.items.length ? (
-                    <p className="notification-panel-empty">Nothing yet.</p>
+                  {unreadItems.length ? (
+                    <>
+                      <p className="notification-swipe-hint">Swipe a card left or right to mark it read.</p>
+                      <ul className="notification-panel-list">
+                        {unreadItems.map((item) => (
+                          <SwipeNotificationCard
+                            key={item.id}
+                            item={item}
+                            onRead={(id) => void notifications.markRead(id)}
+                            onOpen={openNotification}
+                          />
+                        ))}
+                      </ul>
+                    </>
                   ) : (
-                    <ul className="notification-panel-list">
-                      {notifications.items.slice(0, 12).map((item) => (
-                        <li key={item.id} className={item.read_at ? "read" : "unread"}>
-                          <button
-                            type="button"
-                            onClick={() => void notifications.markRead(item.id)}
-                          >
-                            <strong>{item.title}</strong>
-                            {item.body && <small>{item.body}</small>}
-                            <span>{new Date(item.created_at).toLocaleString()}</span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
+                    <div className="notification-panel-empty">
+                      <CheckCheck size={22} />
+                      <strong>You’re all caught up</strong>
+                      <span>New reminders and messages land here.</span>
+                    </div>
                   )}
+                  <button
+                    type="button"
+                    className="notification-history-link"
+                    onClick={() => {
+                      setBellOpen(false);
+                      try {
+                        sessionStorage.setItem(SETTINGS_OPEN_KEY, "notifications");
+                      } catch {
+                        /* storage blocked: Settings opens closed */
+                      }
+                      navigate("settings");
+                    }}
+                  >
+                    All notification history <ChevronRight size={15} />
+                  </button>
                 </div>
               </>
             )}

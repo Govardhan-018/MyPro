@@ -77,6 +77,7 @@ export function rowToItem(row: LibraryItemRow): LibraryItem {
     status: STATUS_TO_UI[(row.status as ApiStatus) ?? 'want'] ?? 'Want to Read',
     progress: row.progress ?? 0,
     accessed: humanAccessed(row.accessed_at),
+    accessedAt: row.accessed_at ?? undefined,
     tone: row.tone ?? 'lavender',
     image: row.cover_url ?? '',
   };

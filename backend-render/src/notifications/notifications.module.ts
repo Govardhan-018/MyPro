@@ -51,6 +51,15 @@ export class NotificationsService {
     );
   }
 
+  /**
+   * Clear history: delete the notifications already read. Unread ones stay,
+   * so clearing never hides something not yet seen.
+   */
+  async clearRead(user: AuthUser) {
+    const db = this.supabase.forUser(user.token);
+    return none(await db.from('notifications').delete().not('read_at', 'is', null));
+  }
+
   async devices(user: AuthUser) {
     const db = this.supabase.forUser(user.token);
     return many(await db.from('device_tokens').select('id, channel_type, platform, last_seen_at'));
@@ -137,6 +146,12 @@ export class NotificationsController {
   @Patch('read-all')
   readAll(@CurrentUser() user: AuthUser) {
     return this.notifications.markAllRead(user);
+  }
+
+  /** Delete every read notification (Settings → Notifications → Clear history). */
+  @Delete()
+  clearRead(@CurrentUser() user: AuthUser) {
+    return this.notifications.clearRead(user);
   }
 
   @Patch(':id/read')
