@@ -900,6 +900,10 @@ ask — in the chat and as a card, never twice.** Contract:
   APIs, and the interest sweep skips its model call when only library titles
   changed. RESEARCH_PROVIDERS § Not making requests that cannot help.
 
+- ✅ **22.10 Tavily.** First web-search tier, a news tier, and direct
+  answers; sports answers "when do they play next?" from the web when no
+  fixtures provider lists it. Needs `TAVILY_API_KEY` on the agent.
+
 **To finish it:** apply `0026`; put the five keys in the agent's env (Render
 dashboard for `mypro-agent`); check the API-Sports dashboard (the account
 answered "suspended" during testing — the chain falls through to TheSportsDB

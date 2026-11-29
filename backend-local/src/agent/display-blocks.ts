@@ -217,7 +217,8 @@ export function buildBlocks(outputs: readonly ToolOutput[]): DisplayBlock[] {
         // When the fixtures providers had nothing, the skill looked at the
         // news instead; those are sources like any other.
         const news = data.news as Record<string, unknown> | undefined;
-        const articles = rows(news?.articles)
+        const web = data.web as Record<string, unknown> | undefined;
+        const articles = [...rows(web?.sources), ...rows(news?.articles)]
           .map((s) => ({
             title: str(s.title) ?? '',
             url: safeUrl(s.url) ?? '',
@@ -226,6 +227,8 @@ export function buildBlocks(outputs: readonly ToolOutput[]): DisplayBlock[] {
             snippet: str(s.snippet)?.slice(0, 220),
           }))
           .filter((s) => s.title && s.url)
+          // The same page can come back from both the answer and the news.
+          .filter((s, i, all) => all.findIndex((t) => t.url === s.url) === i)
           .slice(0, MAX_ITEMS);
         if (articles.length) blocks.push({ kind: 'sources', from: output.name, items: articles });
 

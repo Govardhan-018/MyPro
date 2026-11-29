@@ -297,7 +297,7 @@ export const CAPABILITY_META: Readonly<Record<string, CapabilityMeta>> = {
   }),
   sports_fixtures: meta({
     name: 'sports_fixtures',
-    version: '1.2.0',
+    version: '1.3.0',
     category: 'sports',
     keywords: ['match', 'matches', 'fixture', 'fixtures', 'game', 'games', 'playing',
       'play', 'cricket', 'football', 'score', 'result', 'results', 'tournament',

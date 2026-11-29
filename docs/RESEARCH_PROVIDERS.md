@@ -1,6 +1,6 @@
 # The research provider window
 
-**Status: built (Phase 20, extended in Phase 22).** Eighteen providers across
+**Status: built (Phase 20, extended in Phase 22).** Nineteen providers across
 six kinds, behind `backend-local/src/research/`. Six capabilities expose them
 to the agent: `web_search`, `news_search`, `fetch_page`, `sports_fixtures`,
 `get_weather`, `search_media`.
@@ -46,7 +46,7 @@ WeatherProvider  forecast(query: WeatherQuery): Promise<WeatherReport>
 | Kind | Chain (default order) | Free members |
 |---|---|---|
 | search | `tavily → brave → searxng → wikipedia` | searxng (self-host), wikipedia |
-| news | `currents → newsapi → guardian → newsdata → google-news → rss → gdelt` | google-news (keyless RSS search), rss, gdelt |
+| news | `currents → newsapi → tavily-news → guardian → newsdata → google-news → rss → gdelt` | google-news (keyless RSS search), rss, gdelt |
 | sports | `api-sports → thesportsdb` | thesportsdb (public test key `123`) |
 | extract | `native → firecrawl` | native (our fetch + Cheerio) |
 | weather | `open-meteo → wttr` | both (no keys) |
@@ -76,6 +76,18 @@ WeatherProvider  forecast(query: WeatherQuery): Promise<WeatherReport>
   `id`.
 - **Two cache levels**: in-process (`SEARCH_CACHE_TTL_SECONDS`, 15 min) in
   front of the Supabase table (`RESEARCH_CACHE_TTL_MINUTES`).
+
+### Direct answers (Tavily)
+
+`ResearchService.answer()` runs the search chain's answer-capable providers
+(today only Tavily, `include_answer: 'basic'`) and returns a short synthesised
+answer with its sources, under the same cache, breaker and quota as
+everything else, with its own "chain down" memo so a Tavily outage never
+blocks ordinary web search. The sports skill asks it, in parallel with the
+news, whenever no fixtures provider lists a match: the next fixture usually
+sits on a federation or league page that no headline repeats. Tavily's free
+tier is ~1,000 credits/month, declared as 30/day on `api.tavily.com` and
+shared by search, news and answers.
 
 ### Not making requests that cannot help
 

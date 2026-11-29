@@ -71,6 +71,22 @@ export interface SearchQuery {
   freshnessDays?: number;
 }
 
+/** A question to answer directly, with sources (Tavily). */
+export interface AnswerQuery {
+  q: string;
+  limit: number;
+  freshnessDays?: number;
+  /** Search news coverage rather than the general web. */
+  news?: boolean;
+}
+
+export interface AnswerResult {
+  /** Synthesised by the provider from the sources. Third-party text. */
+  answer?: string;
+  sources: SourceDoc[];
+  provider: string;
+}
+
 export interface NewsQuery {
   q?: string;
   /** Provider-neutral bucket: world|business|technology|sport|science|health. */
@@ -235,6 +251,8 @@ export interface ResearchProvider {
 export interface SearchProvider extends ResearchProvider {
   readonly kind: 'search';
   search(query: SearchQuery): Promise<SourceDoc[]>;
+  /** Optional: a direct answer with its sources. Only answer-capable providers have it. */
+  answer?(query: AnswerQuery): Promise<AnswerResult>;
 }
 
 export interface NewsProvider extends ResearchProvider {

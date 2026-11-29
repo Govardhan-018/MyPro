@@ -1014,10 +1014,39 @@ const sportsFixtures = defineSkill({
       };
     }
 
-    // No fixture listing: the answer comes from the news, and the model must
-    // be told so in words it cannot misread — otherwise it says "I couldn't
-    // find anything" above a screen full of relevant articles.
-    const news = await sportsNews(ctx, args.team, args.sport);
+    // No fixture listing. Two other ways to the answer, asked together: a
+    // direct web answer (Tavily reads the fixtures pages that headlines never
+    // repeat) and the sport's news. The model must be told plainly which one
+    // it is answering from — otherwise it says "I couldn't find anything"
+    // above a screen full of relevant results.
+    const [web, news] = await Promise.all([
+      sportsAnswer(ctx, args.team, args.sport),
+      sportsNews(ctx, args.team, args.sport),
+    ]);
+    const fixturesStatus = unavailable
+      ? 'fixtures providers unavailable right now'
+      : outcome?.resolved
+        ? `${outcome.resolved.team}: nothing listed between ${window.from.slice(0, 10)} and ${window.to.slice(0, 10)}`
+        : `no fixtures provider recognised "${args.team}"`;
+
+    if (web?.answer) {
+      return {
+        found: true,
+        answer_from: 'web',
+        untrusted: UNTRUSTED,
+        note:
+          'No fixture LISTING was available, but a web search answered the question directly ' +
+          '(web.answer, from web.sources). Tell the user that answer — the date, opponent and ' +
+          'venue if given — and name the source it came from. If the answer is vague about the ' +
+          'date, say so. Convert any time to their timezone. Do NOT say you found nothing.',
+        searched_for: args.team,
+        fixtures_status: fixturesStatus,
+        provider: web.provider,
+        web,
+        ...(news?.articles.length ? { news } : {}),
+      };
+    }
+
     if (news?.articles.length) {
       return {
         found: true,
@@ -1030,11 +1059,7 @@ const sportsFixtures = defineSkill({
           'none of them mentions a match, say no fixture has been announced in the news yet, and ' +
           'summarise the latest news instead.',
         searched_for: args.team,
-        fixtures_status: unavailable
-          ? 'fixtures providers unavailable right now'
-          : outcome?.resolved
-            ? `${outcome.resolved.team}: nothing listed between ${window.from.slice(0, 10)} and ${window.to.slice(0, 10)}`
-            : `no fixtures provider recognised "${args.team}"`,
+        fixtures_status: fixturesStatus,
         provider: news.provider,
         news,
       };
@@ -1054,6 +1079,32 @@ const sportsFixtures = defineSkill({
     };
   },
 });
+
+/**
+ * A direct answer to "when do they play next?" from an answer-capable search
+ * provider (Tavily). Best-effort, like the news fallback: undefined when no
+ * such provider is configured or it fails.
+ */
+async function sportsAnswer(
+  ctx: SkillContext,
+  team: string,
+  sport?: string,
+): Promise<{ answer?: string; provider: string; sources: unknown[] } | undefined> {
+  if (!ctx.research?.canAnswer()) return undefined;
+  const subject = sport && !team.toLowerCase().includes(sport.toLowerCase()) ? `${team} ${sport}` : team;
+  const today = ctx.now.toISOString().slice(0, 10);
+  try {
+    const result = await ctx.research.answer({
+      q: `${subject} next match fixture: date, opponent and venue after ${today}`,
+      limit: 4,
+      freshnessDays: 30,
+      userId: ctx.user.id,
+    });
+    return { answer: result.answer, provider: result.provider, sources: result.sources };
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Words that mark an article as being about a sport. Undefined for a sport

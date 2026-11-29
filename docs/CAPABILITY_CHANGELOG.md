@@ -9,6 +9,15 @@ Why this file: the agent picks capabilities by description and the planner
 names them by id, so a quiet rename or tier change is a routing regression that
 nothing else records. `docs/AGENT_SPEC.md` is the spec; this is the history.
 
+## 2026-11-30 — Tavily
+
+- **Changed** `sports_fixtures` 1.2.0 → 1.3.0: with no fixture listing it now
+  also asks for a direct web answer (`answer_from: 'web'`, `web.answer`,
+  `web.sources`) alongside the news, and prefers it.
+- **Changed** `web_search` / `news_search` (no schema change): Tavily is the
+  first web-search tier and a news tier (`tavily-news`) once
+  `TAVILY_API_KEY` is set.
+
 ## 2026-11-29 (later) — first live fixes
 
 - **Changed** `search_media` 1.0.0 → 1.1.0: new `discover` mode with

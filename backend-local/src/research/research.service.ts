@@ -4,6 +4,7 @@ import { ProviderRegistry } from './provider.registry';
 import { ResearchCacheService } from './cache.service';
 import { FetchRefused } from './http.service';
 import type {
+  AnswerResult,
   ExtractResult,
   MediaQuery,
   MediaResult,
@@ -96,7 +97,7 @@ export class ResearchService {
   private readonly logger = new Logger(ResearchService.name);
 
   /** kind -> when the whole chain last failed, and why. In memory only. */
-  private readonly chainDown = new Map<ProviderKind, { at: number; reason: string }>();
+  private readonly chainDown = new Map<string, { at: number; reason: string }>();
   /** Identical lookups in flight right now, joined rather than repeated. */
   private readonly inflight = new Map<string, Promise<unknown>>();
   /** cacheKey → a recent "nothing found", so it is not re-asked every pass. */
@@ -244,6 +245,50 @@ export class ResearchService {
       },
     );
     return { ...outcome, fixtures: outcome.fixtures.slice(0, limit) };
+  }
+
+  /** Can any configured provider answer a question directly? */
+  canAnswer(): boolean {
+    return this.registry.answerChain().length > 0;
+  }
+
+  /**
+   * A direct answer with its sources ("when is India's next football match?").
+   * Same waterfall, cache, breaker and quota as everything else; a provider
+   * that returns neither an answer nor a source counts as empty.
+   */
+  async answer(params: {
+    q: string;
+    limit?: number;
+    freshnessDays?: number;
+    news?: boolean;
+    userId?: string;
+    priority?: Priority;
+  }): Promise<AnswerResult & { cached: boolean; failed_over?: string[] }> {
+    const q = sanitizeQuery(params.q) || params.q;
+    const fresh = bucketDays(params.freshnessDays);
+    const limit = clamp(params.limit ?? 5, 1, 10);
+    const outcome = await this.run(
+      'search',
+      this.cache.key('search', { answer: q, fresh: fresh ?? '', news: params.news ? 1 : '' }),
+      params.userId,
+      this.registry.answerChain(),
+      async (p) => {
+        const result = await (p.answer as NonNullable<typeof p.answer>)({
+          q,
+          limit: PAGE,
+          freshnessDays: fresh,
+          news: params.news,
+        });
+        return { ...result, sources: dedupe(result.sources), cached: false };
+      },
+      {
+        isEmpty: (r) => !r.answer && r.sources.length === 0,
+        priority: params.priority,
+        memoKey: 'answer',
+      },
+    );
+    return { ...outcome, sources: outcome.sources.slice(0, limit) };
   }
 
   /** Movies and TV: search, discover by language, trending, or one title in full. */
@@ -471,6 +516,9 @@ export class ResearchService {
     options: RunOptions<T>,
   ): Promise<T> {
     const { ttlMinutes, isEmpty, pickEmpty, priority = 'user' } = options;
+    // Chains that share a kind but not providers (search vs. direct answers)
+    // keep separate "down" memos, so one failing cannot block the other.
+    const memo = options.memoKey ?? kind;
 
     if (!chain.length) {
       throw new NoProvider(
@@ -482,7 +530,7 @@ export class ResearchService {
     // A chain that just failed completely is not retried: see
     // CHAIN_FAILURE_TTL_MS. The cache is still consulted first, because a
     // cached answer is valid whether or not the providers are reachable.
-    const down = this.chainDown.get(kind);
+    const down = this.chainDown.get(memo);
     const stillDown = down && Date.now() - down.at < CHAIN_FAILURE_TTL_MS;
 
     const cached = await this.cache.get<T>(cacheKey);
@@ -536,7 +584,7 @@ export class ResearchService {
       const started = Date.now();
       try {
         const result = await attempt(provider);
-        this.chainDown.delete(kind);
+        this.chainDown.delete(memo);
         this.health.success(provider.id);
 
         if (isEmpty?.(result)) {
@@ -602,7 +650,7 @@ export class ResearchService {
     const reason = failures.join('; ');
     // Only real failures mark the chain down; a chain that was merely all
     // skipped (cooldowns, quotas) reopens on its own as those expire.
-    if (attempted) this.chainDown.set(kind, { at: Date.now(), reason });
+    if (attempted) this.chainDown.set(memo, { at: Date.now(), reason });
     throw new Error(
       `Every ${kind} provider failed: ${reason}. ` +
         `Do not retry this turn — the same call will fail again. Say plainly ` +
@@ -624,6 +672,8 @@ interface RunOptions<T> {
   /** Which empty answer to return when every tier was empty. First by default. */
   pickEmpty?: (empties: T[]) => T;
   priority?: Priority;
+  /** Separate "chain down" memo for a chain that shares a kind with another. */
+  memoKey?: string;
 }
 
 /** Results asked of a provider per lookup; callers slice their own limit. */

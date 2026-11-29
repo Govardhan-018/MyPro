@@ -357,12 +357,12 @@ interests) go into the prompt as data. Topics carrying code/markup or
 instruction-shaped words are refused, since some signals start as web text.
 
 ### 5.6 Research (`research/`)
-18 providers behind per-kind chains, tried in order:
+19 providers behind per-kind chains, tried in order:
 
 | Kind | Chain |
 |---|---|
-| news | Currents → NewsAPI → Guardian → NewsData → Google News RSS → your RSS → GDELT |
-| sports | API-Sports (football, live) → TheSportsDB → team news |
+| news | Currents → NewsAPI → Tavily (news) → Guardian → NewsData → Google News RSS → your RSS → GDELT |
+| sports | API-Sports (football, live) → TheSportsDB → Tavily direct answer + team news |
 | weather | Open-Meteo → wttr.in |
 | media | TMDB |
 | search | Tavily → Brave → SearXNG → Wikipedia |

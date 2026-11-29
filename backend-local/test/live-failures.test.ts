@@ -124,7 +124,7 @@ describe('2. sports answers from the news when there is no fixture list', () => 
     user: { id: 'u1', token: 't' },
     now: new Date('2026-11-29T10:00:00Z'),
     timezone: 'Asia/Kolkata',
-    research: { available: () => true, fixtures, news: vi.fn(news) },
+    research: { available: () => true, canAnswer: () => false, fixtures, news: vi.fn(news) },
   });
 
   it('when every fixtures provider throws, it still answers from the news', async () => {

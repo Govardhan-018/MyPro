@@ -11,7 +11,7 @@ import type {
   SportsProvider,
   WeatherProvider,
 } from './provider.types';
-import { TavilyProvider } from './providers/tavily.provider';
+import { TavilyNewsProvider, TavilyProvider } from './providers/tavily.provider';
 import { BraveProvider } from './providers/brave.provider';
 import { SearxngProvider } from './providers/searxng.provider';
 import { WikipediaProvider } from './providers/wikipedia.provider';
@@ -56,7 +56,7 @@ import { WttrProvider } from './providers/wttr.provider';
 
 const DEFAULT_CHAINS: Readonly<Record<ProviderKind, readonly string[]>> = {
   search: ['tavily', 'brave', 'searxng', 'wikipedia'],
-  news: ['currents', 'newsapi', 'guardian', 'newsdata', 'google-news', 'rss', 'gdelt'],
+  news: ['currents', 'newsapi', 'tavily-news', 'guardian', 'newsdata', 'google-news', 'rss', 'gdelt'],
   sports: ['api-sports', 'thesportsdb'],
   extract: ['native', 'firecrawl'],
   weather: ['open-meteo', 'wttr'],
@@ -88,6 +88,7 @@ export class ProviderRegistry {
       new ApiSportsProvider(http),
       new TmdbProvider(http),
       new WttrProvider(http),
+      new TavilyNewsProvider(http),
     ];
     this.byId = new Map(all.map((p) => [p.id, p]));
   }
@@ -106,6 +107,10 @@ export class ProviderRegistry {
   }
   weatherChain(): WeatherProvider[] {
     return this.chain('weather') as WeatherProvider[];
+  }
+  /** Search providers that can answer a question directly, in chain order. */
+  answerChain(): SearchProvider[] {
+    return this.searchChain().filter((p) => typeof p.answer === 'function');
   }
   mediaChain(): MediaProvider[] {
     return this.chain('media') as MediaProvider[];
