@@ -1,4 +1,4 @@
-import { CalendarDays, CloudSun, ExternalLink } from "lucide-react";
+import { CalendarDays, CloudSun, ExternalLink, Film, Star } from "lucide-react";
 import type { DisplayBlock } from "../../lib/api";
 
 /**
@@ -92,6 +92,9 @@ function FixturesBlock({ block }: { block: Extract<DisplayBlock, { kind: "fixtur
               {when(f.starts_at, !f.time_unknown)}
               {f.venue && <> · {f.venue}</>}
               {f.score && <> · {f.score}</>}
+              {f.status && /^live|postponed|cancel|abandon|suspend/i.test(f.status) && (
+                <> · <span className="fixture-status">{f.status}</span></>
+              )}
             </span>
           </li>
         ))}
@@ -138,6 +141,63 @@ function WeatherBlock({ block }: { block: Extract<DisplayBlock, { kind: "weather
   );
 }
 
+function MediaBlock({ block }: { block: Extract<DisplayBlock, { kind: "media" }> }) {
+  return (
+    <div className="result-card">
+      <header className="result-card-head">
+        <Film size={13} aria-hidden="true" />
+        <span>{block.items.length > 1 ? "Titles" : block.items[0]?.type === "tv" ? "TV" : "Film"}</span>
+      </header>
+      <ul className="result-media">
+        {block.items.map((m) => {
+          const where = m.watch?.stream.length
+            ? `Stream: ${m.watch.stream.join(", ")}`
+            : m.watch?.rent.length
+              ? `Rent: ${m.watch.rent.join(", ")}`
+              : m.watch?.buy.length
+                ? `Buy: ${m.watch.buy.join(", ")}`
+                : null;
+          return (
+            <li key={`${m.type}-${m.id}`}>
+              {m.poster_url ? (
+                <img className="media-poster" src={m.poster_url} alt="" loading="lazy" referrerPolicy="no-referrer" />
+              ) : (
+                <span className="media-poster media-poster-empty" aria-hidden="true" />
+              )}
+              <div className="media-body">
+                <a href={m.url} target="_blank" rel="noopener noreferrer" className="media-title">
+                  {m.title}
+                  {m.released && <span className="media-year"> ({m.released.slice(0, 4)})</span>}
+                </a>
+                <span className="media-meta">
+                  {m.rating != null && (
+                    <>
+                      <Star size={10} aria-hidden="true" /> {m.rating.toFixed(1)}
+                    </>
+                  )}
+                  {m.genres?.length ? <> · {m.genres.join(", ")}</> : null}
+                </span>
+                {where && (
+                  <a
+                    className="media-watch"
+                    href={m.watch?.link ?? m.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {where}
+                  </a>
+                )}
+                {m.overview && <p className="source-snippet">{m.overview}</p>}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="media-credit">TMDB · where-to-watch by JustWatch</p>
+    </div>
+  );
+}
+
 export function ResultBlocks({ blocks }: { blocks?: DisplayBlock[] | null }) {
   if (!blocks?.length) return null;
 
@@ -151,6 +211,8 @@ export function ResultBlocks({ blocks }: { blocks?: DisplayBlock[] | null }) {
             return <FixturesBlock key={i} block={block} />;
           case "weather":
             return <WeatherBlock key={i} block={block} />;
+          case "media":
+            return <MediaBlock key={i} block={block} />;
           default:
             return null;
         }

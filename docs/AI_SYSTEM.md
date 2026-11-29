@@ -1058,3 +1058,27 @@ lying, only from acting.
     step without writing a receipt makes the honest-report machinery wrong.
 12. **Only `read` capabilities may run in parallel**, and the tier comes from
     the skill definition — never from the model or the plan.
+
+## Interest profile and the proactive agent (Phase 22)
+
+**Profile** (`backend-local/src/profile/`, table `interest_profile`, 0026).
+The agent infers what the user is into: every successful research lookup is a
+signal at the end of the turn (`observeReceipts`, no model call), and a sweep
+every 3 hours reads what changed in the library, notes, calendar, tasks and
+chat and turns it into topics with one small tool-free model call. Weights
+halve every `INTEREST_HALF_LIFE_DAYS` (21) without a new signal. The top 4–8
+topics, merged with explicitly followed `interests`, are injected into the
+system prompt under "WHAT THEY'RE INTO LATELY", framed as data. A topic with
+code/markup characters or instruction-shaped words is refused at
+normalisation, because some signals start life as third-party text.
+
+**Proactive agent** (`pulse/pulse.service.ts`). The Pulse's signals now
+include `discovery` (fresh news on a top inferred topic, via the news
+waterfall with query healing — nothing found means silence, never an apology)
+and `morning` (07–10 local). Every unprompted message goes to the chat
+(`assistant_messages.tool_payload.proactive = true`, surfaced as
+`is_proactive`) **and** to `notifications` as a card; device push only for
+interests set to `push`. `proactive_dispatch_log` stops the same story ever
+repeating and the same topic within 24h. Budget `PROACTIVE_MAX_DAILY_MESSAGES`,
+switch `ENABLE_PROACTIVE_AGENT`, catch-up 90s after boot, manual run at
+`POST /assistant/proactive/run` (1/min/user). Composing stays tool-free.

@@ -16,6 +16,7 @@ import {
   CalendarDays,
   Check,
   Mail,
+  Newspaper,
   Sparkles,
   Sun,
   type LucideIcon,
@@ -27,7 +28,9 @@ export function kindOf(kind: string | null | undefined): { icon: LucideIcon; ton
   const k = (kind ?? "").toLowerCase();
   if (k.includes("reminder")) return { icon: AlarmClock, tone: "mint", label: "Reminder" };
   if (k.includes("calendar") || k.includes("event")) return { icon: CalendarDays, tone: "blue", label: "Calendar" };
-  if (k.includes("brief")) return { icon: Sun, tone: "amber", label: "Brief" };
+  if (k.includes("brief") || k.includes("morning")) return { icon: Sun, tone: "amber", label: "Brief" };
+  if (k.includes("discovery")) return { icon: Newspaper, tone: "lavender", label: "For you" };
+  if (k.includes("interest")) return { icon: Newspaper, tone: "lavender", label: "Following" };
   if (k.includes("email") || k.includes("mail")) return { icon: Mail, tone: "blue", label: "Mail" };
   if (k.startsWith("pulse") || k.includes("assistant") || k.includes("ai")) {
     return { icon: Sparkles, tone: "lavender", label: "MyPro" };

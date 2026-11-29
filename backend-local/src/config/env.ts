@@ -159,6 +159,43 @@ const schema = z.object({
   FIRECRAWL_API_KEY: optionalText(),
 
   /**
+   * Currents (currentsapi.services) — the first news tier. Free: ~600
+   * requests/day, real publication dates and lead images.
+   */
+  CURRENTS_API_KEY: optionalText(),
+  /**
+   * NewsAPI.org — the second news tier. Free developer key: 100 requests/day,
+   * articles delayed ~24h on that plan, so it backs Currents up rather than
+   * leading.
+   */
+  NEWS_API_KEY: optionalText(),
+  /**
+   * Google News RSS search — keyless, quota-free, the floor under the paid
+   * news tiers. On by default; 'false' removes it from the chain.
+   */
+  GOOGLE_NEWS_RSS_ENABLED: blankAsUndefined(
+    z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
+  ),
+  /** ISO-3166 alpha-2. Edition for Google News, region for TMDB providers. */
+  DEFAULT_NEWS_COUNTRY: blankAsUndefined(
+    z.string().regex(/^[A-Za-z]{2}$/).default('IN').transform((v) => v.toUpperCase()),
+  ),
+  /** ISO-639-1. */
+  DEFAULT_NEWS_LANGUAGE: blankAsUndefined(
+    z.string().regex(/^[A-Za-z]{2}$/).default('en').transform((v) => v.toLowerCase()),
+  ),
+  /**
+   * API-Sports (api-sports.io) — football fixtures and live scores. The free
+   * plan is 100 requests/day and cannot read the current season by season, so
+   * the provider reads by date and live, and caches hard.
+   */
+  API_SPORTS_KEY: optionalText(),
+  /** TMDB v4 read access token (preferred). Sent as a Bearer token. */
+  TMDB_ACCESS_TOKEN: optionalText(),
+  /** TMDB v3 API key, used only when there is no access token. */
+  TMDB_API_KEY: optionalText(),
+
+  /**
    * Comma-separated provider ids, best first. Blank → the built-in order,
    * filtered to whatever is configured. An unknown id is logged and skipped.
    */
@@ -167,6 +204,7 @@ const schema = z.object({
   RESEARCH_SPORTS_PROVIDERS: optionalText(),
   RESEARCH_EXTRACT_PROVIDERS: optionalText(),
   RESEARCH_WEATHER_PROVIDERS: optionalText(),
+  RESEARCH_MEDIA_PROVIDERS: optionalText(),
 
   /** How we identify ourselves when fetching. Never the user's details. */
   RESEARCH_USER_AGENT: optionalText(),
@@ -181,6 +219,31 @@ const schema = z.object({
   RESEARCH_CACHE_TTL_MINUTES: z.coerce.number().int().min(0).default(180),
   /** Forecasts go stale faster than articles do. */
   RESEARCH_WEATHER_TTL_MINUTES: z.coerce.number().int().min(0).default(30),
+  /**
+   * The in-process cache in front of the Supabase one, in seconds. Absorbs
+   * the burst when the Pulse and a chat turn ask the same thing, or a cold
+   * Render start replays several questions at once. 0 disables it.
+   */
+  SEARCH_CACHE_TTL_SECONDS: z.coerce.number().int().min(0).default(900),
+  /**
+   * Wall-clock ceiling on one call to a JSON API provider. Shorter than a page
+   * fetch on purpose: a news API that has not answered in 7s is better skipped
+   * for the next tier than waited on.
+   */
+  RESEARCH_API_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(30_000).default(7_000),
+
+  /* ---- the proactive agent (the Pulse) -------------------------------- */
+  /** Master switch for unprompted messages. The clock (SCHEDULER_ENABLED) is separate. */
+  ENABLE_PROACTIVE_AGENT: blankAsUndefined(
+    z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
+  ),
+  /** Unprompted messages per user per local day, across every signal. */
+  PROACTIVE_MAX_DAILY_MESSAGES: z.coerce.number().int().min(0).max(24).default(4),
+  /**
+   * How fast an interest fades when nothing feeds it, in days: a topic's
+   * weight halves every this-many days without a new signal.
+   */
+  INTEREST_HALF_LIFE_DAYS: z.coerce.number().min(1).max(365).default(21),
 
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120),
@@ -221,4 +284,29 @@ export function normalizeRenderBase(raw: string | undefined | null): string | nu
   const withScheme = /^https?:\/\//i.test(value) ? value : `https://${value}`;
   const trimmed = withScheme.replace(/\/+$/, '');
   return /\/api\/v1$/i.test(trimmed) ? trimmed : `${trimmed}/api/v1`;
+}
+
+/**
+ * What is switched off for want of a key, in words a person can act on.
+ * Printed once at boot. Never fatal: every one of these degrades to the next
+ * provider in its chain, and the agent must start without any of them. Pure
+ * over the parsed env, so it is unit-tested.
+ */
+export function capabilityWarnings(config: Env): string[] {
+  const out: string[] = [];
+  if (!config.CURRENTS_API_KEY) out.push('CURRENTS_API_KEY not set — news skips Currents (tier 1).');
+  if (!config.NEWS_API_KEY) out.push('NEWS_API_KEY not set — news skips NewsAPI (tier 2).');
+  if (!config.GOOGLE_NEWS_RSS_ENABLED) {
+    out.push('GOOGLE_NEWS_RSS_ENABLED=false — news loses its keyless floor; GDELT is all that is left.');
+  }
+  if (!config.API_SPORTS_KEY) {
+    out.push('API_SPORTS_KEY not set — no football live scores; fixtures come from TheSportsDB only.');
+  }
+  if (!config.TMDB_ACCESS_TOKEN && !config.TMDB_API_KEY) {
+    out.push('TMDB_ACCESS_TOKEN / TMDB_API_KEY not set — search_media (films and TV) is switched off.');
+  }
+  if (config.ENABLE_PROACTIVE_AGENT && !config.SCHEDULER_ENABLED) {
+    out.push('ENABLE_PROACTIVE_AGENT is on but SCHEDULER_ENABLED is off on this node — no proactive messages from here.');
+  }
+  return out;
 }

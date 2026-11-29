@@ -280,7 +280,7 @@ export const CAPABILITY_META: Readonly<Record<string, CapabilityMeta>> = {
   }),
   news_search: meta({
     name: 'news_search',
-    version: '1.0.0',
+    version: '1.1.0',
     category: 'news',
     keywords: ['news', 'latest', 'headlines', 'happening', 'happened', 'update on',
       'story', 'announced', 'reported', 'latest on', 'recent', 'what is going on',
@@ -297,11 +297,12 @@ export const CAPABILITY_META: Readonly<Record<string, CapabilityMeta>> = {
   }),
   sports_fixtures: meta({
     name: 'sports_fixtures',
-    version: '1.0.0',
+    version: '1.1.0',
     category: 'sports',
     keywords: ['match', 'matches', 'fixture', 'fixtures', 'game', 'games', 'playing',
       'play', 'cricket', 'football', 'score', 'result', 'results', 'tournament',
-      'series', 'world cup', 'kickoff', 'vs'],
+      'series', 'world cup', 'kickoff', 'vs', 'live score', 'scores', 'soccer',
+      'premier league', 'league'],
     dependencies: ['get_now'],
     enabled: true,
   }),
@@ -312,6 +313,20 @@ export const CAPABILITY_META: Readonly<Record<string, CapabilityMeta>> = {
     keywords: ['weather', 'rain', 'raining', 'forecast', 'temperature', 'hot', 'cold',
       'sunny', 'wind', 'humid', 'outside', 'outdoors', 'run', 'ride', 'walk', 'train',
       'workout', 'work out', 'gym'],
+    enabled: true,
+  }),
+
+  search_media: meta({
+    name: 'search_media',
+    version: '1.0.0',
+    category: 'media',
+    // Phrases, not the bare words: "show me", "cricket series" and "watch
+    // India for me" belong to other capabilities.
+    keywords: ['movie', 'movies', 'film', 'films', 'tv show', 'tv shows', 'tv series',
+      'web series', 'what to watch', 'where to watch', 'where can i watch', 'watch tonight',
+      'something to watch', 'netflix', 'prime video', 'hotstar', 'jiohotstar', 'streaming',
+      'trailer', 'imdb', 'tmdb', 'new season', 'episode', 'anime', 'documentary', 'binge',
+      'cinema', 'box office', 'trending shows'],
     enabled: true,
   }),
 

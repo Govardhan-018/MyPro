@@ -405,6 +405,10 @@ export class SkillsService {
         return `Checked fixtures for ${pick(args, 'team') ?? 'a team'}`;
       case 'get_weather':
         return `Checked the weather in ${pick(args, 'place') ?? 'their area'}`;
+      case 'search_media':
+        return pick(args, 'query')
+          ? `Looked up "${pick(args, 'query')}" on TMDB`
+          : 'Checked what is trending to watch';
       case 'list_activities':
         return 'Looked at your training history';
       case 'follow_interest':

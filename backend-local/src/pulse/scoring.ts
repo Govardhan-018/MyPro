@@ -15,7 +15,11 @@ export type SignalType =
   | 'evening'
   | 'weekly'
   /** Something they asked to be kept updated on actually happened (20.6). */
-  | 'interest';
+  | 'interest'
+  /** Fresh news on something the profile says they are into, unasked. */
+  | 'discovery'
+  /** The morning brief: today's plan plus one thing worth knowing. */
+  | 'morning';
 
 export interface Candidate {
   signalType: SignalType;

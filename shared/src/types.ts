@@ -72,6 +72,10 @@ export interface AssistantMessageRow {
   role: 'user' | 'assistant' | 'tool' | 'system';
   content: string | null;
   created_at: string;
+  /** True when the assistant sent this unprompted (the Pulse). */
+  is_proactive?: boolean;
+  /** Which signal sent it: discovery | morning | interest | task | email | … */
+  proactive_signal?: string | null;
 }
 
 export interface AssistantSettingsRow {
@@ -147,6 +151,23 @@ export type DisplayBlock =
         max_c?: number;
         precipitation_chance?: number;
         summary?: string;
+      }[];
+    }
+  | {
+      kind: 'media';
+      from: string;
+      items: {
+        id: number;
+        type: 'movie' | 'tv';
+        title: string;
+        released?: string;
+        /** 0..10 audience score. */
+        rating?: number;
+        overview?: string;
+        genres?: string[];
+        poster_url?: string;
+        url: string;
+        watch?: { region: string; stream: string[]; rent: string[]; buy: string[]; link?: string };
       }[];
     };
 

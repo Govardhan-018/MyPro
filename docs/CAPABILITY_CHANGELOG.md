@@ -9,6 +9,25 @@ Why this file: the agent picks capabilities by description and the planner
 names them by id, so a quiet rename or tier change is a routing regression that
 nothing else records. `docs/AGENT_SPEC.md` is the spec; this is the history.
 
+## 2026-11-29 — Phase 22, the news waterfall, media and the proactive agent
+
+- **Added** `search_media` (read, category `media`, 1.0.0) — TMDB: search,
+  trending, details, ratings and where-to-watch for the user's region.
+  Renders as a `media` card.
+- **Added** category `media`.
+- **Changed** `news_search` 1.0.0 → 1.1.0: the chain is now Currents → NewsAPI
+  → Guardian/NewsData → Google News RSS → RSS → GDELT, and an **empty** answer
+  fails over like an error. Queries are sanitised; when every tier is empty
+  the query is healed (broadened) once. Results carry `failed_over`,
+  `query_used`, `healed_note`, and each article an `id` (and `image_url`
+  where given). Near-duplicate headlines are merged.
+- **Changed** `sports_fixtures` 1.0.0 → 1.1.0: API-Sports (football, live
+  scores) tried before TheSportsDB; when no provider has fixtures the result
+  carries recent `news` for the team, rendered as a sources card.
+- **Not renamed**: the brief called these `search_news` / `search_sports`.
+  The existing names stay, because stored `skill_invocations`, plans, routing
+  evals and display blocks all key on them; the behaviour is what changed.
+
 ## 2026-11-22 — Phase 20.5 / 20.6, training and interests
 
 - **Added** `list_activities` (read, category `fitness`) — Strava, through

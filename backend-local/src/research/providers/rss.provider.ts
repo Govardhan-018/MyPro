@@ -100,7 +100,7 @@ export class RssProvider implements NewsProvider {
  * for tests.
  */
 export function parseFeed(xml: string, fetchedAt: string, provider: string): SourceDoc[] {
-  const items = [...xml.matchAll(/<(item|entry)\b[\s\S]*?<\/\1>/gi)].map((m) => m[0]);
+  const items = [...xmlBlocks(xml, 'item'), ...xmlBlocks(xml, 'entry')];
 
   const out: SourceDoc[] = [];
 
@@ -128,22 +128,53 @@ export function parseFeed(xml: string, fetchedAt: string, provider: string): Sou
   return out;
 }
 
+/**
+ * Every `<name …>…</name>` block, found by a linear scan.
+ *
+ * A lazy regex (`<item[\s\S]*?</item>`) restarts from every unclosed
+ * `<item` and rescans to the end, which is quadratic: a hostile or broken
+ * feed of a megabyte of `<item` tags would pin the CPU. This walks forward
+ * once. Capped, because no real feed has thousands of items.
+ */
+export function xmlBlocks(xml: string, name: string, max = 500): string[] {
+  const out: string[] = [];
+  const lower = xml.toLowerCase();
+  const open = `<${name.toLowerCase()}`;
+  const close = `</${name.toLowerCase()}>`;
+  let from = 0;
+  while (out.length < max) {
+    const start = lower.indexOf(open, from);
+    if (start < 0) break;
+    // `<item` must be the whole tag name: not `<itemref`.
+    const next = lower.charAt(start + open.length);
+    if (next && !/[\s>/]/.test(next)) {
+      from = start + open.length;
+      continue;
+    }
+    const end = lower.indexOf(close, start + open.length);
+    if (end < 0) break; // unclosed: nothing further can be a complete block
+    out.push(xml.slice(start, end + close.length));
+    from = end + close.length;
+  }
+  return out;
+}
+
 /** First occurrence of a tag's text content, CDATA unwrapped. */
-function tag(xml: string, name: string): string {
+export function tag(xml: string, name: string): string {
   const match = xml.match(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`, 'i'));
   if (!match) return '';
   return match[1].replace(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/i, '$1').trim();
 }
 
 /** An attribute of a self-closing tag, which is how Atom writes its links. */
-function attr(xml: string, name: string, attribute: string): string {
+export function attr(xml: string, name: string, attribute: string): string {
   const match = xml.match(new RegExp(`<${name}\\b[^>]*\\b${attribute}="([^"]+)"`, 'i'));
   return match ? match[1] : '';
 }
 
-const strip = (html: string): string => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+export const strip = (html: string): string => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
-function decode(text: string): string {
+export function decode(text: string): string {
   return text
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')

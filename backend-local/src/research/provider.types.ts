@@ -8,10 +8,16 @@
  * `docs/RESEARCH_PROVIDERS.md` for the five-step recipe.
  */
 
-export type ProviderKind = 'search' | 'news' | 'sports' | 'extract' | 'weather';
+export type ProviderKind = 'search' | 'news' | 'sports' | 'extract' | 'weather' | 'media';
 
 /** A retrieved, citable source. Always carries where it came from. */
 export interface SourceDoc {
+  /**
+   * Stable id for the story (a hash of its normalised URL), set by the
+   * research service. Lets the UI and the Pulse's dispatch log refer to one
+   * article whichever provider delivered it.
+   */
+  id?: string;
   title: string;
   url: string;
   publisher?: string;
@@ -26,6 +32,8 @@ export interface SourceDoc {
   provider: string;
   /** Provider-native relevance, 0..1 where known. Not comparable across providers. */
   score?: number;
+  /** Lead image, when the provider gives one. Third-party URL — display only. */
+  image_url?: string;
 }
 
 export interface FixtureDoc {
@@ -146,6 +154,59 @@ export interface SportsQuery {
   limit: number;
 }
 
+/** Movies and TV (TMDB). */
+export type MediaType = 'movie' | 'tv';
+
+export interface MediaQuery {
+  /** search: find by title. trending: what is hot now. details: one title by id. */
+  mode: 'search' | 'trending' | 'details';
+  /** Title text, for `search`. */
+  q?: string;
+  /** Restrict to one type; absent searches both. Required for `details`. */
+  type?: MediaType;
+  /** Provider id of a title, for `details`. */
+  id?: number;
+  /** ISO-3166 alpha-2, for where-to-watch. */
+  region: string;
+  language: string;
+  limit: number;
+}
+
+export interface MediaItem {
+  id: number;
+  type: MediaType;
+  title: string;
+  /** YYYY-MM-DD, release (movie) or first air date (tv). */
+  released?: string;
+  /** 0..10, the provider's audience score. */
+  rating?: number;
+  votes?: number;
+  overview?: string;
+  genres?: string[];
+  runtime_minutes?: number;
+  seasons?: number;
+  status?: string;
+  poster_url?: string;
+  /** Public page for the title, for a citation. */
+  url: string;
+  /** Streaming / rent / buy, for the requested region. Only after `details`. */
+  watch?: {
+    region: string;
+    stream: string[];
+    rent: string[];
+    buy: string[];
+    /** The provider's own "where to watch" page; it must be credited. */
+    link?: string;
+  };
+  provider: string;
+}
+
+export interface MediaResult {
+  items: MediaItem[];
+  provider: string;
+  fetched_at: string;
+}
+
 /** What every provider must answer, whether it costs money or not. */
 export interface ResearchProvider {
   readonly id: string;
@@ -183,7 +244,13 @@ export interface WeatherProvider extends ResearchProvider {
   forecast(query: WeatherQuery): Promise<WeatherReport>;
 }
 
+export interface MediaProvider extends ResearchProvider {
+  readonly kind: 'media';
+  media(query: MediaQuery): Promise<MediaResult>;
+}
+
 export type AnyProvider =
+  | MediaProvider
   | SearchProvider
   | NewsProvider
   | SportsProvider

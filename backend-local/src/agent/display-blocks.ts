@@ -64,6 +64,23 @@ export type DisplayBlock =
         precipitation_chance?: number;
         summary?: string;
       }[];
+    }
+  | {
+      kind: 'media';
+      from: string;
+      items: {
+        id: number;
+        type: 'movie' | 'tv';
+        title: string;
+        released?: string;
+        /** 0..10 audience score. */
+        rating?: number;
+        overview?: string;
+        genres?: string[];
+        poster_url?: string;
+        url: string;
+        watch?: { region: string; stream: string[]; rent: string[]; buy: string[]; link?: string };
+      }[];
     };
 
 /** One tool result, as the executor saw it. */
@@ -78,6 +95,23 @@ const MAX_ITEMS = 6;
 
 const str = (v: unknown): string | undefined =>
   typeof v === 'string' && v.trim() ? v.trim() : undefined;
+
+/**
+ * A URL a card may render as a link or an image: http(s) only, and parseable.
+ * Every URL here came from a third party (a news API, an RSS feed, TMDB), so
+ * `javascript:`, `data:` and anything else that is not a web address is
+ * dropped at this boundary, whatever the provider promised.
+ */
+export const safeUrl = (v: unknown): string | undefined => {
+  const raw = str(v);
+  if (!raw || raw.length > 2048) return undefined;
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+};
 const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 
@@ -115,7 +149,7 @@ export function buildBlocks(outputs: readonly ToolOutput[]): DisplayBlock[] {
         const items = rows(data.sources ?? data.articles)
           .map((s) => ({
             title: str(s.title) ?? '',
-            url: str(s.url) ?? '',
+            url: safeUrl(s.url) ?? '',
             publisher: str(s.publisher),
             published_at: str(s.published_at),
             snippet: str(s.snippet)?.slice(0, 220),
@@ -127,7 +161,7 @@ export function buildBlocks(outputs: readonly ToolOutput[]): DisplayBlock[] {
       }
 
       case 'fetch_page': {
-        const url = str(data.url);
+        const url = safeUrl(data.url);
         const title = str(data.title);
         if (url) {
           blocks.push({
@@ -146,7 +180,55 @@ export function buildBlocks(outputs: readonly ToolOutput[]): DisplayBlock[] {
         break;
       }
 
+      case 'search_media': {
+        const items = rows(data.items)
+          .map((m) => {
+            const watch = m.watch as Record<string, unknown> | undefined;
+            const names = (v: unknown) =>
+              Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 6) : [];
+            return {
+              id: num(m.id) ?? 0,
+              type: (m.type === 'tv' ? 'tv' : 'movie') as 'movie' | 'tv',
+              title: str(m.title) ?? '',
+              released: str(m.released),
+              rating: num(m.rating),
+              overview: str(m.overview)?.slice(0, 220),
+              genres: names(m.genres).slice(0, 3),
+              poster_url: safeUrl(m.poster_url),
+              url: safeUrl(m.url) ?? '',
+              watch: watch
+                ? {
+                    region: str(watch.region) ?? '',
+                    stream: names(watch.stream),
+                    rent: names(watch.rent),
+                    buy: names(watch.buy),
+                    link: safeUrl(watch.link),
+                  }
+                : undefined,
+            };
+          })
+          .filter((m) => m.title && m.url)
+          .slice(0, MAX_ITEMS);
+        if (items.length) blocks.push({ kind: 'media', from: output.name, items });
+        break;
+      }
+
       case 'sports_fixtures': {
+        // When the fixtures providers had nothing, the skill looked at the
+        // news instead; those are sources like any other.
+        const news = data.news as Record<string, unknown> | undefined;
+        const articles = rows(news?.articles)
+          .map((s) => ({
+            title: str(s.title) ?? '',
+            url: safeUrl(s.url) ?? '',
+            publisher: str(s.publisher),
+            published_at: str(s.published_at),
+            snippet: str(s.snippet)?.slice(0, 220),
+          }))
+          .filter((s) => s.title && s.url)
+          .slice(0, MAX_ITEMS);
+        if (articles.length) blocks.push({ kind: 'sources', from: output.name, items: articles });
+
         const items = rows(data.fixtures)
           .map((f) => ({
             home: str(f.home) ?? '',
@@ -241,6 +323,8 @@ export function blocksNote(blocks: readonly DisplayBlock[]): string {
         return `${block.items.length} fixture(s) with teams, dates and venues`;
       case 'weather':
         return `the forecast for ${block.place}`;
+      case 'media':
+        return `${block.items.length} title(s) with ratings, release dates and where to watch`;
     }
   });
 

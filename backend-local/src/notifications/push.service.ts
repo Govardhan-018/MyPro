@@ -90,7 +90,16 @@ export class PushService {
    * Record a notification and fan it out.
    * Returns the new row's id, or null if even the insert failed.
    */
-  async send(userId: string, payload: NotifyPayload): Promise<string | null> {
+  async send(
+    userId: string,
+    payload: NotifyPayload,
+    /**
+     * fanOut: false records the in-app card (and Realtime carries it to an
+     * open app) without buzzing any device — for things worth seeing next
+     * time, not worth interrupting for.
+     */
+    options: { fanOut?: boolean } = {},
+  ): Promise<string | null> {
     const { data, error } = await this.supabase.admin
       .from('notifications')
       .insert({
@@ -110,6 +119,7 @@ export class PushService {
     }
 
     const id = (data as { id: string }).id;
+    if (options.fanOut === false) return id;
     // Fan-out is best-effort and must not hold up the caller's own work.
     const delivered = await this.fanOut(userId, id, payload);
     if (delivered > 0) {

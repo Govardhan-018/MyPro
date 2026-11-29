@@ -222,6 +222,33 @@ services:
       - key: NEWS_RSS_FEEDS
         sync: false
 
+      # The news waterfall, live scores and films/TV. Secrets: entered in the
+      # dashboard, never committed. Google News RSS needs no key.
+      - key: CURRENTS_API_KEY
+        sync: false
+      - key: NEWS_API_KEY
+        sync: false
+      - key: API_SPORTS_KEY
+        sync: false
+      - key: TMDB_ACCESS_TOKEN
+        sync: false
+      - key: TMDB_API_KEY
+        sync: false
+      - key: GOOGLE_NEWS_RSS_ENABLED
+        value: "true"
+      - key: DEFAULT_NEWS_COUNTRY
+        value: "IN"
+      - key: DEFAULT_NEWS_LANGUAGE
+        value: "en"
+
+      # The proactive agent (the Pulse). Runs only where SCHEDULER_ENABLED is.
+      - key: ENABLE_PROACTIVE_AGENT
+        value: "true"
+      - key: PROACTIVE_MAX_DAILY_MESSAGES
+        value: "4"
+      - key: SEARCH_CACHE_TTL_SECONDS
+        value: "900"
+
 # ---------------------------------------------------------------------
 # Staying awake, and the free-tier arithmetic
 #

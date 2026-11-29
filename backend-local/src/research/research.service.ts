@@ -5,11 +5,14 @@ import { ResearchCacheService } from './cache.service';
 import { FetchRefused } from './http.service';
 import type {
   ExtractResult,
+  MediaQuery,
+  MediaResult,
   ProviderKind,
   SourceDoc,
   SportsResult,
   WeatherReport,
 } from './provider.types';
+import { articleId, healQuery, sameStory, sanitizeQuery } from './query-healing';
 
 /**
  * Research orchestration: cache, then the provider chain, with usage recorded
@@ -24,17 +27,41 @@ import type {
  * message names what was tried, so the model can tell the user something
  * true ("search is not configured" / "all three providers failed") instead of
  * inventing an answer.
+ *
+ * An EMPTY answer fails over too (the resilient waterfall). A provider that
+ * returns nothing has not answered the question — its index may simply not
+ * have the story yet — so the next tier is asked. Only when every tier was
+ * reachable and empty is "nothing found" returned, and for search and news
+ * that triggers one query-healing pass (`query-healing.ts`): the query is
+ * broadened to its core terms and the waterfall runs once more. Empty
+ * answers are never cached, and never mark a chain down — the providers
+ * were reachable, they just had nothing.
+ *
+ * Queries are sanitised before any of this ("latest updates on India please"
+ * → "India"), which also makes the cache hit far more often.
  */
 
 export interface SearchOutcome {
   sources: SourceDoc[];
   provider: string;
   cached: boolean;
+  /** Providers passed over before this one answered, with the reason. */
+  failed_over?: string[];
+  /** The query actually sent, when sanitising or healing changed it. */
+  query_used?: string;
+  /** Set when the original query found nothing and a broader one was used. */
+  healed_from?: string;
 }
 
 export interface FixtureOutcome extends SportsResult {
   provider: string;
   cached: boolean;
+  failed_over?: string[];
+}
+
+export interface MediaOutcome extends MediaResult {
+  cached: boolean;
+  failed_over?: string[];
 }
 
 export interface BriefOutcome {
@@ -88,20 +115,22 @@ export class ResearchService {
     userId?: string;
   }): Promise<SearchOutcome> {
     const limit = clamp(params.limit, 1, 10);
-    const key = this.cache.key('search', {
-      q: params.q,
-      limit,
-      fresh: params.freshnessDays ?? '',
-    });
 
-    return this.run('search', key, params.userId, this.registry.searchChain(), async (p) => {
-      const sources = await p.search({
-        q: params.q,
-        limit,
-        freshnessDays: params.freshnessDays,
-      });
-      return { sources: dedupe(sources).slice(0, limit), provider: p.id, cached: false };
-    });
+    const attempt = (q: string) =>
+      this.run(
+        'search',
+        this.cache.key('search', { q, limit, fresh: params.freshnessDays ?? '' }),
+        params.userId,
+        this.registry.searchChain(),
+        async (p) => {
+          const sources = await p.search({ q, limit, freshnessDays: params.freshnessDays });
+          return { sources: dedupe(sources).slice(0, limit), provider: p.id, cached: false };
+        },
+        undefined,
+        (r) => r.sources.length === 0,
+      );
+
+    return this.withHealing(params.q, attempt);
   }
 
   async news(params: {
@@ -112,22 +141,28 @@ export class ResearchService {
     userId?: string;
   }): Promise<SearchOutcome> {
     const limit = clamp(params.limit, 1, 10);
-    const key = this.cache.key('news', {
-      q: params.q ?? '',
-      topic: params.topic ?? '',
-      limit,
-      since: params.sinceDays ?? '',
-    });
 
-    return this.run('news', key, params.userId, this.registry.newsChain(), async (p) => {
-      const sources = await p.news({
-        q: params.q,
-        topic: params.topic,
-        limit,
-        sinceDays: params.sinceDays,
-      });
-      return { sources: dedupe(sources).slice(0, limit), provider: p.id, cached: false };
-    });
+    const attempt = (q: string | undefined) =>
+      this.run(
+        'news',
+        this.cache.key('news', {
+          q: q ?? '',
+          topic: params.topic ?? '',
+          limit,
+          since: params.sinceDays ?? '',
+        }),
+        params.userId,
+        this.registry.newsChain(),
+        async (p) => {
+          const sources = await p.news({ q, topic: params.topic, limit, sinceDays: params.sinceDays });
+          return { sources: dedupe(sources).slice(0, limit), provider: p.id, cached: false };
+        },
+        undefined,
+        (r) => r.sources.length === 0,
+      );
+
+    if (!params.q) return attempt(undefined);
+    return this.withHealing(params.q, attempt);
   }
 
   async fixtures(params: {
@@ -149,10 +184,67 @@ export class ResearchService {
       limit,
     });
 
-    return this.run('sports', key, params.userId, this.registry.sportsChain(), async (p) => {
-      const result = await p.fixtures({ ...params, limit });
-      return { ...result, provider: p.id, cached: false };
+    return this.run(
+      'sports',
+      key,
+      params.userId,
+      this.registry.sportsChain(),
+      async (p) => {
+        const result = await p.fixtures({ ...params, limit });
+        return { ...result, provider: p.id, cached: false };
+      },
+      undefined,
+      // No fixtures from one provider is worth asking the next about: API-Sports
+      // only knows football, TheSportsDB knows cricket.
+      (r) => r.fixtures.length === 0,
+      // When nobody has fixtures, the answer that at least recognised the name
+      // is the honest one ("India: nothing scheduled" beats "who?").
+      (empties) => empties.find((r) => r.resolved) ?? empties[0],
+    );
+  }
+
+  /** Movies and TV: search by title, what is trending, or one title in full. */
+  async media(params: {
+    mode: MediaQuery['mode'];
+    q?: string;
+    type?: MediaQuery['type'];
+    id?: number;
+    region?: string;
+    limit: number;
+    userId?: string;
+  }): Promise<MediaOutcome> {
+    const limit = clamp(params.limit, 1, 10);
+    const region = (params.region ?? env().DEFAULT_NEWS_COUNTRY).toUpperCase();
+    const q = params.q ? sanitizeQuery(params.q) : undefined;
+    const key = this.cache.key('media', {
+      mode: params.mode,
+      q: q ?? '',
+      type: params.type ?? '',
+      id: params.id ?? '',
+      region,
+      limit,
     });
+
+    return this.run(
+      'media',
+      key,
+      params.userId,
+      this.registry.mediaChain(),
+      async (p) => ({
+        ...(await p.media({
+          mode: params.mode,
+          q,
+          type: params.type,
+          id: params.id,
+          region,
+          language: env().DEFAULT_NEWS_LANGUAGE,
+          limit,
+        })),
+        cached: false,
+      }),
+      undefined,
+      (r) => r.items.length === 0,
+    );
   }
 
   async fetchPage(params: {
@@ -247,6 +339,37 @@ export class ResearchService {
     return { sources, providers, unread };
   }
 
+  // ---- healing ------------------------------------------------------------
+
+  /**
+   * Sanitise, run the waterfall, and if every tier came back empty, broaden
+   * the query once and run it again. A chain that *failed* (threw) is not
+   * healed: a broader query cannot fix a provider that is down.
+   */
+  private async withHealing(
+    raw: string,
+    attempt: (q: string) => Promise<SearchOutcome>,
+  ): Promise<SearchOutcome> {
+    const q = sanitizeQuery(raw) || raw;
+    const first = await attempt(q);
+    const annotate = (o: SearchOutcome, used: string): SearchOutcome =>
+      used.trim().toLowerCase() === raw.trim().toLowerCase() ? o : { ...o, query_used: used };
+
+    if (first.sources.length) return annotate(first, q);
+
+    const healed = healQuery(q);
+    if (!healed) return annotate(first, q);
+
+    this.logger.log(`no results for "${q}" — healing to "${healed}"`);
+    try {
+      const second = await attempt(healed);
+      if (second.sources.length) return { ...second, query_used: healed, healed_from: raw };
+    } catch (err) {
+      this.logger.warn(`healed query "${healed}" failed — ${shortMessage(err)}`);
+    }
+    return annotate(first, q);
+  }
+
   // ---- cache + chain ----------------------------------------------------
 
   /**
@@ -256,13 +379,20 @@ export class ResearchService {
    * `cached: true`), because "how often did we actually call out?" is the
    * question a quota readout has to answer.
    */
-  private async run<P extends { id: string }, T extends { provider?: string; cached: boolean }>(
+  private async run<
+    P extends { id: string },
+    T extends { provider?: string; cached: boolean; failed_over?: string[] },
+  >(
     kind: ProviderKind,
     cacheKey: string,
     userId: string | undefined,
     chain: P[],
     attempt: (provider: P) => Promise<T>,
     ttlMinutes?: number,
+    /** An answer that is no answer: fail over to the next tier. */
+    isEmpty?: (result: T) => boolean,
+    /** Which empty answer to return when every tier was empty. First by default. */
+    pickEmpty?: (empties: T[]) => T,
   ): Promise<T> {
     if (!chain.length) {
       throw new NoProvider(
@@ -299,12 +429,30 @@ export class ResearchService {
     }
 
     const failures: string[] = [];
+    const empties: T[] = [];
 
     for (const provider of chain) {
       const started = Date.now();
       try {
         const result = await attempt(provider);
         this.chainDown.delete(kind);
+
+        if (isEmpty?.(result)) {
+          // Reachable, but nothing to say: try the next tier. Recorded as ok
+          // (the provider worked) with a note, so a quota readout stays true.
+          failures.push(`${provider.id} (no results)`);
+          empties.push(result);
+          await this.cache.record({
+            provider: provider.id,
+            kind,
+            ok: true,
+            durationMs: Date.now() - started,
+            error: 'empty',
+            userId,
+          });
+          continue;
+        }
+
         await this.cache.record({
           provider: provider.id,
           kind,
@@ -319,7 +467,7 @@ export class ResearchService {
           payload: result,
           ttlMinutes,
         });
-        return result;
+        return failures.length ? { ...result, failed_over: [...failures] } : result;
       } catch (err) {
         const reason = err instanceof FetchRefused ? `${err.reason}: ${err.message}` : shortMessage(err);
         failures.push(`${provider.id} (${reason})`);
@@ -334,6 +482,13 @@ export class ResearchService {
           userId,
         });
       }
+    }
+
+    // Every tier that answered had nothing. That is an answer — "nothing
+    // found" — not an outage: no memo, no cache, no throw.
+    if (empties.length) {
+      const chosen = pickEmpty ? pickEmpty(empties) : empties[0];
+      return { ...chosen, failed_over: [...failures] };
     }
 
     const reason = failures.join('; ');
@@ -351,6 +506,11 @@ const clamp = (n: number, min: number, max: number): number =>
 
 /**
  * Same page from two engines is one source. First occurrence wins.
+ *
+ * Two passes: the same URL (tracking parameters, `www` and trailing slashes
+ * ignored), then the same *story* — a wire report syndicated to five sites,
+ * or one headline re-punctuated, is one source however many URLs it has
+ * (`sameStory`). Each survivor gets a stable `id`.
  *
  * Exported for tests: metasearch and chain fallback both produce duplicates,
  * and a duplicated source is a citation that looks like corroboration.
@@ -372,8 +532,9 @@ export function dedupe(sources: SourceDoc[]): SourceDoc[] {
       // Not a parseable URL: fall back to the raw string.
     }
     if (seen.has(key)) continue;
+    if (out.some((kept) => sameStory(kept.title, source.title))) continue;
     seen.add(key);
-    out.push(source);
+    out.push({ ...source, id: source.id ?? articleId(source.url, source.title) });
   }
 
   return out;

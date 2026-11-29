@@ -1120,6 +1120,8 @@ type ChatMessage = {
   blocks?: DisplayBlock[] | null;
   /** Arrived in this session (animate it); history renders at once. */
   fresh?: boolean;
+  /** Sent unprompted by the assistant, and which signal sent it. */
+  proactive?: string | null;
 };
 
 /** "AK" from "ak@…" or a display name — the user's own initials, not a constant. */
@@ -1147,6 +1149,9 @@ const ChatMessageRow = memo(function ChatMessageRow({
         {avatar}
       </div>
       <div className="message-bubble">
+        {m.proactive != null && (
+          <span className="message-proactive">{proactiveLabel(m.proactive)}</span>
+        )}
         {m.from === "ai" ? (
           <RevealReply text={m.text} animate={Boolean(m.fresh)} />
         ) : (
@@ -1166,6 +1171,22 @@ const ChatMessageRow = memo(function ChatMessageRow({
     </div>
   );
 });
+
+/** The kicker on an unprompted message: why it arrived without being asked. */
+function proactiveLabel(signal: string): string {
+  switch (signal) {
+    case "discovery":
+      return "Thought you'd want this";
+    case "morning":
+      return "Morning brief";
+    case "interest":
+      return "Update on something you follow";
+    case "weekly":
+      return "Sunday letter";
+    default:
+      return "Unprompted";
+  }
+}
 
 function receiptTone(status: ReceiptRow["status"]): "ok" | "bad" | "wait" {
   if (status === "success") return "ok";
@@ -1287,6 +1308,7 @@ function AssistantView({ userEmail }: { userEmail?: string | null }) {
                 text: m.content ?? "",
                 time: fmtTime(m.created_at),
                 blocks: m.blocks,
+                proactive: m.is_proactive ? (m.proactive_signal ?? "") : null,
               })),
           );
         })

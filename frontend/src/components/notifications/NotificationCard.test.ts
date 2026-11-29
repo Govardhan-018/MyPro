@@ -19,6 +19,9 @@ describe('notification cards', () => {
     expect(kindOf('reminder').label).toBe('Reminder');
     expect(kindOf('pulse:email').label).toBe('Mail');
     expect(kindOf('pulse:silence').label).toBe('MyPro');
+    expect(kindOf('pulse:morning').label).toBe('Brief');
+    expect(kindOf('pulse:discovery').label).toBe('For you');
+    expect(kindOf('pulse:interest').label).toBe('Following');
     expect(kindOf(null).label).toBe('Notification');
   });
 });

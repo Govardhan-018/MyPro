@@ -90,6 +90,12 @@ never a second implementation.
 | 16 | A companion that initiates | local | ✅ built (16.1–16.4); live behaviour unproven |
 | 17 | The seam | all | ⬜ |
 | 18 | Make it last | all | ⬜ |
+| 22 | News waterfall, media, interest profile, proactive agent | local · web | ✅ built + live-tested (needs migration 0026; API-Sports account suspended at time of test) |
+| 23 | Context-aware proactivity (briefings, feedback loop, profile UI) | local · web | ⬜ next |
+| 24 | Recall: semantic memory over everything | all | ⬜ |
+| 25 | Voice and vision | web/app · local | ⬜ |
+| 26 | Hands: two-way connectors, under approval | render · local | ⬜ |
+| 27 | Prove it: evals, quality and cost readouts | local | ⬜ |
 ---
 
 ## 4. The phases
@@ -831,6 +837,131 @@ migration `0013` applied. Contract: `docs/RESEARCH_PROVIDERS.md`.
 - ✅ **20.7 Live-tested.** Routing, planning and verification run against the
   real model; weather, search, page extraction, fixtures and RSS news against
   real providers. Four defects found and fixed this way — see the risks below.
+
+### ✅ Phase 22 — News waterfall, media, interest profile, proactive agent *(built; live-tested 2026-11-29; needs migration 0026)*
+**Goal: it finds the news even when a provider is down, knows what you are
+into without being told, and tells you something worth knowing before you
+ask — in the chat and as a card, never twice.** Contract:
+`docs/RESEARCH_PROVIDERS.md` § The resilient waterfall.
+
+- ✅ **22.1 Providers.** `currents`, `newsapi`, `google-news` (keyless RSS
+  search) in the news chain; `api-sports` (football live scores, by date +
+  live — the free plan cannot read the current season) ahead of
+  `thesportsdb`; a sixth kind, `media`, with `tmdb`. Keys env-only, sent as
+  headers where the vendor allows.
+- ✅ **22.2 The resilient executor.** `ResearchService.run` fails over on
+  errors, timeouts (7s for APIs), rate limits **and empty answers**; queries
+  are sanitised, and healed once when every tier is empty; near-duplicate
+  headlines merged; in-memory L1 cache (15 min) over the Supabase cache.
+- ✅ **22.3 Skills.** `search_media` (new, `media` card with poster, rating,
+  where-to-watch in IN, TMDB/JustWatch credit). `news_search` reports
+  `failed_over`/healing. `sports_fixtures` falls back to team news when no
+  provider has fixtures. Existing skill names kept (receipts, plans and evals
+  key on them).
+- ✅ **22.4 Interest profile** (`profile/`, `0026`). Weighted topics with a
+  21-day half-life, computed on read. Fed live by every successful lookup
+  (free) and by a 3-hourly sweep of library adds/opens, notes, calendar,
+  tasks and chat (one small model call per user per sweep; library titles
+  alone if the model fails). Top 4–8 (by effort mode), merged with followed
+  interests, injected into every system prompt as data.
+- ✅ **22.5 Proactive agent** (the Pulse, upgraded). New signals
+  **discovery** (fresh news on a top inferred topic — nothing found means
+  nothing sent) and **morning** (07–10 local: today's events/tasks + one
+  headline). **Every** unprompted message is written to the chat (flagged
+  proactive via `tool_payload`, shown with a kicker) **and** as a
+  notification card; only `notify: push` interests buzz a device.
+  `proactive_dispatch_log` blocks the same story forever and the same topic
+  for 24h, across signals. Budget `PROACTIVE_MAX_DAILY_MESSAGES` (4),
+  switch `ENABLE_PROACTIVE_AGENT`, a catch-up pass 90s after boot under the
+  same gates, and `POST /assistant/proactive/run` (1/min) to trigger it.
+- ✅ **22.6 Security pass.** Topic injection into the system prompt refused
+  at normalisation; `safeUrl` on every rendered link/image; linear feed
+  splitting (no ReDoS, no entity expansion); the prune function's execute
+  revoked; endpoint throttled; keys kept out of URLs and errors where the
+  vendor allows. 39 adversarial tests in `security-hardening.test.ts`.
+
+**To finish it:** apply `0026`; put the five keys in the agent's env (Render
+dashboard for `mypro-agent`); check the API-Sports dashboard (the account
+answered "suspended" during testing — the chain falls through to TheSportsDB
+and news meanwhile); turn proactive on in the persona and call
+`POST /assistant/proactive/run` twice — the second should report everything
+suppressed.
+
+---
+
+## 4b. The next level — Phases 23–27
+
+What exists now is a capable agent with good manners. These phases are what
+turn it into the thing you open first: it prepares you for what is coming,
+learns from how you react, remembers everything you have read, hears and
+sees, and can act — and you can see that it is getting better. Each phase
+stays inside the zero-cost rule.
+
+### ⬜ Phase 23 — Context-aware proactivity · *next*
+**Goal: the right message at the right moment, and it learns which ones you
+wanted.**
+- **23.1 Pre-event briefings.** 60–90 min before a calendar event, look up
+  what changes it: weather at the event's `location` (Open-Meteo, keyless;
+  add its air-quality endpoint too), the live score when the event is a match,
+  recent news on a company or person named in the title. One card, only when
+  something material turned up.
+- **23.2 The feedback loop.** "Useful / Not for me / Less of this" on every
+  proactive card and chat kicker. A "not for me" is a negative signal on the
+  topic (the profile gains negative weights) and lowers that signal type's
+  urgency; acceptance rate per signal type becomes the Pulse's `value`
+  prior instead of a constant. This is what makes 22's taste learnable.
+- **23.3 "What I think you're into".** A Settings panel over
+  `interest_profile` (RLS already lets the owner read and delete): see the
+  weights, delete, pin, or mute a topic. Inference you cannot correct is
+  surveillance; inference you can is a feature.
+- **23.4 Digest mode.** Low-urgency discoveries batch into one evening
+  digest instead of separate messages once the day's budget is half spent.
+- **23.5 Android parity** for the media card, proactive kicker and feedback
+  buttons (the WebView shell gets most of it free).
+
+### ⬜ Phase 24 — Recall: semantic memory over everything
+**Goal: "what have I read about attention, and what did I say about it?"
+answered from your own data.** Absorbs Phase 14.3 and 17.3.
+- **24.1** `pgvector` (free on Supabase) embeddings for notes, highlights,
+  extracted book pages, episodic summaries and email insights; a free
+  embedding model (Gemini's free tier, or a local one on the laptop node).
+- **24.2** One `recall` capability: hybrid keyword + vector search across
+  every corner, results as source cards that link back into the reader.
+- **24.3** The interest profile and Pulse read it too: a discovery can say
+  "this connects to the chapter you highlighted on Tuesday".
+
+### ⬜ Phase 25 — Voice and vision
+**Goal: talk to it while walking; show it things.**
+- **25.1** Push-to-talk in chat (Web Speech API on the web, the OS
+  recogniser on Android; no paid STT), and read-aloud replies (browser TTS).
+- **25.2** Image in: a photo of a book cover adds it to the library; a
+  screenshot of a fixture list becomes calendar events; a whiteboard becomes
+  a note. Gemini Flash Lite handles images on the free tier.
+- **25.3** A spoken morning brief — the 22.5 brief, read out on request.
+
+### ⬜ Phase 26 — Hands: two-way connectors, under approval
+**Goal: it can do the errand, not just describe it.** Every outward action
+stays on the existing `outward` tier — parked for approval.
+- **26.1** Google Calendar two-way sync (render already holds Google OAuth).
+- **26.2** Watchlist from `search_media`: "add to my watchlist", reminders
+  when a followed show's new season lands (TMDB `on_the_air`).
+- **26.3** Follow a team properly: when a fixture is announced, offer to add
+  it to the calendar with the correct local kickoff (API-Sports / TheSportsDB
+  data, `time_unknown` respected).
+- **26.4** Drafted replies for action-needed email, one tap to approve.
+
+### ⬜ Phase 27 — Prove it: evals, quality and cost
+**Goal: know, not hope, that each change made it better.**
+- **27.1** A replay harness: anonymised real turns re-run nightly against
+  the live model; routing, tool choice and grounding scored (12.2 made
+  automatic).
+- **27.2** Grounding check on every reply that cites: each claimed source
+  must exist in the turn's tool results (the blocks already prove which do).
+- **27.3** A provider health and quota readout from `research_usage`
+  (calls/day vs each free tier, failover rate per provider, empty rate) in
+  Settings, with a warning before a quota runs out rather than after.
+- **27.4** A proactive scorecard from `interventions` + 23.2 feedback: sent,
+  suppressed and why, and the acceptance rate per signal.
 
 ---
 

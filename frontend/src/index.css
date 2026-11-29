@@ -6679,6 +6679,91 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+.message-proactive {
+  display: block;
+  margin-bottom: 4px;
+  color: rgba(255, 255, 255, 0.45);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* ---- media (films / TV) ---- */
+.fixture-status {
+  color: rgba(255, 255, 255, 0.8);
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  font-size: 10.5px;
+}
+.result-media {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.result-media > li {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  gap: 10px;
+  padding: 9px 11px;
+}
+.result-media > li + li {
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.media-poster {
+  width: 46px;
+  height: 69px;
+  border-radius: 5px;
+  object-fit: cover;
+  background: rgba(255, 255, 255, 0.06);
+}
+.media-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.media-title {
+  color: #fff;
+  font-family: var(--font-heading);
+  font-size: 13px;
+  text-decoration: none;
+}
+.media-title:hover {
+  text-decoration: underline;
+}
+.media-year,
+.media-meta {
+  color: rgba(255, 255, 255, 0.45);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.media-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.media-watch {
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 11.5px;
+  text-decoration: none;
+}
+.media-watch:hover {
+  text-decoration: underline;
+}
+.media-credit {
+  margin: 0;
+  padding: 6px 11px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.3);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
 /* ---- weather ---- */
 .result-weather > li {
   display: grid;

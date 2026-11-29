@@ -4,6 +4,7 @@ import { ResearchHttpService } from './http.service';
 import type {
   AnyProvider,
   ExtractProvider,
+  MediaProvider,
   NewsProvider,
   ProviderKind,
   SearchProvider,
@@ -22,6 +23,11 @@ import { TheSportsDbProvider } from './providers/thesportsdb.provider';
 import { NativeExtractProvider } from './providers/native.provider';
 import { FirecrawlProvider } from './providers/firecrawl.provider';
 import { OpenMeteoProvider } from './providers/openmeteo.provider';
+import { CurrentsProvider } from './providers/currents.provider';
+import { NewsApiProvider } from './providers/newsapi.provider';
+import { GoogleNewsProvider } from './providers/google-news.provider';
+import { ApiSportsProvider } from './providers/apisports.provider';
+import { TmdbProvider } from './providers/tmdb.provider';
 
 /**
  * The provider registry: which service answers, in what order.
@@ -34,8 +40,14 @@ import { OpenMeteoProvider } from './providers/openmeteo.provider';
  * The default order puts paid-and-better first *where a key exists* and ends
  * every chain with a free, keyless provider, so research degrades instead of
  * dying when a quota runs out. With nothing configured at all, search still
- * answers (Wikipedia), news still answers (GDELT), fixtures still answer
- * (TheSportsDB's public test key) and weather still answers (Open-Meteo).
+ * answers (Wikipedia), news still answers (Google News RSS, then GDELT),
+ * fixtures still answer (TheSportsDB's public test key) and weather still
+ * answers (Open-Meteo). Media (TMDB) is the one kind that needs a key.
+ *
+ * News is the deepest chain on purpose: Currents (freshest) → NewsAPI (widest
+ * index) → Guardian / NewsData when keyed → Google News RSS (keyless, no
+ * quota) → your own feeds → GDELT. Sports tries API-Sports (football live
+ * scores) before TheSportsDB (everything else, cricket included).
  *
  * An unknown name in an env chain is logged and skipped. A typo must never
  * stop the agent from booting.
@@ -43,10 +55,11 @@ import { OpenMeteoProvider } from './providers/openmeteo.provider';
 
 const DEFAULT_CHAINS: Readonly<Record<ProviderKind, readonly string[]>> = {
   search: ['tavily', 'brave', 'searxng', 'wikipedia'],
-  news: ['guardian', 'newsdata', 'rss', 'gdelt'],
-  sports: ['thesportsdb'],
+  news: ['currents', 'newsapi', 'guardian', 'newsdata', 'google-news', 'rss', 'gdelt'],
+  sports: ['api-sports', 'thesportsdb'],
   extract: ['native', 'firecrawl'],
   weather: ['open-meteo'],
+  media: ['tmdb'],
 };
 
 @Injectable()
@@ -68,6 +81,11 @@ export class ProviderRegistry {
       new NativeExtractProvider(http),
       new FirecrawlProvider(http),
       new OpenMeteoProvider(http),
+      new CurrentsProvider(http),
+      new NewsApiProvider(http),
+      new GoogleNewsProvider(http),
+      new ApiSportsProvider(http),
+      new TmdbProvider(http),
     ];
     this.byId = new Map(all.map((p) => [p.id, p]));
   }
@@ -86,6 +104,9 @@ export class ProviderRegistry {
   }
   weatherChain(): WeatherProvider[] {
     return this.chain('weather') as WeatherProvider[];
+  }
+  mediaChain(): MediaProvider[] {
+    return this.chain('media') as MediaProvider[];
   }
 
   /** Configured providers for a kind, in the order they should be tried. */
@@ -137,6 +158,7 @@ export class ProviderRegistry {
       sports: env().RESEARCH_SPORTS_PROVIDERS,
       extract: env().RESEARCH_EXTRACT_PROVIDERS,
       weather: env().RESEARCH_WEATHER_PROVIDERS,
+      media: env().RESEARCH_MEDIA_PROVIDERS,
     }[kind];
 
     if (!raw) return [];

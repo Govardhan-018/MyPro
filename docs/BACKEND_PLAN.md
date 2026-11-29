@@ -30,7 +30,10 @@ A single intelligent personal space: **Calendar · Library/Reader · Knowledge �
 >   **0021 google_oauth_config** (in-app, encrypted OAuth app credentials) ·
 >   0022 scheduler reliability · 0023 offline reading ·
 >   **0024 drop commitments** (the feature is removed everywhere) ·
->   **0025 calendar item kind** (`calendar_events.kind`: event | reminder)
+>   **0025 calendar item kind** (`calendar_events.kind`: event | reminder) ·
+>   **0026 interest profile + proactive dispatch log** (`interest_profile`,
+>   `interest_profile_sweeps`, `proactive_dispatch_log`; agent-written,
+>   owner read/delete only; own `prune_proactive_history()` cron)
 >
 > Staying awake: Supabase Cron + pg_net POST `/internal/keepalive` every 10
 > minutes (`0015`, repointed by `0016`). It is a ping, not a scheduler tick.
@@ -124,6 +127,7 @@ the reason the clock now lives on the devices.
   2. **API:** the assistant's data-access service literally cannot build a health query without an active grant token; health tools are excluded from the tool list until the user approves (grant has `expires_at`).
 - **Gmail tokens** encrypted at rest (app-level AES-256-GCM via a Render-held `TOKEN_ENCRYPTION_KEY`), never returned to clients. The **Google OAuth app client secret** uses the same scheme when stored in-app (`google_oauth_config`), and is write-only.
 - **Secrets:** `.env` on the VM + Vercel/Supabase dashboards. No secrets in the repo or client bundle.
+- **Interest profile & proactive log (0026):** `interest_profile` is inferred by the agent (service role) from the user's own lookups, library, notes, calendar and chat; RLS lets the owner read and delete their rows and nobody else write them. Topics are injected into the system prompt, so the agent refuses any topic containing code/markup characters or instruction-shaped words (`profile/topics.ts`) — some signals originate in third-party text. `proactive_dispatch_log` fingerprints every unprompted message (story URL forever, topic for 24h). `prune_proactive_history()` is SECURITY DEFINER with execute revoked from public/anon/authenticated.
 - **Retention (0019):** a daily `pg_cron` job `prune_old_history()` bounds growth — it deletes aged rows from the *log/history* tables (audit 365d, schedule_runs 120d, notifications 180d, skill_invocations 180d, interventions 180d, research_usage 90d, interest_findings 120d, email_messages 365d, assistant_messages 365d) and sweeps expired `research_cache`. **Live user content is never pruned.** This is the retention half of Phase 18.1.
 - **Untrusted input:** email bodies, article text, and PDF text are *data* to the AI, never commands. Outward/irreversible actions need explicit user confirmation.
 - **Backups:** Supabase PITR; periodic `pg_dump` to Storage.
@@ -746,6 +750,10 @@ channels: `push | telegram | email | in_app`. Full field table in `backend/READM
 ```
 /api/v1/assistant/conversation|messages|settings|persona   GET/POST/PATCH
 /api/v1/assistant/clear                                    POST
+/api/v1/assistant/capabilities|plans                       GET
+/api/v1/assistant/proactive/run                            POST  (run the Pulse for me now, same
+                                                                  gates as the cron; 1/min/user;
+                                                                  {refresh_profile?: boolean})
 /api/v1/skills                                             GET
 /api/v1/skills/invocations|pending                         GET
 /api/v1/skills/pending/:id/approve|reject                  POST

@@ -1,8 +1,9 @@
 # The research provider window
 
-**Status: built (Phase 20).** Eleven providers across five kinds, behind
-`backend-local/src/research/`. Five capabilities expose them to the agent:
-`web_search`, `news_search`, `fetch_page`, `sports_fixtures`, `get_weather`.
+**Status: built (Phase 20, extended in Phase 22).** Sixteen providers across
+six kinds, behind `backend-local/src/research/`. Six capabilities expose them
+to the agent: `web_search`, `news_search`, `fetch_page`, `sports_fixtures`,
+`get_weather`, `search_media`.
 
 This file exists because of one requirement: *keep the web, news and sports
 APIs swappable, so a free service can be dropped in later.* That is a design
@@ -45,10 +46,65 @@ WeatherProvider  forecast(query: WeatherQuery): Promise<WeatherReport>
 | Kind | Chain (default order) | Free members |
 |---|---|---|
 | search | `tavily → brave → searxng → wikipedia` | searxng (self-host), wikipedia |
-| news | `guardian → newsdata → rss → gdelt` | rss (feeds you pick), gdelt |
-| sports | `thesportsdb` | thesportsdb (public test key `123`) |
+| news | `currents → newsapi → guardian → newsdata → google-news → rss → gdelt` | google-news (keyless RSS search), rss, gdelt |
+| sports | `api-sports → thesportsdb` | thesportsdb (public test key `123`) |
 | extract | `native → firecrawl` | native (our fetch + Cheerio) |
 | weather | `open-meteo` | open-meteo |
+| media | `tmdb` | — (free key required) |
+
+### The resilient waterfall (Phase 22)
+
+`ResearchService.run` is the "resilient search executor". Per provider:
+
+- **Fail over** on a throw (timeout — `RESEARCH_API_TIMEOUT_MS`, 7s for JSON
+  APIs — 401/403, 429, 5xx, bad JSON, a vendor `errors` field) **and on an
+  empty answer**. Empty is recorded in `research_usage` as ok + `empty`.
+- **Every tier empty** → "nothing found" is returned (never thrown, never
+  cached, never marks the chain down). For search and news the query is then
+  **healed** once (`query-healing.ts`: drop the conversational shell, keep the
+  2–3 subject words, proper nouns first) and the waterfall re-run.
+- **Every tier threw** → the existing 10-minute chain-down memo and the
+  "do not retry this turn" error.
+- Queries are **sanitised** before the first attempt ("latest updates on
+  Indian cricket team squad match today please" → "Indian cricket team squad
+  match"; healed → "Indian cricket").
+- Results are **deduped** by URL and then by headline similarity (Jaccard ≥
+  0.75 on identifying words, publisher suffix removed), and given a stable
+  `id`.
+- **Two cache levels**: in-process (`SEARCH_CACHE_TTL_SECONDS`, 15 min) in
+  front of the Supabase table (`RESEARCH_CACHE_TTL_MINUTES`).
+
+The brief's normalised article shape maps onto `SourceDoc` like this —
+`id → id`, `title → title`, `summary → snippet`, `source → publisher`,
+`url → url`, `publishedAt → published_at`, `imageUrl → image_url`,
+`provider → provider` — kept snake_case because the cards, the stored blocks
+and both clients already speak it.
+
+### Learned calling the Phase 22 providers (2026-11-29)
+
+- **Currents** dates are `2026-11-29 08:04:21 +0000` — not ISO; parsed
+  explicitly. Its category labels are wrong often enough (a cricket report
+  filed as "food") that they are never surfaced.
+- **NewsAPI** matched "cricket" inside article bodies and returned a
+  diplomatic story; `searchIn=title,description` fixes it. Withdrawn articles
+  stay in the index as `[Removed]` rows and are dropped. Key goes in the
+  `X-Api-Key` header, never the URL.
+- **Google News RSS** links are `news.google.com` redirects (fine to click,
+  not worth fetching) and every title ends " - Publisher", which is stripped
+  in favour of the `<source>` element. `when:7d` in the query is its own
+  recency operator.
+- **API-Sports free plan**: `teams?search`, `fixtures?live=all` and
+  `fixtures?date=` work; `season=<current>` answers "Free plans do not have
+  access to this season" and `next=` is refused. 100 requests/day. So the
+  provider reads by date (yesterday … +3 days) and live, filters by team id,
+  and memoises each day's list (shared by every team) for 30 minutes.
+  Football only — anything else answers empty and the chain moves on.
+  **A refusal arrives as HTTP 200 with an `errors` object** (plan limits,
+  "account is suspended") and is thrown, never read as "no fixtures".
+- **TMDB**: v4 read token as a Bearer header preferred over the v3 key in the
+  URL. `append_to_response=watch/providers` gives where-to-watch in the same
+  call; the per-region block is JustWatch data and must be credited (the card
+  does).
 
 **With no keys at all, every kind still answers** — on Wikipedia, RSS/GDELT,
 TheSportsDB and Open-Meteo. A key promotes a better provider; it is never
@@ -182,7 +238,15 @@ Carried from the brief; each is now code, with the file that holds it:
 - **No browser automation.** Native HTTP plus Cheerio; a hosted scraper
   (Firecrawl) only as the fallback for JavaScript-rendered pages, and last in
   the chain because its fetching happens outside our SSRF guard.
-- **Never hardcode a key, a quota or a model name.** Env only.
+- **Never hardcode a key, a quota or a model name.** Env only. Keys travel in
+  headers wherever the vendor allows (NewsAPI, API-Sports, TMDB); Currents
+  only accepts a query parameter, and no code path logs a full URL.
+- **Everything rendered is re-checked at the card boundary**
+  (`display-blocks.ts` `safeUrl`): only http(s) URLs reach an `href` or `src`,
+  and TMDB poster paths must look like `/name.jpg`.
+- **Feeds are split by a linear scan** (`xmlBlocks`), not a lazy regex, so a
+  hostile feed of unclosed `<item` tags cannot go quadratic; no entity is ever
+  expanded.
 
 ---
 

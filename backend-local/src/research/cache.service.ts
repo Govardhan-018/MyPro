@@ -20,7 +20,16 @@ import type { ProviderKind } from './provider.types';
  *
  * Every method swallows its own failures. A cache that is down must degrade to
  * a cache miss, never to a failed answer.
+ *
+ * Two levels. An in-process map (`SEARCH_CACHE_TTL_SECONDS`, 15 min by
+ * default) answers repeats without a database round trip — the burst when a
+ * cold Render instance wakes into several questions at once, or the Pulse and
+ * a chat turn asking the same thing minutes apart. Behind it, the Supabase
+ * table keeps answers for hours and survives restarts.
  */
+
+/** Entries held in memory. Payloads are small JSON; this is a few MB at most. */
+const L1_MAX_ENTRIES = 300;
 
 export interface UsageRecord {
   provider: string;
@@ -36,6 +45,9 @@ export interface UsageRecord {
 @Injectable()
 export class ResearchCacheService {
   private readonly logger = new Logger(ResearchCacheService.name);
+
+  /** cacheKey → payload and when it stops being served. Insertion-ordered. */
+  private readonly l1 = new Map<string, { expires: number; payload: unknown }>();
 
   constructor(private readonly supabase: SupabaseService) {}
 
@@ -64,6 +76,12 @@ export class ResearchCacheService {
 
   /** The cached payload, or null on a miss, an expiry or any failure. */
   async get<T>(cacheKey: string): Promise<T | null> {
+    const hot = this.l1.get(cacheKey);
+    if (hot) {
+      if (hot.expires > Date.now()) return hot.payload as T;
+      this.l1.delete(cacheKey);
+    }
+
     if (env().RESEARCH_CACHE_TTL_MINUTES <= 0) return null;
     try {
       const { data, error } = await this.supabase.admin
@@ -74,8 +92,10 @@ export class ResearchCacheService {
 
       if (error || !data) return null;
       const row = data as { payload: unknown; expires_at: string };
-      if (Date.parse(row.expires_at) <= Date.now()) return null;
+      const expires = Date.parse(row.expires_at);
+      if (expires <= Date.now()) return null;
 
+      this.remember(cacheKey, row.payload, expires);
       return row.payload as T;
     } catch (err) {
       this.logger.debug(`cache read failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -94,6 +114,8 @@ export class ResearchCacheService {
     const ttl = params.ttlMinutes ?? env().RESEARCH_CACHE_TTL_MINUTES;
     if (ttl <= 0) return;
 
+    this.remember(params.cacheKey, params.payload, Date.now() + ttl * 60_000);
+
     try {
       await this.supabase.admin.from('research_cache').upsert(
         {
@@ -108,6 +130,19 @@ export class ResearchCacheService {
       );
     } catch (err) {
       this.logger.debug(`cache write failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Hold a payload in memory for the shorter of the L1 TTL and its own. */
+  private remember(cacheKey: string, payload: unknown, expires: number): void {
+    const l1Ms = env().SEARCH_CACHE_TTL_SECONDS * 1_000;
+    if (l1Ms <= 0) return;
+    this.l1.delete(cacheKey);
+    this.l1.set(cacheKey, { payload, expires: Math.min(expires, Date.now() + l1Ms) });
+    while (this.l1.size > L1_MAX_ENTRIES) {
+      const oldest = this.l1.keys().next().value;
+      if (oldest === undefined) break;
+      this.l1.delete(oldest);
     }
   }
 

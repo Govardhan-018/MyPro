@@ -72,6 +72,13 @@ const CASES: Array<[string, string]> = [
   ['read this page https://example.com/article', 'fetch_page'],
   ['when does india play cricket next', 'sports_fixtures'],
   ['what is the weather in bangalore', 'get_weather'],
+  ['what is the live score of the arsenal game', 'sports_fixtures'],
+  ['latest updates on indian cricket team squad match today please', 'news_search'],
+  // movies and tv
+  ['is the new dune movie any good', 'search_media'],
+  ['where can i watch oppenheimer', 'search_media'],
+  ['suggest a tv series to binge this weekend', 'search_media'],
+  ['what is trending on netflix', 'search_media'],
   // fitness + interests
   ['how far did I run this week', 'list_activities'],
   ['keep me updated on anthropic', 'follow_interest'],

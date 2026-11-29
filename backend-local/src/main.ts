@@ -9,11 +9,14 @@ import helmet from 'helmet';
 import compression from 'compression';
 import rateLimit from 'express-rate-limit';
 import { AppModule } from './app.module';
-import { env } from './config/env';
+import { capabilityWarnings, env } from './config/env';
 
 async function bootstrap() {
   const config = env();
   const logger = new Logger('bootstrap');
+  // Missing optional keys are a readout, not a failure: each one only drops a
+  // provider from its chain.
+  for (const warning of capabilityWarnings(config)) logger.warn(warning);
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     // Never leak stack traces / framework details to the client.
