@@ -892,6 +892,14 @@ ask — in the chat and as a card, never twice.** Contract:
   fixtures are empty or down; films browse by language (TMDB discover); failed
   receipts read as plain sentences. See HANDOFF.
 
+- ✅ **22.9 Efficient API use.** Per-provider circuit breaker (429 / rejected
+  key / suspended skipped without a request), per-host daily quota counting
+  with 30% reserved for the user, single-flight, a 10-minute negative cache,
+  normalised cache keys (fixtures were never cache hits; chat, Pulse and the
+  morning brief now share one news lookup), no politeness delay on keyed
+  APIs, and the interest sweep skips its model call when only library titles
+  changed. RESEARCH_PROVIDERS § Not making requests that cannot help.
+
 **To finish it:** apply `0026`; put the five keys in the agent's env (Render
 dashboard for `mypro-agent`); check the API-Sports dashboard (the account
 answered "suspended" during testing — the chain falls through to TheSportsDB

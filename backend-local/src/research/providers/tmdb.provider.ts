@@ -149,6 +149,7 @@ export class TmdbProvider implements MediaProvider {
       query: token ? query : { ...query, api_key: config.TMDB_API_KEY as string },
       headers: token ? { authorization: `Bearer ${token}` } : undefined,
       accept: 'application/json',
+      api: true,
       timeoutMs: config.RESEARCH_API_TIMEOUT_MS,
     });
   }

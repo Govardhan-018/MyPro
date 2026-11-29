@@ -48,6 +48,7 @@ export class CurrentsProvider implements NewsProvider {
         page_size: Math.min(Math.max(query.limit * 2, 10), 50),
       },
       accept: 'application/json',
+      api: true,
       timeoutMs: config.RESEARCH_API_TIMEOUT_MS,
     });
 

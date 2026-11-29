@@ -436,7 +436,9 @@ export class PulseService implements OnApplicationBootstrap {
 
       let articles: { title: string; url: string; publisher?: string; published_at?: string; snippet?: string }[];
       try {
-        articles = (await this.research.news({ q: topic.topic, limit: 6, sinceDays: 2, userId })).sources;
+        articles = (
+          await this.research.news({ q: topic.topic, limit: 6, sinceDays: 2, userId, priority: 'background' })
+        ).sources;
       } catch (err) {
         this.logger.debug(`discovery "${topic.topic}" lookup failed: ${err instanceof Error ? err.message : err}`);
         continue;
@@ -516,7 +518,13 @@ export class PulseService implements OnApplicationBootstrap {
     const top = (await this.profile.top(userId, 1).catch(() => []))[0];
     if (top && this.research.available('news')) {
       try {
-        const found = await this.research.news({ q: top.topic, limit: 4, sinceDays: 1, userId });
+        const found = await this.research.news({
+          q: top.topic,
+          limit: 4,
+          sinceDays: 1,
+          userId,
+          priority: 'background',
+        });
         const pick = found.sources.find((a) => aboutTopic(a, top.topic));
         if (pick) headline = { title: pick.title, url: pick.url, publisher: pick.publisher, topic: top.topic };
       } catch {
@@ -643,6 +651,7 @@ export class PulseService implements OnApplicationBootstrap {
           limit: INTEREST_HEADLINES,
           sinceDays: Math.max(1, Math.ceil(interest.check_every_hours / 24) + 1),
           userId,
+          priority: 'background',
         });
         articles = found.sources;
       } catch (err) {

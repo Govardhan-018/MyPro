@@ -13,6 +13,12 @@ import type {
   WeatherReport,
 } from './provider.types';
 import { articleId, healQuery, sameStory, sanitizeQuery } from './query-healing';
+import {
+  ProviderHealth,
+  quotaExhausted,
+  requestsToday,
+  type Priority,
+} from './provider-health';
 
 /**
  * Research orchestration: cache, then the provider chain, with usage recorded
@@ -91,6 +97,12 @@ export class ResearchService {
 
   /** kind -> when the whole chain last failed, and why. In memory only. */
   private readonly chainDown = new Map<ProviderKind, { at: number; reason: string }>();
+  /** Identical lookups in flight right now, joined rather than repeated. */
+  private readonly inflight = new Map<string, Promise<unknown>>();
+  /** cacheKey → a recent "nothing found", so it is not re-asked every pass. */
+  private readonly empties = new Map<string, { at: number; value: unknown }>();
+  /** Per-provider cooldowns: who is not worth calling right now. */
+  private readonly health = new ProviderHealth();
 
   constructor(
     private readonly registry: ProviderRegistry,
@@ -106,29 +118,35 @@ export class ResearchService {
     return this.registry.readout();
   }
 
-  // ---- the five capabilities -------------------------------------------
+  // ---- the capabilities --------------------------------------------------
+  //
+  // Each one NORMALISES its request before building the cache key: the same
+  // question asked with limit 5 or 6, over 2 days or 7, from "now" to the
+  // millisecond or to the hour, is one lookup, not several. Providers are
+  // asked for a fixed page; the caller's limit and window are applied after.
 
   async search(params: {
     q: string;
     limit: number;
     freshnessDays?: number;
     userId?: string;
+    priority?: Priority;
   }): Promise<SearchOutcome> {
     const limit = clamp(params.limit, 1, 10);
+    const fresh = bucketDays(params.freshnessDays);
 
     const attempt = (q: string) =>
       this.run(
         'search',
-        this.cache.key('search', { q, limit, fresh: params.freshnessDays ?? '' }),
+        this.cache.key('search', { q, fresh: fresh ?? '' }),
         params.userId,
         this.registry.searchChain(),
         async (p) => {
-          const sources = await p.search({ q, limit, freshnessDays: params.freshnessDays });
-          return { sources: dedupe(sources).slice(0, limit), provider: p.id, cached: false };
+          const sources = await p.search({ q, limit: PAGE, freshnessDays: fresh });
+          return { sources: dedupe(sources).slice(0, PAGE), provider: p.id, cached: false };
         },
-        undefined,
-        (r) => r.sources.length === 0,
-      );
+        { isEmpty: (r) => r.sources.length === 0, priority: params.priority },
+      ).then((o) => ({ ...o, sources: o.sources.slice(0, limit) }));
 
     return this.withHealing(params.q, attempt);
   }
@@ -146,9 +164,14 @@ export class ResearchService {
      */
     mustMention?: string[];
     userId?: string;
+    /** 'background' (the Pulse) leaves the last 30% of a daily quota alone. */
+    priority?: Priority;
   }): Promise<SearchOutcome> {
     const limit = clamp(params.limit, 1, 10);
     const terms = (params.mustMention ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+    const since = bucketDays(params.sinceDays);
+    // The exact window asked for, applied after the shared, bucketed lookup.
+    const inWindow = (sources: SourceDoc[]) => withinDays(sources, params.sinceDays).slice(0, limit);
 
     const attempt = (q: string | undefined) =>
       this.run(
@@ -156,26 +179,24 @@ export class ResearchService {
         this.cache.key('news', {
           q: q ?? '',
           topic: params.topic ?? '',
-          limit,
-          since: params.sinceDays ?? '',
+          since: since ?? '',
           must: terms.join('|'),
         }),
         params.userId,
         this.registry.newsChain(),
         async (p) => {
-          // Ask for more when filtering, so relevant ones survive the cut.
+          // A bigger page when filtering, so relevant ones survive the cut.
           const sources = await p.news({
             q,
             topic: params.topic,
-            limit: terms.length ? Math.min(limit * 3, 20) : limit,
-            sinceDays: params.sinceDays,
+            limit: terms.length ? 20 : PAGE,
+            sinceDays: since,
           });
           const relevant = terms.length ? sources.filter((s) => mentionsAny(s, terms)) : sources;
-          return { sources: dedupe(relevant).slice(0, limit), provider: p.id, cached: false };
+          return { sources: dedupe(relevant), provider: p.id, cached: false };
         },
-        undefined,
-        (r) => r.sources.length === 0,
-      );
+        { isEmpty: (r) => inWindow(r.sources).length === 0, priority: params.priority },
+      ).then((o) => ({ ...o, sources: inWindow(o.sources) }));
 
     if (!params.q) return attempt(undefined);
     return this.withHealing(params.q, attempt);
@@ -189,37 +210,43 @@ export class ResearchService {
     to?: string;
     limit: number;
     userId?: string;
+    priority?: Priority;
   }): Promise<FixtureOutcome> {
     const limit = clamp(params.limit, 1, 25);
+    // `from` arrives as "now" to the millisecond, which made every fixtures
+    // question a cache miss. To the hour (from) and the day (to) instead.
+    const window = fixtureWindow(params.from, params.to);
     const key = this.cache.key('sports', {
       team: params.team ?? '',
       league: params.league ?? '',
       sport: params.sport ?? '',
-      from: params.from ?? '',
-      to: params.to ?? '',
-      limit,
+      from: window.from ?? '',
+      to: window.to ?? '',
     });
 
-    return this.run(
+    const outcome = await this.run(
       'sports',
       key,
       params.userId,
       this.registry.sportsChain(),
       async (p) => {
-        const result = await p.fixtures({ ...params, limit });
+        const result = await p.fixtures({ ...params, ...window, limit: 25 });
         return { ...result, provider: p.id, cached: false };
       },
-      undefined,
-      // No fixtures from one provider is worth asking the next about: API-Sports
-      // only knows football, TheSportsDB knows cricket.
-      (r) => r.fixtures.length === 0,
-      // When nobody has fixtures, the answer that at least recognised the name
-      // is the honest one ("India: nothing scheduled" beats "who?").
-      (empties) => empties.find((r) => r.resolved) ?? empties[0],
+      {
+        // No fixtures from one provider is worth asking the next about:
+        // API-Sports only knows football, TheSportsDB knows cricket.
+        isEmpty: (r) => r.fixtures.length === 0,
+        // When nobody has fixtures, the answer that at least recognised the
+        // name is the honest one ("India: nothing scheduled" beats "who?").
+        pickEmpty: (empties) => empties.find((r) => r.resolved) ?? empties[0],
+        priority: params.priority,
+      },
     );
+    return { ...outcome, fixtures: outcome.fixtures.slice(0, limit) };
   }
 
-  /** Movies and TV: search by title, what is trending, or one title in full. */
+  /** Movies and TV: search, discover by language, trending, or one title in full. */
   async media(params: {
     mode: MediaQuery['mode'];
     q?: string;
@@ -230,6 +257,7 @@ export class ResearchService {
     sort?: MediaQuery['sort'];
     limit: number;
     userId?: string;
+    priority?: Priority;
   }): Promise<MediaOutcome> {
     const limit = clamp(params.limit, 1, 10);
     const region = (params.region ?? env().DEFAULT_NEWS_COUNTRY).toUpperCase();
@@ -244,10 +272,9 @@ export class ResearchService {
       sort: params.sort ?? '',
       // Discover answers change daily ("latest" moves); keep the date in the key.
       day: params.mode === 'discover' ? new Date().toISOString().slice(0, 10) : '',
-      limit,
     });
 
-    return this.run(
+    const outcome = await this.run(
       'media',
       key,
       params.userId,
@@ -262,13 +289,13 @@ export class ResearchService {
           originalLanguage: params.originalLanguage,
           sort: params.sort,
           language: env().DEFAULT_NEWS_LANGUAGE,
-          limit,
+          limit: PAGE,
         })),
         cached: false,
       }),
-      undefined,
-      (r) => r.items.length === 0,
+      { isEmpty: (r) => r.items.length === 0, priority: params.priority },
     );
+    return { ...outcome, items: outcome.items.slice(0, limit) };
   }
 
   async fetchPage(params: {
@@ -295,25 +322,29 @@ export class ResearchService {
     days: number;
     timezone?: string;
     userId?: string;
+    priority?: Priority;
   }): Promise<WeatherReport & { cached: boolean }> {
     const days = clamp(params.days, 1, 16);
+    // A 7-day forecast answers every 1–7 day question; one call, not seven.
+    const fetchDays = days <= 7 ? 7 : 16;
     const key = this.cache.key('weather', {
       place: params.place ?? '',
       lat: params.latitude ?? '',
       lon: params.longitude ?? '',
-      days,
+      days: fetchDays,
       tz: params.timezone ?? '',
     });
 
-    return this.run(
+    const report = await this.run(
       'weather',
       key,
       params.userId,
       this.registry.weatherChain(),
-      async (p) => ({ ...(await p.forecast({ ...params, days })), cached: false }),
+      async (p) => ({ ...(await p.forecast({ ...params, days: fetchDays })), cached: false }),
       // A forecast is stale quickly; cache it for minutes, not hours.
-      env().RESEARCH_WEATHER_TTL_MINUTES,
+      { ttlMinutes: env().RESEARCH_WEATHER_TTL_MINUTES, priority: params.priority },
     );
+    return { ...report, days: report.days.slice(0, days) };
   }
 
   /**
@@ -402,22 +433,45 @@ export class ResearchService {
    * Usage is recorded for every attempt, including cache hits (as
    * `cached: true`), because "how often did we actually call out?" is the
    * question a quota readout has to answer.
+   *
+   * Requests that cannot succeed are never made:
+   *   - an identical lookup already in flight is joined, not repeated;
+   *   - a recent "nothing found" is remembered for EMPTY_TTL_MS;
+   *   - a provider in cooldown (429, rejected key, suspended account) or out
+   *     of daily quota is skipped without a request.
    */
-  private async run<
-    P extends { id: string },
-    T extends { provider?: string; cached: boolean; failed_over?: string[] },
+  private run<P extends { id: string; quota?: { host: string; perDay: number } }, T extends RunResult>(
+    kind: ProviderKind,
+    cacheKey: string,
+    userId: string | undefined,
+    chain: P[],
+    attempt: (provider: P) => Promise<T>,
+    options: RunOptions<T> = {},
+  ): Promise<T> {
+    const flight = `${kind}:${cacheKey}`;
+    const joined = this.inflight.get(flight);
+    if (joined) return joined as Promise<T>;
+
+    const pending = this.runOnce(kind, cacheKey, userId, chain, attempt, options).finally(() =>
+      this.inflight.delete(flight),
+    );
+    this.inflight.set(flight, pending);
+    return pending;
+  }
+
+  private async runOnce<
+    P extends { id: string; quota?: { host: string; perDay: number } },
+    T extends RunResult,
   >(
     kind: ProviderKind,
     cacheKey: string,
     userId: string | undefined,
     chain: P[],
     attempt: (provider: P) => Promise<T>,
-    ttlMinutes?: number,
-    /** An answer that is no answer: fail over to the next tier. */
-    isEmpty?: (result: T) => boolean,
-    /** Which empty answer to return when every tier was empty. First by default. */
-    pickEmpty?: (empties: T[]) => T,
+    options: RunOptions<T>,
   ): Promise<T> {
+    const { ttlMinutes, isEmpty, pickEmpty, priority = 'user' } = options;
+
     if (!chain.length) {
       throw new NoProvider(
         `No ${kind} provider is configured. Tell the user plainly that this ` +
@@ -444,6 +498,11 @@ export class ResearchService {
       return { ...cached, cached: true };
     }
 
+    const empty = this.empties.get(cacheKey);
+    if (empty && Date.now() - empty.at < EMPTY_TTL_MS) {
+      return { ...(empty.value as T), cached: true };
+    }
+
     if (stillDown && down) {
       throw new Error(
         `${kind} is unavailable: ${down.reason}. ` +
@@ -454,12 +513,31 @@ export class ResearchService {
 
     const failures: string[] = [];
     const empties: T[] = [];
+    let attempted = 0;
 
     for (const provider of chain) {
+      // Known to fail right now: skip it without spending a request.
+      const cooling = this.health.blocked(provider.id);
+      if (cooling) {
+        failures.push(`${provider.id} (skipped: ${cooling.reason})`);
+        continue;
+      }
+      const spent = quotaExhausted(
+        provider.quota,
+        priority,
+        provider.quota ? requestsToday(provider.quota.host) : 0,
+      );
+      if (spent) {
+        failures.push(`${provider.id} (skipped: ${spent})`);
+        continue;
+      }
+
+      attempted += 1;
       const started = Date.now();
       try {
         const result = await attempt(provider);
         this.chainDown.delete(kind);
+        this.health.success(provider.id);
 
         if (isEmpty?.(result)) {
           // Reachable, but nothing to say: try the next tier. Recorded as ok
@@ -495,8 +573,11 @@ export class ResearchService {
       } catch (err) {
         const reason = err instanceof FetchRefused ? `${err.reason}: ${err.message}` : shortMessage(err);
         failures.push(`${provider.id} (${reason})`);
-        // A success anywhere in the chain clears the memo; see below.
-        this.logger.warn(`${kind} provider ${provider.id} failed — ${reason}`);
+        const cooldown = this.health.failure(provider.id, reason);
+        this.logger.warn(
+          `${kind} provider ${provider.id} failed — ${reason}` +
+            (cooldown ? ` (skipping it for ${Math.round((cooldown.until - Date.now()) / 60_000)} min)` : ''),
+        );
         await this.cache.record({
           provider: provider.id,
           kind,
@@ -509,20 +590,78 @@ export class ResearchService {
     }
 
     // Every tier that answered had nothing. That is an answer — "nothing
-    // found" — not an outage: no memo, no cache, no throw.
+    // found" — not an outage: no memo, no cache, no throw. It is remembered
+    // briefly in memory so the same dead question is not re-run every pass.
     if (empties.length) {
-      const chosen = pickEmpty ? pickEmpty(empties) : empties[0];
-      return { ...chosen, failed_over: [...failures] };
+      const chosen = { ...(pickEmpty ? pickEmpty(empties) : empties[0]), failed_over: [...failures] };
+      this.empties.set(cacheKey, { at: Date.now(), value: chosen });
+      if (this.empties.size > 300) this.empties.delete(this.empties.keys().next().value as string);
+      return chosen;
     }
 
     const reason = failures.join('; ');
-    this.chainDown.set(kind, { at: Date.now(), reason });
+    // Only real failures mark the chain down; a chain that was merely all
+    // skipped (cooldowns, quotas) reopens on its own as those expire.
+    if (attempted) this.chainDown.set(kind, { at: Date.now(), reason });
     throw new Error(
       `Every ${kind} provider failed: ${reason}. ` +
         `Do not retry this turn — the same call will fail again. Say plainly ` +
         `that you could not look it up, and answer with what you already have.`,
     );
   }
+}
+
+interface RunResult {
+  provider?: string;
+  cached: boolean;
+  failed_over?: string[];
+}
+
+interface RunOptions<T> {
+  ttlMinutes?: number;
+  /** An answer that is no answer: fail over to the next tier. */
+  isEmpty?: (result: T) => boolean;
+  /** Which empty answer to return when every tier was empty. First by default. */
+  pickEmpty?: (empties: T[]) => T;
+  priority?: Priority;
+}
+
+/** Results asked of a provider per lookup; callers slice their own limit. */
+const PAGE = 10;
+
+/** How long "nothing found" is remembered before the providers are asked again. */
+const EMPTY_TTL_MS = 10 * 60_000;
+
+/**
+ * Recency windows in a few fixed sizes, so the morning brief (1 day), the
+ * Pulse (2 days) and the chat (7 days) asking about one topic share ONE
+ * lookup, filtered to each exact window afterwards. A week is the smallest
+ * bucket because providers answer newest first: a 7-day page already holds
+ * the newest day's stories. Exported for tests.
+ */
+export function bucketDays(days?: number): number | undefined {
+  if (days === undefined || !Number.isFinite(days)) return undefined;
+  for (const size of [7, 30, 90]) if (days <= size) return size;
+  return 365;
+}
+
+/** Articles inside the window. Undated ones are kept: no date is not "old". Exported for tests. */
+export function withinDays(sources: SourceDoc[], days?: number, now = Date.now()): SourceDoc[] {
+  if (days === undefined) return sources;
+  const cutoff = now - days * 86_400_000;
+  return sources.filter((s) => !s.published_at || Date.parse(s.published_at) >= cutoff);
+}
+
+/** A fixtures window at cacheable precision: from to the hour, to to the day. Exported for tests. */
+export function fixtureWindow(from?: string, to?: string): { from?: string; to?: string } {
+  const hour = 3_600_000;
+  const day = 86_400_000;
+  const f = from ? Date.parse(from) : Number.NaN;
+  const t = to ? Date.parse(to) : Number.NaN;
+  return {
+    from: Number.isFinite(f) ? new Date(Math.floor(f / hour) * hour).toISOString() : undefined,
+    to: Number.isFinite(t) ? new Date(Math.ceil(t / day) * day - 1).toISOString() : undefined,
+  };
 }
 
 const clamp = (n: number, min: number, max: number): number =>

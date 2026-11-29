@@ -202,7 +202,12 @@ export class InterestProfileService {
     const snippets = await this.gather(userId, since);
     let signals: InterestSignal[] = [];
 
-    if (snippets.length) {
+    const titlesOnly = snippets.filter((s) => s.source === 'library' || s.source === 'reading');
+    if (snippets.length && titlesOnly.length === snippets.length) {
+      // Only library titles changed: they are already clean topics, so the
+      // model call would buy nothing.
+      signals = titlesOnly.map((s) => ({ topic: s.text, source: s.source, category: s.kind }));
+    } else if (snippets.length) {
       signals = await this.extract(snippets);
       // No model, or it found nothing usable: library titles are topics as-is.
       if (!signals.length) {

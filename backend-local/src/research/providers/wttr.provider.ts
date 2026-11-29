@@ -36,7 +36,7 @@ export class WttrProvider implements WeatherProvider {
     // The place is a path segment: encoded, so it cannot change the path.
     const data = await this.http.fetchJson<WttrResponse>(
       `https://wttr.in/${encodeURIComponent(where)}`,
-      { query: { format: 'j1' }, accept: 'application/json', timeoutMs: 8_000 },
+      { query: { format: 'j1' }, accept: 'application/json', api: true, timeoutMs: 8_000 },
     );
 
     return mapWttr(data, query, this.id);

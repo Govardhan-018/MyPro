@@ -60,6 +60,7 @@ export class OpenMeteoProvider implements WeatherProvider {
         timezone: query.timezone || location.timezone || 'auto',
       },
       accept: 'application/json',
+      api: true,
       timeoutMs: 8_000,
     });
 
@@ -133,6 +134,7 @@ export class OpenMeteoProvider implements WeatherProvider {
     }>('https://geocoding-api.open-meteo.com/v1/search', {
       query: { name: place, count: 5, language: 'en', format: 'json' },
       accept: 'application/json',
+      api: true,
     });
 
     const hit = pickPlace(geo.results ?? [], env().DEFAULT_NEWS_COUNTRY);

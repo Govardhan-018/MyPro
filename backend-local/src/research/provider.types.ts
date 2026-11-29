@@ -225,6 +225,11 @@ export interface ResearchProvider {
   readonly note: string;
   /** False when its env is absent — the registry then skips it silently. */
   configured(): boolean;
+  /**
+   * A free tier's daily request cap, by host. The chain skips the provider
+   * once it is spent (background work stops at 70%). Absent = unmetered.
+   */
+  readonly quota?: { host: string; perDay: number };
 }
 
 export interface SearchProvider extends ResearchProvider {

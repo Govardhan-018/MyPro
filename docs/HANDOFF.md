@@ -22,6 +22,12 @@ applies defaults inside `.partial()`.
 | Kannada movie answered from Wikipedia | `search_media` could not browse by language | TMDB `discover` mode (latest / popular / upcoming × language); routing vocabulary; system prompt points films at `search_media` |
 | Receipt card showed model steering ("Do not retry this turn…") | One error string for two audiences | `skills/receipt-text.ts`: the model keeps the full text, the card gets one plain line and a plain title |
 
+**Efficient API use** (RESEARCH_PROVIDERS § Not making requests that cannot
+help): circuit breaker, daily quotas with a user reserve, single-flight,
+negative cache, normalised cache keys, no politeness gap for keyed APIs.
+Measured live: a suspended API-Sports is called once, then skipped at 0 ms;
+the same news topic from chat and Pulse is one request.
+
 **Cleanup:** removed the stale `frontend/pnpm-lock.yaml` (the workspace root
 lockfile is the only one pnpm reads); README brought up to date.
 

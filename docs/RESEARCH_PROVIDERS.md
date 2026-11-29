@@ -77,6 +77,20 @@ WeatherProvider  forecast(query: WeatherQuery): Promise<WeatherReport>
 - **Two cache levels**: in-process (`SEARCH_CACHE_TTL_SECONDS`, 15 min) in
   front of the Supabase table (`RESEARCH_CACHE_TTL_MINUTES`).
 
+### Not making requests that cannot help
+
+Every rule here removes a request, and each is pinned by
+`test/api-efficiency.test.ts`, which counts provider calls:
+
+| Rule | Where | Saves |
+|---|---|---|
+| **Circuit breaker** — 429 → skip 5 min; rejected key / suspended account → skip 6 h; two timeouts in a row → skip 2 min; one success closes it. Plan limits on a single parameter do not trip it. | `provider-health.ts` | the repeated call to a provider that already said no |
+| **Daily quotas** — requests counted per host per UTC day; a provider declaring `quota` (NewsAPI 100, API-Sports 100) is skipped when spent, and background work (the Pulse) stops at 70% so the rest is yours | `provider-health.ts`, `http.service.ts` | free tiers drained by background checks |
+| **Single-flight** — an identical lookup already in flight is joined | `ResearchService.run` | parallel tool calls / Pulse + chat at once |
+| **Negative cache** — "nothing found" remembered 10 min (memory only) | `ResearchService.run` | re-running the whole waterfall + healing for a dead topic |
+| **Normalised keys** — news: no `limit`, recency bucketed (≤7, 30, 90 days); fixtures: from → hour, to → day; weather: one 7-day forecast for any 1–7 day question; media: no `limit`. Exact limit/window applied after. | `ResearchService` | the same question asked by chat, Pulse and morning brief costing three calls; fixtures were never cache hits |
+| **No politeness gap for keyed APIs** (`api: true`) — the per-host 1 s delay is for page fetches | `http.service.ts` | ~1 s per extra call (5 s on a cold API-Sports read) |
+
 The brief's normalised article shape maps onto `SourceDoc` like this —
 `id → id`, `title → title`, `summary → snippet`, `source → publisher`,
 `url → url`, `publishedAt → published_at`, `imageUrl → image_url`,

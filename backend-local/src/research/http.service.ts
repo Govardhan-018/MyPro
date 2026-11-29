@@ -3,6 +3,7 @@ import { lookup } from 'node:dns/promises';
 import { env } from '../config/env';
 import { checkUrl, isIpLiteral, isPrivateAddress } from './net-guard';
 import { ALLOW_ALL, isAllowed, parseRobots, type RobotsPolicy } from './robots';
+import { recordRequest } from './provider-health';
 
 /**
  * The only way research code reaches the network.
@@ -37,6 +38,14 @@ export interface FetchOptions {
    * seconds and answers 429 with a slow body if you do not oblige.
    */
   minHostGapMs?: number;
+  /**
+   * A keyed JSON API rather than a website. The politeness gap
+   * (RESEARCH_HOST_DELAY_MS) exists for page fetches; an API meters itself
+   * with its own quota, and waiting a second between, say, five API-Sports
+   * date reads only adds five seconds to the answer. Requests to one host are
+   * still serialised; only the gap is dropped (minHostGapMs still applies).
+   */
+  api?: boolean;
   accept?: string;
   /** Query parameters, appended safely. */
   query?: Record<string, string | number | undefined>;
@@ -105,6 +114,7 @@ export class ResearchHttpService {
       first.hostname,
       () => this.follow(first, { ...options, maxBytes, timeoutMs }),
       options.minHostGapMs,
+      options.api,
     );
   }
 
@@ -147,6 +157,8 @@ export class ResearchHttpService {
       await this.assertPublic(url);
 
       const method = options.json ? 'POST' : (options.method ?? 'GET');
+      // Every request counts against the host's daily quota, redirects too.
+      recordRequest(url.hostname);
       const response = await fetch(url.toString(), {
         method,
         ...(options.json === undefined ? {} : { body: JSON.stringify(options.json) }),
@@ -304,8 +316,8 @@ export class ResearchHttpService {
   }
 
   /** One request per host at a time, with a minimum gap between them. */
-  private perHost<T>(host: string, run: () => Promise<T>, minGapMs?: number): Promise<T> {
-    const gap = Math.max(env().RESEARCH_HOST_DELAY_MS, minGapMs ?? 0);
+  private perHost<T>(host: string, run: () => Promise<T>, minGapMs?: number, api?: boolean): Promise<T> {
+    const gap = api ? (minGapMs ?? 0) : Math.max(env().RESEARCH_HOST_DELAY_MS, minGapMs ?? 0);
     const previous = this.hostQueue.get(host) ?? Promise.resolve();
 
     const next = previous

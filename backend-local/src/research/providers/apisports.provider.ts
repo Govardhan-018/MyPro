@@ -67,6 +67,7 @@ export class ApiSportsProvider implements SportsProvider {
   readonly kind = 'sports' as const;
   readonly free = false;
   readonly note = 'Football live scores and fixtures by date. Free key: 100 requests/day.';
+  readonly quota = { host: 'v3.football.api-sports.io', perDay: 100 };
 
   private readonly memo = new Map<string, { at: number; ttl: number; value: unknown }>();
 
@@ -170,6 +171,7 @@ export class ApiSportsProvider implements SportsProvider {
       query,
       headers: { 'x-apisports-key': env().API_SPORTS_KEY as string },
       accept: 'application/json',
+      api: true,
       timeoutMs: env().RESEARCH_API_TIMEOUT_MS,
       maxBytes,
     });

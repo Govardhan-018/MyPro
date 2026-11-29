@@ -18,6 +18,7 @@ export class NewsApiProvider implements NewsProvider {
   readonly kind = 'news' as const;
   readonly free = false;
   readonly note = 'Broad publisher index. Free developer key: 100 requests/day, ~24h delay.';
+  readonly quota = { host: 'newsapi.org', perDay: 100 };
 
   constructor(private readonly http: ResearchHttpService) {}
 
@@ -46,6 +47,7 @@ export class NewsApiProvider implements NewsProvider {
           },
           headers,
           accept: 'application/json',
+          api: true,
           timeoutMs: config.RESEARCH_API_TIMEOUT_MS,
         })
       : await this.http.fetchJson<NewsApiResponse>('https://newsapi.org/v2/top-headlines', {
@@ -56,6 +58,7 @@ export class NewsApiProvider implements NewsProvider {
           },
           headers,
           accept: 'application/json',
+          api: true,
           timeoutMs: config.RESEARCH_API_TIMEOUT_MS,
         });
 
