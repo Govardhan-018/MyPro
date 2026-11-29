@@ -11,7 +11,7 @@ export const scheduleInput = z
     name: z.string().min(1).max(120),
     description: z.string().max(2000).optional(),
     action_type: z.enum(['notify', 'report', 'email', 'chat_message']),
-    action_payload: z.record(z.unknown()).default({}),
+    action_payload: z.record(z.string(), z.unknown()).default({}),
     channel: z.enum(['push', 'telegram', 'email', 'in_app']).default('push'),
     recurrence: z.enum(['once', 'daily', 'weekly', 'monthly', 'cron']),
     run_at: z.string().datetime().optional(),

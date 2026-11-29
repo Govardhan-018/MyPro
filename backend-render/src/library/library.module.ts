@@ -2,6 +2,7 @@ import {
   Body, Controller, Delete, Get, Injectable, Module, Param, Patch, Post, Query, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { patchOf } from '../common/zod-patch';
 import { SupabaseService } from '../common/supabase.service';
 import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
 import { many, none, one, orIlike } from '../common/crud';
@@ -49,11 +50,10 @@ const createItem = z.object({
   progress: z.number().int().min(0).max(100).default(0),
   cover_url: z.string().max(1000).optional(),
   tone: z.string().max(40).optional(),
-  details: z.record(z.unknown()).optional(),
+  details: z.record(z.string(), z.unknown()).optional(),
 });
 
-const patchItem = createItem
-  .partial()
+const patchItem = patchOf(createItem)
   .omit({ type: true })
   .extend({
     /**

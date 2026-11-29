@@ -2,6 +2,7 @@ import {
   Body, Controller, Delete, Get, Injectable, Module, Param, Patch, Post, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { patchOf } from '../common/zod-patch';
 import { SupabaseService } from '../common/supabase.service';
 import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
 import { many, none, one } from '../common/crud';
@@ -27,7 +28,7 @@ const createAnnotation = z.object({
   chapter: z.string().max(300).optional(),
   tags: z.array(z.string().min(1).max(60)).max(20).optional(),
 });
-const patchAnnotation = createAnnotation.omit({ id: true }).partial();
+const patchAnnotation = patchOf(createAnnotation.omit({ id: true }));
 
 const createBookmark = z.object({
   id: clientId,

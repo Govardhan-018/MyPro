@@ -3,6 +3,7 @@ import {
   Body, Controller, Delete, Get, Injectable, Module, Param, Patch, Post, Query, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { patchOf } from '../common/zod-patch';
 import { SupabaseService } from '../common/supabase.service';
 import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
 import { many, none, one } from '../common/crud';
@@ -24,7 +25,7 @@ const createEvent = z.object({
   category_id: z.string().uuid().optional(),
   reminders: z.array(reminder).max(10).optional(),
 });
-const patchEvent = createEvent.partial();
+const patchEvent = patchOf(createEvent);
 
 const SELECT = '*, event_reminders(*), event_categories(name, tone)';
 

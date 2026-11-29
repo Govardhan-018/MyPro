@@ -879,6 +879,13 @@ ask — in the chat and as a card, never twice.** Contract:
   splitting (no ReDoS, no entity expansion); the prune function's execute
   revoked; endpoint throttled; keys kept out of URLs and errors where the
   vendor allows. 39 adversarial tests in `security-hardening.test.ts`.
+- ✅ **22.7 zod 4.** Both backends on zod 4.6 (`npm audit`: 0 vulnerabilities;
+  fixes GHSA-mrhx-c7xc-m3w5). Tool schemas now come from `z.toJSONSchema`,
+  verified byte-identical to the old converter's output (`tool-schemas.test.ts`).
+  **Trap avoided:** zod 4 applies `.default()` inside `.partial()`, which would
+  have made every PATCH reset omitted fields to their defaults — render's PATCH
+  schemas use `patchOf()` (`common/zod-patch.ts`) instead. Never write
+  `create.partial()` for a PATCH again.
 
 **To finish it:** apply `0026`; put the five keys in the agent's env (Render
 dashboard for `mypro-agent`); check the API-Sports dashboard (the account

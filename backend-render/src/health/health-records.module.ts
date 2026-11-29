@@ -2,6 +2,7 @@ import {
   Body, Controller, Delete, Get, Injectable, Module, Param, Patch, Post, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { patchOf } from '../common/zod-patch';
 import { SupabaseService } from '../common/supabase.service';
 import { AuditService } from '../common/audit.service';
 import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
@@ -24,7 +25,7 @@ const createRecord = z.object({
   consultation_on: z.string().date().optional(),
   notes: z.string().max(10_000).optional(),
 });
-const patchRecord = createRecord.partial();
+const patchRecord = patchOf(createRecord);
 
 const symptom = z.object({
   name: z.string().min(1).max(200),

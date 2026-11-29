@@ -100,7 +100,7 @@ export function createApi(
   fetchImpl?: typeof fetch,
 ) {
   const doFetch: typeof fetch =
-    fetchImpl ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
+    fetchImpl ?? ((input: Parameters<typeof fetch>[0], init?: RequestInit) => globalThis.fetch(input, init));
 
   let agentBase: { url: string; at: number } | null = null;
 

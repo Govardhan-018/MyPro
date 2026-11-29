@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { zodToJsonSchema } from 'zod-to-json-schema';
+import { z } from 'zod';
 import { SupabaseService } from '../common/supabase.service';
 import { AuditService } from '../common/audit.service';
 import { ResearchService } from '../research/research.service';
@@ -24,16 +24,6 @@ export interface ExecutionOutcome {
   receipt: InvocationReceipt;
 }
 
-/**
- * Loosely typed on purpose: each skill carries its own argument generic, and
- * letting zod-to-json-schema infer through that makes the compiler recurse
- * without bound.
- */
-const toJsonSchema = zodToJsonSchema as unknown as (
-  schema: unknown,
-  options?: unknown,
-) => Record<string, unknown>;
-
 /** Just the host, for a receipt that reads like a sentence. */
 function hostOf(url?: string): string {
   if (!url) return 'a page';
@@ -44,12 +34,55 @@ function hostOf(url?: string): string {
   }
 }
 
+/**
+ * A skill's argument schema as the JSON Schema handed to the model.
+ *
+ * zod 4's own converter, in OpenAPI 3.0 form (what the Groq/Gemini tool APIs
+ * accept), for the INPUT side (what the model must send), inlined with no
+ * `$ref`s. The `$schema` marker is dropped: tool APIs reject unknown
+ * top-level keywords, and the old converter never emitted it.
+ */
+export function toolSchemaFor(schema: z.ZodType): Record<string, unknown> {
+  const json = z.toJSONSchema(schema, {
+    target: 'openapi-3.0',
+    io: 'input',
+    reused: 'inline',
+    cycles: 'throw',
+    unrepresentable: 'any',
+  }) as Record<string, unknown>;
+  delete json.$schema;
+  tidy(json);
+  // The model has always been told arguments are closed; keep telling it.
+  if (json.type === 'object' && json.additionalProperties === undefined) json.additionalProperties = false;
+  return json;
+}
+
+const SAFE_BOUNDS = new Set([Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER]);
+
+/**
+ * Keep the schema exactly as the model has always seen it. zod 4 adds a
+ * regex `pattern` beside every `format` (uuid, email…) and ±2^53 bounds on
+ * every int — noise to the model, and keywords some tool APIs (Gemini's
+ * OpenAPI subset) are stricter about. Validation is unaffected: zod still
+ * checks the arguments when the tool runs.
+ */
+function tidy(node: unknown): void {
+  if (Array.isArray(node)) {
+    node.forEach(tidy);
+    return;
+  }
+  if (!node || typeof node !== 'object') return;
+  const o = node as Record<string, unknown>;
+  if (typeof o.format === 'string' && typeof o.pattern === 'string') delete o.pattern;
+  for (const k of ['maximum', 'minimum'] as const) {
+    if (typeof o[k] === 'number' && SAFE_BOUNDS.has(o[k] as number)) delete o[k];
+  }
+  Object.values(o).forEach(tidy);
+}
+
 /** Derived once at load — the registry is static. */
 const TOOL_SCHEMAS: ReadonlyMap<string, Record<string, unknown>> = new Map(
-  SKILLS.map((s) => [
-    s.name,
-    toJsonSchema(s.schema, { target: 'openApi3', $refStrategy: 'none' }),
-  ]),
+  SKILLS.map((s) => [s.name, toolSchemaFor(s.schema)]),
 );
 
 @Injectable()

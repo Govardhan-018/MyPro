@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { patchOf } from '../common/zod-patch';
 import { SupabaseService } from '../common/supabase.service';
 import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
 import { many, none, one } from '../common/crud';
@@ -48,7 +49,7 @@ const createInterest = z.object({
   check_every_hours: z.number().int().min(1).max(720).default(24),
   active: z.boolean().default(true),
 });
-const patchInterest = createInterest.partial();
+const patchInterest = patchOf(createInterest);
 
 @Injectable()
 export class InterestsService {
