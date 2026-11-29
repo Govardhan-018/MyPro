@@ -319,7 +319,7 @@ model call.
 | max output tokens | 1 024 | 4 096 | 8 192 |
 | search results / pages fetched | 3 / 0 | 5 / 2 | 8 / 5 |
 
-### 5.3 Skills (34)
+### 5.3 Skills (35)
 | Area | Skills |
 |---|---|
 | Calendar | `list_events` `create_event` `update_event` `delete_event` |
@@ -329,7 +329,8 @@ model call.
 | Health | `list_health_records` (grant-gated) |
 | Notifications & schedules | `send_notification` `list_schedules` `create_schedule` `delete_schedule` |
 | Mail | `list_emails` `search_emails` `send_email` (**outward → approval**) |
-| Internet | `web_search` `news_search` `fetch_page` `get_weather` |
+| Internet | `web_search` `news_search` `fetch_page` `get_weather` `sports_fixtures` |
+| Films & TV | `search_media` — search, latest/upcoming by language, trending, where to watch (TMDB) |
 | Fitness & interests | `list_activities` `follow_interest` `list_interests` `update_interest` |
 
 Side effects are typed `read` / `write` / `outward`. `outward` never runs from
@@ -343,24 +344,50 @@ small free token budget, Gemini slow with a large one — they fail in opposite
 directions, which is why both exist. Gemini's `thoughtSignature` is preserved
 by replaying model turns verbatim.
 
-### 5.5 Memory
+### 5.5 Memory and the interest profile
 Semantic facts with decay (`memory/decay.ts`, pure), a weekly narrative
 snapshot, episodic summaries every 6 h, and live attention threads — all
 budgeted per effort mode and injected into the system prompt.
 
+The **interest profile** (`profile/`, table `interest_profile`) is inferred,
+not declared: every successful lookup is a signal, and a sweep every 3 h reads
+new library items, notes, calendar entries, tasks and chat. Topic weights
+halve every 21 days without a new signal; the top 4–8 (merged with followed
+interests) go into the prompt as data. Topics carrying code/markup or
+instruction-shaped words are refused, since some signals start as web text.
+
 ### 5.6 Research (`research/`)
-12 providers behind per-kind chains (search: Tavily, Brave, SearXNG, native;
-news: NewsData, Guardian, GDELT, RSS; sports: TheSportsDB; extract: Firecrawl,
-native; weather: Open-Meteo; Wikipedia). SSRF guard (private ranges, redirects
-re-checked), robots.txt, per-host delay, byte/char caps, result cache, usage
-ledger. All web text is marked untrusted.
+18 providers behind per-kind chains, tried in order:
+
+| Kind | Chain |
+|---|---|
+| news | Currents → NewsAPI → Guardian → NewsData → Google News RSS → your RSS → GDELT |
+| sports | API-Sports (football, live) → TheSportsDB → team news |
+| weather | Open-Meteo → wttr.in |
+| media | TMDB |
+| search | Tavily → Brave → SearXNG → Wikipedia |
+| extract | native → Firecrawl |
+
+A tier is skipped on an error, a timeout, a rate limit, **an empty answer, or
+an off-topic one**; queries are sanitised and, if every tier is empty, healed
+to their core terms and tried once more. Near-duplicate headlines are merged;
+answers are cached in memory (15 min) and in Supabase. SSRF guard (private
+ranges, redirects re-checked), robots.txt, per-host delay, byte/char caps,
+usage ledger. All web text is marked untrusted, and every link a card renders
+is re-checked as http(s). Unconfigured providers are skipped, never fatal.
 
 ### 5.7 The Pulse (proactivity)
-Every 30 min: candidate signals (task due, email needing
-action, silence, evening close-out, weekly review, interest news) scored as
-`urgency × value × novelty`, gated by minimum score, per-type cooldown and a
-daily budget of 3, composed tool-free, and **every** candidate — sent or
-suppressed — recorded in `interventions` with the reason.
+Every 30 min (and once shortly after boot): candidate signals — task due,
+email needing action, silence, evening close-out, weekly review, news on a
+followed interest, **discovery** (fresh news on an inferred interest) and the
+**morning brief** (07–10 local) — scored as `urgency × value × novelty`, gated
+by minimum score, per-type cooldown and a daily budget
+(`PROACTIVE_MAX_DAILY_MESSAGES`, 4), composed tool-free. Each message lands in
+the chat (marked unprompted) **and** as a notification card;
+`proactive_dispatch_log` stops the same story ever repeating and the same
+topic within 24 h. An empty search sends nothing — never an apology. Every
+candidate, sent or suppressed, is recorded in `interventions` with the reason.
+`POST /assistant/proactive/run` runs a pass on demand (once a minute).
 
 ### 5.8 Chat UI
 Safe Markdown rendering (headings, nested/task lists, tables, quotes, code
@@ -508,9 +535,14 @@ hold placeholders only.
 `GEMINI/COHERE/SAMBANOVA_API_KEY`, `ASSISTANT_MODEL`, `ASSISTANT_ROUTER_MODEL`,
 `ASSISTANT_PLANNER_MODEL`, `LLM_FALLBACK_MODEL`, `LLM_REQUEST_TIMEOUT_MS`,
 `RENDER_API_URL` (fallback only), `SCHEDULER_STALE_MINUTES`, `WEB_PUSH_*`,
-research keys (`TAVILY`, `BRAVE_SEARCH`, `SEARXNG_BASE_URL`, `NEWSDATA`,
-`GUARDIAN`, `THESPORTSDB`, `FIRECRAWL`, `NEWS_RSS_FEEDS`) and
-`RESEARCH_*` chain/limit settings.
+research keys (`CURRENTS_API_KEY`, `NEWS_API_KEY`, `API_SPORTS_KEY`,
+`TMDB_ACCESS_TOKEN`/`TMDB_API_KEY`, `TAVILY`, `BRAVE_SEARCH`,
+`SEARXNG_BASE_URL`, `NEWSDATA`, `GUARDIAN`, `THESPORTSDB`, `FIRECRAWL`,
+`NEWS_RSS_FEEDS`), `GOOGLE_NEWS_RSS_ENABLED`, `DEFAULT_NEWS_COUNTRY`/`LANGUAGE`,
+`RESEARCH_*` chain/limit settings, `SEARCH_CACHE_TTL_SECONDS`, and the
+proactive agent (`ENABLE_PROACTIVE_AGENT`, `PROACTIVE_MAX_DAILY_MESSAGES`,
+`INTEREST_HALF_LIFE_DAYS`). A missing optional key is a startup warning naming
+what it switches off, never a crash.
 
 **Web (`frontend`)** — `VITE_API_URL`; optional `VITE_AGENT_URL`,
 `VITE_OCR_*`.
@@ -554,10 +586,10 @@ by a push** — run each new SQL file in the Supabase SQL editor.
 | Package | Files | Tests | Covers |
 |---|---|---|---|
 | `shared` | 4 | 38 | session expiry and refresh races, 401 recovery, PDF block grouping, notification mapping |
-| `frontend` | 8 | 71 | quotes (no repeats), book covers, calendar Quick Add body + reminder timing + Schedules merge, scheduler form ↔ API mapping, Markdown parser (incl. unsafe links), knowledge grouping, outbox (coalescing, ordering, interrupted sync, drop/retry), calendar event states and time zones |
-| `backend-render` | 9 | 83 | reminder moments (lead times, all-day mornings by zone), Email send end to end (real send path, decoded MIME, encoded subjects, Google errors), Gmail scopes and credential resolution, redirect derivation, OAuth state signing, refresh classification, schedule validation, calendar reminders/completion, recurrence, conflict resolution, idempotent inserts, self-address announcement |
-| `backend-local` | 31 | 370 | send consent from the user's own message, direct sends and email scheduling, email approval (claim, edits, retry, ambiguous timeouts, expiry), agent→core mail hop, capability routing and evaluation, planning/effort, verification, skill execution, scheduler (claim, three modes, retries, email gating), push dedupe, research (normalisation, robots, SSRF, failure chains), Pulse scoring, memory decay, Core-address discovery |
-| **Total** | **52** | **562** | |
+| `frontend` | 11 | 78 | quotes (no repeats), book covers, calendar Quick Add body + reminder timing + Schedules merge, scheduler form ↔ API mapping, Markdown parser (incl. unsafe links), knowledge grouping, outbox (coalescing, ordering, interrupted sync, drop/retry), calendar event states and time zones |
+| `backend-render` | 10 | 87 | reminder moments (lead times, all-day mornings by zone), Email send end to end (real send path, decoded MIME, encoded subjects, Google errors), Gmail scopes and credential resolution, redirect derivation, OAuth state signing, refresh classification, schedule validation, calendar reminders/completion, recurrence, conflict resolution, idempotent inserts, self-address announcement, PATCH-only-what-was-sent |
+| `backend-local` | 39 | 478 | send consent from the user's own message, direct sends and email scheduling, email approval (claim, edits, retry, ambiguous timeouts, expiry), agent→core mail hop, capability routing and evaluation, planning/effort, verification, skill execution, scheduler (claim, three modes, retries, email gating), push dedupe, research (normalisation, robots, SSRF, failure chains, the waterfall incl. empty/off-topic failover and query healing, every provider's mapping), interest profile and dispatch log, tool-schema invariants, 39 adversarial security cases, Pulse scoring, memory decay, Core-address discovery |
+| **Total** | **64** | **681** | |
 
 Run: `pnpm --dir shared test`, `pnpm --dir frontend test`, `npm test` in each
 backend. Browser verification (Playwright, phone widths against a mock API)
@@ -594,7 +626,11 @@ stale offline write rejected.
 - **Offline covers reading**; calendar, chat, brief and knowledge need a
   connection. Scanned PDFs without a text layer cannot be downloaded.
 - **Cloud storage of PDF files does not exist**; only extracted text syncs.
-- Migrations **0019–0025** must be applied by hand where not already.
+- Migrations **0019–0026** must be applied by hand where not already.
+- **Web search is Wikipedia-only without a key** — a free Brave or Tavily key
+  turns it into real web search (`BRAVE_SEARCH_API_KEY` / `TAVILY_API_KEY`).
+- **Free API tiers are shared-IP sensitive on Render**: Open-Meteo can answer
+  429 (wttr.in takes over), API-Sports allows 100 requests/day.
 
 ---
 
@@ -612,4 +648,5 @@ stale offline write rejected.
 | `docs/DEPLOY_AGENT_TO_RENDER.md` | Running the agent on Render instead of a laptop |
 | `docs/ANDROID_UPGRADE.md` | The WebView shell cutover |
 | `docs/COMPANION_VISION.md` | Where the companion is heading |
-| `docs/HANDOFF.md` | What the most recent sessions changed |
+| `docs/HANDOFF.md` | What the most recent session changed |
+| `docs/CAPABILITY_CHANGELOG.md` | Every capability change a caller could notice |

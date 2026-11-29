@@ -1,6 +1,6 @@
 # The research provider window
 
-**Status: built (Phase 20, extended in Phase 22).** Sixteen providers across
+**Status: built (Phase 20, extended in Phase 22).** Eighteen providers across
 six kinds, behind `backend-local/src/research/`. Six capabilities expose them
 to the agent: `web_search`, `news_search`, `fetch_page`, `sports_fixtures`,
 `get_weather`, `search_media`.
@@ -49,7 +49,7 @@ WeatherProvider  forecast(query: WeatherQuery): Promise<WeatherReport>
 | news | `currents → newsapi → guardian → newsdata → google-news → rss → gdelt` | google-news (keyless RSS search), rss, gdelt |
 | sports | `api-sports → thesportsdb` | thesportsdb (public test key `123`) |
 | extract | `native → firecrawl` | native (our fetch + Cheerio) |
-| weather | `open-meteo` | open-meteo |
+| weather | `open-meteo → wttr` | both (no keys) |
 | media | `tmdb` | — (free key required) |
 
 ### The resilient waterfall (Phase 22)
@@ -68,6 +68,9 @@ WeatherProvider  forecast(query: WeatherQuery): Promise<WeatherReport>
 - Queries are **sanitised** before the first attempt ("latest updates on
   Indian cricket team squad match today please" → "Indian cricket team squad
   match"; healed → "Indian cricket").
+- **Relevance** (`news({ mustMention })`): a tier whose articles are all off
+  topic counts as empty and the next tier is asked. Sports news insists on the
+  sport's own vocabulary, because "India" is in every cricket story too.
 - Results are **deduped** by URL and then by headline similarity (Jaccard ≥
   0.75 on identifying words, publisher suffix removed), and given a stable
   `id`.
@@ -101,6 +104,13 @@ and both clients already speak it.
   Football only — anything else answers empty and the chain moves on.
   **A refusal arrives as HTTP 200 with an `errors` object** (plan limits,
   "account is suspended") and is thrown, never read as "no fixtures".
+- **Open-Meteo on Render** answered 429 to a plain "weather in Jayanagar": the
+  free tier limits per IP and Render's outbound IPs are shared. `wttr` (wttr.in,
+  keyless, geocodes names itself) is the second tier, and Open-Meteo geocodes
+  are cached for a week so a forecast costs one call, not two.
+- **TMDB discover** rows carry no `media_type`; the requested type is applied.
+  "Latest" uses theatrical release types `2|3` in the region, which hides
+  festival shorts and stub entries.
 - **TMDB**: v4 read token as a Bearer header preferred over the v3 key in the
   URL. `append_to_response=watch/providers` gives where-to-watch in the same
   call; the per-region block is JustWatch data and must be credited (the card

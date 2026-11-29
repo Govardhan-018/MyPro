@@ -158,8 +158,16 @@ export interface SportsQuery {
 export type MediaType = 'movie' | 'tv';
 
 export interface MediaQuery {
-  /** search: find by title. trending: what is hot now. details: one title by id. */
-  mode: 'search' | 'trending' | 'details';
+  /**
+   * search: find by title. trending: what is hot now. details: one title by
+   * id. discover: browse by original language — latest releases, popular
+   * recent ones, or upcoming.
+   */
+  mode: 'search' | 'trending' | 'details' | 'discover';
+  /** ISO-639-1 original language for `discover`, e.g. 'kn' (Kannada). */
+  originalLanguage?: string;
+  /** Order for `discover`. Default 'latest'. */
+  sort?: 'latest' | 'popular' | 'upcoming';
   /** Title text, for `search`. */
   q?: string;
   /** Restrict to one type; absent searches both. Required for `details`. */

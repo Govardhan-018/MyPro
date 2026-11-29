@@ -7,6 +7,7 @@ import { StravaClientService } from '../fitness/strava-client.service';
 import type { EffortBudget } from '../agent/effort';
 import type { AuthUser } from '../common/auth.guard';
 import { SKILLS } from './definitions';
+import { failedSummary, forPeople } from './receipt-text';
 import type { InvocationReceipt, Skill, SkillContext } from './types';
 import { RenderMailService } from '../gmail/render-mail.service';
 import { consentCovers } from './consent';
@@ -332,11 +333,13 @@ export class SkillsService {
     context: { conversationId?: string },
     durationMs: number,
   ): Promise<ExecutionOutcome> {
+    // The model gets the whole message (it steers what it says next); the
+    // receipt card gets one calm line without the steering.
     const receipt = await this.record(
       user,
       { name, sideEffect } as Skill,
       args,
-      { status: 'failed', error, context, durationMs, summary: `${name} failed` },
+      { status: 'failed', error: forPeople(error), context, durationMs, summary: failedSummary(name) },
     );
     return { content: `Error: ${error}`, isError: true, receipt };
   }

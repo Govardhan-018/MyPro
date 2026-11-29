@@ -85,7 +85,15 @@ export class TmdbProvider implements MediaProvider {
     }
 
     let list: TmdbListItem[];
-    if (query.mode === 'trending') {
+    if (query.mode === 'discover') {
+      const type = query.type ?? 'movie';
+      const data = await this.get<{ results?: TmdbListItem[] }>(
+        `/discover/${type}`,
+        discoverParams(type, query, new Date()),
+      );
+      // A listing with no poster is usually a stub entry; it makes a poor answer.
+      list = (data.results ?? []).filter((r) => r.poster_path);
+    } else if (query.mode === 'trending') {
       const data = await this.get<{ results?: TmdbListItem[] }>(
         `/trending/${query.type ?? 'all'}/week`,
         { language },
@@ -104,7 +112,8 @@ export class TmdbProvider implements MediaProvider {
     }
 
     const items = list
-      .map((raw) => mapListItem(raw, query.type, this.id))
+      // Discover rows carry no media_type: the type asked for is the type.
+      .map((raw) => mapListItem(raw, query.mode === 'discover' ? (query.type ?? 'movie') : query.type, this.id))
       .filter((item): item is MediaItem => item !== null)
       .slice(0, query.limit);
 
@@ -143,6 +152,46 @@ export class TmdbProvider implements MediaProvider {
       timeoutMs: config.RESEARCH_API_TIMEOUT_MS,
     });
   }
+}
+
+/**
+ * Query parameters for a discover call. Exported for tests.
+ *
+ * "Latest" means already released, newest first — and for films, theatrical
+ * releases in the region (release types 2|3), which filters out the festival
+ * shorts and stub entries that otherwise crowd the top of the list.
+ */
+export function discoverParams(
+  type: MediaType,
+  query: Pick<MediaQuery, 'originalLanguage' | 'sort' | 'region' | 'language'>,
+  now: Date,
+): Record<string, string> {
+  const day = (offset: number) => new Date(now.getTime() + offset * 86_400_000).toISOString().slice(0, 10);
+  const dateField = type === 'movie' ? 'primary_release_date' : 'first_air_date';
+  const params: Record<string, string> = {
+    language: `${query.language}-${query.region}`,
+    include_adult: 'false',
+  };
+  if (query.originalLanguage) params.with_original_language = query.originalLanguage;
+  if (type === 'movie') params.region = query.region;
+
+  switch (query.sort ?? 'latest') {
+    case 'upcoming':
+      params.sort_by = `${dateField}.asc`;
+      params[`${dateField}.gte`] = day(1);
+      params[`${dateField}.lte`] = day(120);
+      break;
+    case 'popular':
+      params.sort_by = 'popularity.desc';
+      params[`${dateField}.gte`] = day(-90);
+      params[`${dateField}.lte`] = day(0);
+      break;
+    default:
+      params.sort_by = `${dateField}.desc`;
+      params[`${dateField}.lte`] = day(0);
+      if (type === 'movie') params.with_release_type = '2|3';
+  }
+  return params;
 }
 
 /** Map a search/trending row. People and unknown types are dropped. Exported for tests. */

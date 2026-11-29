@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { languageCode } from '../research/languages';
 import { defineSkill, type Skill, type SkillContext } from './types';
 import { computeNextRun } from '../schedules/recurrence';
 import { consentCovers } from './consent';
@@ -975,67 +976,106 @@ const sportsFixtures = defineSkill({
   }),
   async run(args, ctx) {
     const research = needResearch(ctx, 'sports');
-    const outcome = await research.fixtures({
-      team: args.team,
-      sport: args.sport,
+    const window = {
       from: args.from ?? ctx.now.toISOString(),
       to: args.to ?? new Date(ctx.now.getTime() + 30 * 864e5).toISOString(),
-      limit: args.limit ?? 10,
-      userId: ctx.user.id,
-    });
+    };
 
-    // Three different answers, and the model must not blur them: the name
-    // was not recognised, the name was recognised but has nothing scheduled
-    // in the window, or here are the fixtures. Saying "no upcoming matches"
-    // when nothing was ever resolved states a falsehood as fact.
-    // No fixture data at all — an unknown name, a sport no fixtures
-    // provider covers, or a free plan that cannot see this competition. The
-    // news is still there, so look there before answering with nothing.
-    const newsFallback = outcome.fixtures.length
-      ? undefined
-      : await sportsNews(ctx, args.team, args.sport);
+    // Fixture providers can fail outright (a suspended key, a rate limit).
+    // That is not the end of the answer: the news usually has the next match.
+    let outcome: Awaited<ReturnType<typeof research.fixtures>> | null = null;
+    let unavailable: string | undefined;
+    try {
+      outcome = await research.fixtures({
+        team: args.team,
+        sport: args.sport,
+        ...window,
+        limit: args.limit ?? 10,
+        userId: ctx.user.id,
+      });
+    } catch (err) {
+      unavailable = err instanceof Error ? err.message.split('. ')[0] : 'fixtures unavailable';
+    }
 
-    if (!outcome.resolved) {
+    if (outcome?.fixtures.length) {
       return {
-        found: false,
-        searched_for: args.team,
-        lookups_tried: outcome.tried,
+        found: true,
+        resolved: outcome.resolved,
+        resolution_note:
+          outcome.resolved?.kind === 'player'
+            ? `"${args.team}" is a player; these are ${outcome.resolved.team}'s fixtures. Say so.`
+            : undefined,
         provider: outcome.provider,
+        from_cache: outcome.cached,
+        timezone_note: 'starts_at is UTC. Convert to the user timezone before telling them a time.',
+        fixture_count: outcome.fixtures.length,
+        window,
+        fixtures: outcome.fixtures,
+      };
+    }
+
+    // No fixture listing: the answer comes from the news, and the model must
+    // be told so in words it cannot misread — otherwise it says "I couldn't
+    // find anything" above a screen full of relevant articles.
+    const news = await sportsNews(ctx, args.team, args.sport);
+    if (news?.articles.length) {
+      return {
+        found: true,
+        answer_from: 'news',
+        untrusted: UNTRUSTED,
         note:
-          `No fixtures provider recognised "${args.team}". Do NOT say they have no matches. ` +
-          (newsFallback?.articles.length
-            ? 'Recent news about them is below — answer from it and cite it.'
-            : `Say you could not find them, then try once more: a person's full name, a club ` +
-              `rather than a person, or the sport if you did not give one.`),
-        ...(newsFallback ? { untrusted: UNTRUSTED, news: newsFallback } : {}),
+          'No fixture LISTING was available, but these news articles are your answer. Read them ' +
+          'and tell the user what they say about the next/recent match (opponent, date, result), ' +
+          'citing the publisher. Do NOT say you could not find anything — you found these. Only if ' +
+          'none of them mentions a match, say no fixture has been announced in the news yet, and ' +
+          'summarise the latest news instead.',
+        searched_for: args.team,
+        fixtures_status: unavailable
+          ? 'fixtures providers unavailable right now'
+          : outcome?.resolved
+            ? `${outcome.resolved.team}: nothing listed between ${window.from.slice(0, 10)} and ${window.to.slice(0, 10)}`
+            : `no fixtures provider recognised "${args.team}"`,
+        provider: news.provider,
+        news,
       };
     }
 
     return {
-      ...(newsFallback
-        ? {
-            untrusted: UNTRUSTED,
-            news: newsFallback,
-            news_note:
-              'No fixtures were listed in this window, so recent news is included: use it for ' +
-              'the latest score or result, and say where it came from.',
-          }
-        : {}),
-      found: true,
-      resolved: outcome.resolved,
-      resolution_note:
-        outcome.resolved.kind === 'player'
-          ? `"${args.team}" is a player; these are ${outcome.resolved.team}'s fixtures. Say so.`
-          : undefined,
-      provider: outcome.provider,
-      from_cache: outcome.cached,
-      timezone_note: 'starts_at is UTC. Convert to the user timezone before telling them a time.',
-      fixture_count: outcome.fixtures.length,
-      window: { from: args.from ?? ctx.now.toISOString(), to: args.to },
-      fixtures: outcome.fixtures,
+      found: false,
+      searched_for: args.team,
+      resolved: outcome?.resolved ?? null,
+      lookups_tried: outcome?.tried,
+      note: unavailable
+        ? 'Fixtures and news could not be reached right now. Say so plainly, in one sentence.'
+        : outcome?.resolved
+          ? `${outcome.resolved.team} has nothing listed in this window and there is no recent news. Say exactly that.`
+          : `Nothing matched "${args.team}". Do NOT say they have no matches — say you could not find ` +
+            `them, then try once more with a full name, a club, or the sport.`,
     };
   },
 });
+
+/**
+ * Words that mark an article as being about a sport. Undefined for a sport
+ * not listed here — then no filter is applied rather than a wrong one.
+ * Exported for tests.
+ */
+export function sportTerms(sport?: string): string[] | undefined {
+  if (!sport) return undefined;
+  const table: Record<string, string[]> = {
+    football: ['football', 'soccer', 'fifa', 'aiff', 'isl', 'fc', 'striker', 'premier league', 'la liga', 'uefa'],
+    soccer: ['football', 'soccer', 'fifa', 'fc', 'uefa', 'mls'],
+    cricket: ['cricket', 'test', 'odi', 't20', 'ipl', 'bcci', 'wicket', 'wickets', 'innings'],
+    basketball: ['basketball', 'nba', 'fiba'],
+    hockey: ['hockey', 'fih', 'nhl'],
+    tennis: ['tennis', 'atp', 'wta', 'grand slam'],
+    kabaddi: ['kabaddi', 'pkl'],
+    badminton: ['badminton', 'bwf'],
+    'formula 1': ['formula 1', 'f1', 'grand prix'],
+    f1: ['formula 1', 'f1', 'grand prix'],
+  };
+  return table[sport.trim().toLowerCase()];
+}
 
 /**
  * Recent news for a team or player, for when no fixtures provider can answer.
@@ -1053,7 +1093,10 @@ async function sportsNews(
     const outcome = await ctx.research.news({
       q: query,
       limit: Math.min(ctx.budget?.searchResults ?? 5, 6),
-      sinceDays: 3,
+      sinceDays: 7,
+      // "India" is in every cricket story too: insist the article is about
+      // the sport that was asked about.
+      mustMention: sportTerms(sport),
       userId: ctx.user.id,
     });
     return { provider: outcome.provider, query: outcome.query_used ?? query, articles: outcome.sources };
@@ -1065,29 +1108,46 @@ async function sportsNews(
 const searchMedia = defineSkill({
   name: 'search_media',
   description:
-    'Movies and TV shows: find a title, see what is trending, ratings, genres, runtime, and ' +
-    'where to stream, rent or buy it in their region. Use for "is X any good", "where can I ' +
-    'watch X", "what should I watch", "what is trending". A search returns the best match in ' +
-    'full (with where-to-watch) plus other matches.',
+    'Movies and TV shows from TMDB — ALWAYS use this, not web_search, for anything about a film ' +
+    'or a show. Modes: search (a title: is it good, cast/genre, where to stream/rent/buy in their ' +
+    'region); discover (latest releases, popular recent, or upcoming — optionally by language, ' +
+    'e.g. "latest Kannada movie", "upcoming Tamil films", "new Malayalam series"); trending (what ' +
+    'is hot this week); details (a title by id from an earlier result).',
   sideEffect: 'read',
   schema: z.object({
     mode: z
-      .enum(['search', 'trending', 'details'])
+      .enum(['search', 'discover', 'trending', 'details'])
       .optional()
-      .describe('search (default when a title is given), trending, or details for a known id'),
+      .describe('search when a title is given; discover for latest/upcoming/popular (by language); trending; details'),
     query: z.string().min(1).max(200).optional().describe('the title, for search'),
-    type: z.enum(['movie', 'tv']).optional().describe('restrict to movies or TV; needed for details'),
+    language: z
+      .string()
+      .min(2)
+      .max(20)
+      .optional()
+      .describe('original language for discover, as a name or ISO code: "Kannada", "hi", "Tamil", "Korean"'),
+    sort: z
+      .enum(['latest', 'popular', 'upcoming'])
+      .optional()
+      .describe('for discover: latest released (default), popular recent, or upcoming'),
+    type: z.enum(['movie', 'tv']).optional().describe('movies or TV; discover defaults to movies'),
     id: z.number().int().positive().optional().describe('the id from an earlier result, for details'),
     region: z
       .string()
       .regex(/^[A-Za-z]{2}$/)
       .optional()
-      .describe('two-letter country for where-to-watch; defaults to theirs'),
+      .describe('two-letter country for releases and where-to-watch; defaults to theirs'),
     limit: z.number().int().min(1).max(10).optional(),
   }),
   async run(args, ctx) {
     const research = needResearch(ctx, 'media');
-    const mode = args.mode ?? (args.id ? 'details' : args.query ? 'search' : 'trending');
+    const originalLanguage = languageCode(args.language);
+    if (args.language && !originalLanguage) {
+      throw new Error(`Unknown language "${args.language}". Use a language name like Kannada or a code like kn.`);
+    }
+    const mode =
+      args.mode ??
+      (args.id ? 'details' : args.query ? 'search' : args.language || args.sort ? 'discover' : 'trending');
     if (mode === 'search' && !args.query) throw new Error('Give a title to search for.');
     if (mode === 'details' && (!args.id || !args.type)) {
       throw new Error('Details need the id and type from an earlier result.');
@@ -1099,6 +1159,8 @@ const searchMedia = defineSkill({
       type: args.type,
       id: args.id,
       region: args.region,
+      originalLanguage,
+      sort: args.sort,
       limit: args.limit ?? 5,
       userId: ctx.user.id,
     });
@@ -1106,12 +1168,16 @@ const searchMedia = defineSkill({
     return {
       untrusted: UNTRUSTED,
       mode,
+      sort: mode === 'discover' ? (args.sort ?? 'latest') : undefined,
       provider: outcome.provider,
       from_cache: outcome.cached,
       found: outcome.items.length,
       attribution: 'Data from TMDB; where-to-watch from JustWatch.',
       note: outcome.items.length
-        ? 'rating is out of 10. An empty watch list means no service lists it in that region.'
+        ? mode === 'discover'
+          ? 'These ARE the answer: name the most recent one or two with their release dates. ' +
+            'rating is out of 10 and is often empty for very new releases — that is normal.'
+          : 'rating is out of 10. An empty watch list means no service lists it in that region.'
         : `Nothing matched${args.query ? ` "${args.query}"` : ''}. Say so; do not guess a plot or rating.`,
       items: outcome.items,
     };

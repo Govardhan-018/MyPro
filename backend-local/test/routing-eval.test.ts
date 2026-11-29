@@ -79,6 +79,8 @@ const CASES: Array<[string, string]> = [
   ['where can i watch oppenheimer', 'search_media'],
   ['suggest a tv series to binge this weekend', 'search_media'],
   ['what is trending on netflix', 'search_media'],
+  ['what is the latest released kannada movie', 'search_media'],
+  ['any upcoming tamil movies this month', 'search_media'],
   // fitness + interests
   ['how far did I run this week', 'list_activities'],
   ['keep me updated on anthropic', 'follow_interest'],

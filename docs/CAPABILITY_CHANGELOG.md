@@ -9,6 +9,20 @@ Why this file: the agent picks capabilities by description and the planner
 names them by id, so a quiet rename or tier change is a routing regression that
 nothing else records. `docs/AGENT_SPEC.md` is the spec; this is the history.
 
+## 2026-11-29 (later) — first live fixes
+
+- **Changed** `search_media` 1.0.0 → 1.1.0: new `discover` mode with
+  `language` (name or ISO code) and `sort` (latest | popular | upcoming);
+  inferred when only a language is given. Description now says to prefer it
+  over `web_search` for anything about films or shows.
+- **Changed** `sports_fixtures` (behaviour): when fixtures are empty **or the
+  fixtures providers fail**, it answers from sport-filtered team news with
+  `answer_from: 'news'`; it no longer throws when only fixtures are down.
+- **Changed** failed receipts: `error` is now a plain line for people (the
+  model still receives the full message), and the summary is a sentence
+  ("Couldn't get the weather").
+- **Added** weather provider `wttr` behind `open-meteo`.
+
 ## 2026-11-29 — Phase 22, the news waterfall, media and the proactive agent
 
 - **Added** `search_media` (read, category `media`, 1.0.0) — TMDB: search,

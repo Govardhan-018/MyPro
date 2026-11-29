@@ -41,7 +41,7 @@ function fakeServer(handlers: {
   refresh: (token: string) => Response;
   api: (bearer: string, url: string) => Response;
 }) {
-  return vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/auth/refresh')) {
       const { refresh_token } = JSON.parse(String(init?.body)) as { refresh_token: string };
@@ -168,7 +168,7 @@ describe('refresh races', () => {
     storage.setItem(KEY, JSON.stringify(session('a1', 'r1', -10)));
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
-    const fetch = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).endsWith('/auth/refresh')) {
         await gate;
         return json(200, { session: session('a2', 'r2') });

@@ -138,9 +138,17 @@ export class ResearchService {
     topic?: string;
     limit: number;
     sinceDays?: number;
+    /**
+     * Relevance: keep only articles whose title or summary mentions at least
+     * one of these. Applied per provider, so a tier whose results are all off
+     * topic counts as empty and the waterfall asks the next one — a loose
+     * keyword match ("India … match" → cricket) must not end the search.
+     */
+    mustMention?: string[];
     userId?: string;
   }): Promise<SearchOutcome> {
     const limit = clamp(params.limit, 1, 10);
+    const terms = (params.mustMention ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
 
     const attempt = (q: string | undefined) =>
       this.run(
@@ -150,12 +158,20 @@ export class ResearchService {
           topic: params.topic ?? '',
           limit,
           since: params.sinceDays ?? '',
+          must: terms.join('|'),
         }),
         params.userId,
         this.registry.newsChain(),
         async (p) => {
-          const sources = await p.news({ q, topic: params.topic, limit, sinceDays: params.sinceDays });
-          return { sources: dedupe(sources).slice(0, limit), provider: p.id, cached: false };
+          // Ask for more when filtering, so relevant ones survive the cut.
+          const sources = await p.news({
+            q,
+            topic: params.topic,
+            limit: terms.length ? Math.min(limit * 3, 20) : limit,
+            sinceDays: params.sinceDays,
+          });
+          const relevant = terms.length ? sources.filter((s) => mentionsAny(s, terms)) : sources;
+          return { sources: dedupe(relevant).slice(0, limit), provider: p.id, cached: false };
         },
         undefined,
         (r) => r.sources.length === 0,
@@ -210,6 +226,8 @@ export class ResearchService {
     type?: MediaQuery['type'];
     id?: number;
     region?: string;
+    originalLanguage?: string;
+    sort?: MediaQuery['sort'];
     limit: number;
     userId?: string;
   }): Promise<MediaOutcome> {
@@ -222,6 +240,10 @@ export class ResearchService {
       type: params.type ?? '',
       id: params.id ?? '',
       region,
+      lang: params.originalLanguage ?? '',
+      sort: params.sort ?? '',
+      // Discover answers change daily ("latest" moves); keep the date in the key.
+      day: params.mode === 'discover' ? new Date().toISOString().slice(0, 10) : '',
       limit,
     });
 
@@ -237,6 +259,8 @@ export class ResearchService {
           type: params.type,
           id: params.id,
           region,
+          originalLanguage: params.originalLanguage,
+          sort: params.sort,
           language: env().DEFAULT_NEWS_LANGUAGE,
           limit,
         })),
@@ -538,6 +562,12 @@ export function dedupe(sources: SourceDoc[]): SourceDoc[] {
   }
 
   return out;
+}
+
+/** Does the article's title or summary contain any of the terms, as words? Exported for tests. */
+export function mentionsAny(source: Pick<SourceDoc, 'title' | 'snippet'>, terms: string[]): boolean {
+  const hay = ` ${`${source.title} ${source.snippet ?? ''}`.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
+  return terms.some((t) => hay.includes(` ${t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `));
 }
 
 const shortMessage = (err: unknown): string =>

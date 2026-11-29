@@ -887,6 +887,11 @@ ask — in the chat and as a card, never twice.** Contract:
   schemas use `patchOf()` (`common/zod-patch.ts`) instead. Never write
   `create.partial()` for a PATCH again.
 
+- ✅ **22.8 First live fixes (same day).** Weather falls back to wttr.in when
+  Open-Meteo is rate-limited; sports answers from sport-filtered news when
+  fixtures are empty or down; films browse by language (TMDB discover); failed
+  receipts read as plain sentences. See HANDOFF.
+
 **To finish it:** apply `0026`; put the five keys in the agent's env (Render
 dashboard for `mypro-agent`); check the API-Sports dashboard (the account
 answered "suspended" during testing — the chain falls through to TheSportsDB

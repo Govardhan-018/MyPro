@@ -106,7 +106,7 @@ function memoryStorage(): AuthStorage {
 
 export function createAuth(env: EnvConfig, opts: AuthOptions = {}): Auth {
   const doFetch: typeof fetch =
-    opts.fetch ?? ((input: Parameters<typeof fetch>[0], init?: RequestInit) => globalThis.fetch(input, init));
+    opts.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
   const storage = opts.storage ?? memoryStorage();
   const refreshMode = opts.refreshMode ?? 'self';
   const revokeOnSignOut = opts.revokeOnSignOut ?? true;

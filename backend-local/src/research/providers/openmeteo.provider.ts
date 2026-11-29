@@ -1,3 +1,4 @@
+import { env } from '../../config/env';
 import type { ResearchHttpService } from '../http.service';
 import type { WeatherProvider, WeatherQuery, WeatherReport } from '../provider.types';
 
@@ -13,6 +14,12 @@ export class OpenMeteoProvider implements WeatherProvider {
   readonly kind = 'weather' as const;
   readonly free = true;
   readonly note = 'Forecast and current conditions. No key. ~10,000 calls/day.';
+
+  /**
+   * place → coordinates. A town does not move, and on a shared cloud IP every
+   * request saved is a 429 avoided: a cached place costs one call, not two.
+   */
+  private readonly geocoded = new Map<string, { at: number; value: Located }>();
 
   constructor(private readonly http: ResearchHttpService) {}
 
@@ -53,6 +60,7 @@ export class OpenMeteoProvider implements WeatherProvider {
         timezone: query.timezone || location.timezone || 'auto',
       },
       accept: 'application/json',
+      timeoutMs: 8_000,
     });
 
     const daily = data.daily ?? {};
@@ -90,12 +98,7 @@ export class OpenMeteoProvider implements WeatherProvider {
   }
 
   /** Coordinates win; a place name is geocoded; neither is an error. */
-  private async locate(query: WeatherQuery): Promise<{
-    place: string;
-    latitude: number;
-    longitude: number;
-    timezone?: string;
-  }> {
+  private async locate(query: WeatherQuery): Promise<Located> {
     if (typeof query.latitude === 'number' && typeof query.longitude === 'number') {
       return {
         place: `${query.latitude.toFixed(3)}, ${query.longitude.toFixed(3)}`,
@@ -107,6 +110,16 @@ export class OpenMeteoProvider implements WeatherProvider {
     const place = (query.place ?? '').trim();
     if (!place) throw new Error('No place or coordinates given for the forecast');
 
+    const key = place.toLowerCase();
+    const hit = this.geocoded.get(key);
+    if (hit && Date.now() - hit.at < GEOCODE_TTL_MS) return hit.value;
+    const value = await this.geocode(place);
+    this.geocoded.set(key, { at: Date.now(), value });
+    if (this.geocoded.size > 500) this.geocoded.delete(this.geocoded.keys().next().value as string);
+    return value;
+  }
+
+  private async geocode(place: string): Promise<Located> {
     const geo = await this.http.fetchJson<{
       results?: {
         name?: string;
@@ -114,14 +127,15 @@ export class OpenMeteoProvider implements WeatherProvider {
         longitude?: number;
         country?: string;
         admin1?: string;
+        country_code?: string;
         timezone?: string;
       }[];
     }>('https://geocoding-api.open-meteo.com/v1/search', {
-      query: { name: place, count: 1, language: 'en', format: 'json' },
+      query: { name: place, count: 5, language: 'en', format: 'json' },
       accept: 'application/json',
     });
 
-    const hit = geo.results?.[0];
+    const hit = pickPlace(geo.results ?? [], env().DEFAULT_NEWS_COUNTRY);
     if (!hit || typeof hit.latitude !== 'number' || typeof hit.longitude !== 'number') {
       throw new Error(`Could not find a place called "${place}"`);
     }
@@ -133,6 +147,27 @@ export class OpenMeteoProvider implements WeatherProvider {
       timezone: hit.timezone,
     };
   }
+}
+
+interface Located {
+  place: string;
+  latitude: number;
+  longitude: number;
+  timezone?: string;
+}
+
+const GEOCODE_TTL_MS = 7 * 86_400_000;
+
+/**
+ * The best geocoding match. Exported for tests.
+ *
+ * The API's first result is the most *populous* namesake, which for a
+ * neighbourhood name can be a village in another state. India is where this
+ * assistant's user lives (DEFAULT_NEWS_COUNTRY, IN by default), so among several matches
+ * one in that country wins.
+ */
+export function pickPlace<T extends { country_code?: string }>(results: T[], country: string): T | undefined {
+  return results.find((r) => r.country_code?.toUpperCase() === country.toUpperCase()) ?? results[0];
 }
 
 /** WMO weather interpretation codes, in words. */

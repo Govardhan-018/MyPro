@@ -607,6 +607,11 @@ export class AssistantService {
       'are rendered as cards under your reply, so do not list or paraphrase them — give the',
       'takeaway in a sentence or two and stop. Never present a search result as something you',
       'already knew, never invent a source, and if nothing could be found, say that.',
+      'But if a tool DID return results, you found something: answer from them, even when they',
+      'only partly answer the question. Never open with "I couldn\'t find" above cards you were',
+      'given — say what the results show, then what they do not.',
+      'For films and shows (titles, ratings, where to watch, latest or upcoming releases in any',
+      'language) use search_media, not web_search.',
     ]
       .filter((line) => line !== undefined)
       .join('\n');

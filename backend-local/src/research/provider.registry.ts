@@ -28,6 +28,7 @@ import { NewsApiProvider } from './providers/newsapi.provider';
 import { GoogleNewsProvider } from './providers/google-news.provider';
 import { ApiSportsProvider } from './providers/apisports.provider';
 import { TmdbProvider } from './providers/tmdb.provider';
+import { WttrProvider } from './providers/wttr.provider';
 
 /**
  * The provider registry: which service answers, in what order.
@@ -58,7 +59,7 @@ const DEFAULT_CHAINS: Readonly<Record<ProviderKind, readonly string[]>> = {
   news: ['currents', 'newsapi', 'guardian', 'newsdata', 'google-news', 'rss', 'gdelt'],
   sports: ['api-sports', 'thesportsdb'],
   extract: ['native', 'firecrawl'],
-  weather: ['open-meteo'],
+  weather: ['open-meteo', 'wttr'],
   media: ['tmdb'],
 };
 
@@ -86,6 +87,7 @@ export class ProviderRegistry {
       new GoogleNewsProvider(http),
       new ApiSportsProvider(http),
       new TmdbProvider(http),
+      new WttrProvider(http),
     ];
     this.byId = new Map(all.map((p) => [p.id, p]));
   }
