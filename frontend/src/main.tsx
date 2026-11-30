@@ -7,6 +7,7 @@ import { startOutbox } from "./lib/outbox";
 import "./index.css";
 import "./styles/tokens.css";
 import "./reading-listening.css";
+import "./habits.css";
 
 // Adapt presentation when running inside the native shell (sets the .in-shell
 // body class, viewport-fit=cover, and the session bridge). No-op in a browser.

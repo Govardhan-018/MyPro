@@ -91,6 +91,7 @@ never a second implementation.
 | 17 | The seam | all | ⬜ |
 | 18 | Make it last | all | ⬜ |
 | 22 | News waterfall, media, interest profile, proactive agent | local · web | ✅ built + live-tested (needs migration 0026; API-Sports account suspended at time of test) |
+| 28 | Habits: binary today-only tracking, cadence-aware streaks, coach line, isolated nudges | all | ✅ built (needs migration 0027; signed-in views verified against a mocked API only) |
 | 23 | Context-aware proactivity (briefings, feedback loop, profile UI) | local · web | ⬜ next |
 | 24 | Recall: semantic memory over everything | all | ⬜ |
 | 25 | Voice and vision | web/app · local | ⬜ |
@@ -921,6 +922,33 @@ learns from how you react, remembers everything you have read, hears and
 sees, and can act — and you can see that it is getting better. Each phase
 stays inside the zero-cost rule.
 
+### ✅ Phase 28 — Habits *(built 2026-11-30; needs migration 0027)*
+**Goal: a habit is a yes/no for today, the streak respects its cadence, and
+history can never be rewritten.**
+- **Engine** — `shared/src/habits.ts`, pure, copied byte-for-byte into both
+  backends (`src/habits/habit-engine.ts`; a test in each fails on drift).
+  Interval cadences (daily = 1, every N, weekly = 7, custom N): a streak is a
+  chain of completions each within N days of the last, alive while today is
+  inside the window — 24th/27th/30th on every-3-days is 3. Weekday cadences
+  (Mon/Wed/Fri): consecutive scheduled days done; today pending never breaks it.
+  Consistency = % of windows completed (an open window never counts against).
+- **Today-only lock** — `POST /habits/:id/toggle-today` resolves "today" in the
+  profile timezone on render and 403s any other `date`. It is the only write to
+  `habit_logs`; the UI's calendar is read-only.
+- **UI** — `#habits` (orb strip + two-way swipe bars, ±85px, axis-locked) and
+  `#habits?habit=<id>` (pushed to history so back returns to the list):
+  streak card, coach line, circled-day month, reminder. In the GO TO drawer.
+- **Coach** — `GET /habits/:id/insight` on render → agent `internal/ai/complete`
+  with `tier: 'light'` (`ASSISTANT_LIGHT_MODEL` → `ASSISTANT_MODEL`), cached in
+  `habit_insights` by today|streak|log count. Agent asleep → rule-based line,
+  not cached.
+- **Nudges** — `HabitReminderService` on the agent's clock (`SCHEDULER_ENABLED`):
+  once per local day at `reminder_time`, only when due and not done, claimed
+  via `last_notified_date`. Writes `notifications` only — never
+  `calendar_events` or `assistant_schedules`, so nothing reaches Calendar/Today.
+- **Not done:** Android-native screens (the WebView shell shows the web page);
+  per-habit history editing is deliberately impossible.
+
 ### ⬜ Phase 23 — Context-aware proactivity · *next*
 **Goal: the right message at the right moment, and it learns which ones you
 wanted.**
@@ -1049,7 +1077,8 @@ stays on the existing `outward` tier — parked for approval.
   mailbox weekly, and the only symptom is mail quietly going stale. No code
   can work around it.
 - **The recurrence maths exists twice** — once per backend, because they are
-  separate npm projects. Change one, change both.
+  separate npm projects. Change one, change both. The habit engine is the
+  same story, three copies (shared + both backends), drift-tested.
 - **Database size is the only thing that grows forever.** Phase 18.1. Email
   metadata and `email_insights` now grow too, though bodies are never stored.
 - **Migrations must be applied by hand** whenever they are added — a commit

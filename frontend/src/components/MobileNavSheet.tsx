@@ -18,6 +18,7 @@ export interface MobileNavItem {
 const SHORT_LABELS: Record<string, string> = {
   today: "Today",
   calendar: "Calendar",
+  habits: "Habits",
   library: "Library",
   knowledge: "Knowledge",
   health: "Health",
@@ -208,6 +209,7 @@ export function MobileNavSheet({
                 return (
                   <button
                     key={item.id}
+                    data-nav-id={item.id}
                     className={`mobile-nav-card ${view === item.id ? "active" : ""}`}
                     onClick={() => go(item.id)}
                     aria-current={view === item.id ? "page" : undefined}

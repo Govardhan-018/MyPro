@@ -49,8 +49,10 @@ verified against the project's JWKS endpoint.
 ## Frontend structure
 
 - `frontend/src/main.tsx` — entrypoint; imports `index.css` + `reading-listening.css`
+  + `habits.css`
 - `frontend/src/App.tsx` — primary application component (all views)
-- `frontend/src/components/` — library reader, podcast player, settings views
+- `frontend/src/components/` — library reader, podcast player, settings views,
+  `habits/` (list, swipe bar, detail, sheet)
 - `frontend/src/lib/` — `env.ts` (VITE_* config), `supabase.ts` (auth),
   `api.ts` (typed client; `api.assistant.*` targets the agent, the rest render)
 - `frontend/src/types/`, `frontend/src/data/`, `frontend/src/utils/`

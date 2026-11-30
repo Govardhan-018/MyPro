@@ -518,10 +518,13 @@ export class AssistantService {
     temperature: number,
     system: string,
     messages: { role: 'user' | 'assistant'; content: string }[],
+    options: { maxTokens?: number; reasoningEffort?: 'low' | 'medium' | 'high' } = {},
   ): Promise<string> {
     const res = await this.llm.generate({
       model,
       temperature,
+      maxTokens: options.maxTokens,
+      reasoningEffort: options.reasoningEffort,
       system,
       messages: messages.map((m) =>
         m.role === 'assistant'

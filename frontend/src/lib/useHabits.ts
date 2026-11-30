@@ -1,0 +1,182 @@
+/**
+ * The habits data layer (migration 0027).
+ *
+ * The server is the authority on "today" — it resolves it in your profile
+ * timezone and returns it with every response — so this hook never guesses.
+ * A toggle names the date it saw; if the day rolled over while the page sat
+ * open, the server refuses (403) rather than writing a different day, and
+ * the list reloads onto the new today.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { localDate, type HabitInput, type HabitRow } from '@mypro/shared';
+import { api, ApiError } from './api';
+import { isApiConfigured } from './env';
+
+export interface HabitsState {
+  configured: boolean;
+  loading: boolean;
+  error: string | null;
+  today: string;
+  timezone: string;
+  habits: HabitRow[];
+  /** Habit ids with a toggle in flight. */
+  busy: ReadonlySet<string>;
+  reload: () => Promise<void>;
+  /** The new done-state, or null when it failed (and was rolled back). */
+  toggleToday: (id: string) => Promise<boolean | null>;
+  create: (input: HabitInput) => Promise<HabitRow>;
+  update: (id: string, patch: Partial<HabitInput>) => Promise<HabitRow>;
+  remove: (id: string) => Promise<void>;
+  clearError: () => void;
+}
+
+const message = (err: unknown) =>
+  err instanceof ApiError || err instanceof Error ? err.message : 'Something went wrong';
+
+function deviceZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+export function useHabits(): HabitsState {
+  const configured = isApiConfigured;
+  const [habits, setHabits] = useState<HabitRow[]>([]);
+  const [today, setToday] = useState(() => localDate(new Date(), deviceZone()));
+  const [timezone, setTimezone] = useState(deviceZone);
+  const [loading, setLoading] = useState(configured);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const todayRef = useRef(today);
+  todayRef.current = today;
+
+  const reload = useCallback(async () => {
+    if (!configured) return;
+    try {
+      const res = await api.habits.list();
+      setHabits(res.habits);
+      setToday(res.today);
+      setTimezone(res.timezone);
+      setError(null);
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [configured]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  // Midnight in *your* zone, or coming back to the app: pick up the new day.
+  useEffect(() => {
+    if (!configured) return;
+    const check = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (localDate(new Date(), timezone) !== todayRef.current) void reload();
+    };
+    const timer = window.setInterval(check, 30_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void reload();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [configured, timezone, reload]);
+
+  const put = useCallback((row: HabitRow, serverToday?: string) => {
+    if (serverToday) setToday(serverToday);
+    setHabits((list) => {
+      if (row.archived) return list.filter((h) => h.id !== row.id);
+      const i = list.findIndex((h) => h.id === row.id);
+      if (i === -1) return [...list, row];
+      const next = list.slice();
+      next[i] = row;
+      return next;
+    });
+  }, []);
+
+  /**
+   * Optimistic: the ring, streak and bar move the instant the swipe lands,
+   * and settle to the server's answer (or roll back) when it replies.
+   */
+  const toggleToday = useCallback(
+    async (id: string): Promise<boolean | null> => {
+      const day = todayRef.current;
+      const before = habits.find((h) => h.id === id);
+      if (!before) return null;
+      const done = !before.logs.includes(day);
+      const optimistic: HabitRow = {
+        ...before,
+        logs: done ? [...before.logs, day].sort() : before.logs.filter((d) => d !== day),
+      };
+      put(optimistic);
+      setBusy((s) => new Set(s).add(id));
+      try {
+        const res = await api.habits.toggleToday(id, { date: day, done });
+        put(res.habit, res.today);
+        return done;
+      } catch (err) {
+        put(before);
+        if (err instanceof ApiError && err.status === 403) {
+          setError('A new day has started — your habits are refreshed for today.');
+          void reload();
+        } else {
+          setError(message(err));
+        }
+        return null;
+      } finally {
+        setBusy((s) => {
+          const next = new Set(s);
+          next.delete(id);
+          return next;
+        });
+      }
+    },
+    [habits, put, reload],
+  );
+
+  const create = useCallback(
+    async (input: HabitInput) => {
+      const res = await api.habits.create(input);
+      put(res.habit, res.today);
+      return res.habit;
+    },
+    [put],
+  );
+
+  const update = useCallback(
+    async (id: string, patch: Partial<HabitInput>) => {
+      const res = await api.habits.update(id, patch);
+      put(res.habit, res.today);
+      return res.habit;
+    },
+    [put],
+  );
+
+  const remove = useCallback(async (id: string) => {
+    await api.habits.remove(id);
+    setHabits((list) => list.filter((h) => h.id !== id));
+  }, []);
+
+  return {
+    configured,
+    loading,
+    error,
+    today,
+    timezone,
+    habits,
+    busy,
+    reload,
+    toggleToday,
+    create,
+    update,
+    remove,
+    clearError: () => setError(null),
+  };
+}

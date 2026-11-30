@@ -1,0 +1,259 @@
+/**
+ * Habits — `#habits` is the list, `#habits?habit=<id>` a habit's page.
+ *
+ * Opening a habit *pushes* a history entry (the rest of the app replaces), so
+ * the phone's back gesture returns to the list rather than leaving Habits.
+ * The App parses the hash into `focusHabit`; this view only reads it.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Plus } from "lucide-react";
+import { summarizeHabit, type HabitInput, type HabitRow, type HabitSummary } from "@mypro/shared";
+import { useHabits } from "../../lib/useHabits";
+import { HabitSwipeBar } from "./HabitSwipeBar";
+import { HabitSheet } from "./HabitSheet";
+import { HabitDetail } from "./HabitDetail";
+import { habitIcon } from "./habitStyle";
+import { dueLabel } from "./dates";
+
+const ONBOARD_KEY = "mypro.habits.swipeHint";
+
+function setHabitHash(id: string | null) {
+  if (id) {
+    window.history.pushState({ habitDetail: true }, "", `#habits?habit=${encodeURIComponent(id)}`);
+  } else {
+    window.history.replaceState(null, "", "#habits");
+  }
+  // pushState/replaceState are silent; tell the App the hash moved.
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
+
+/** The nearest scrolling ancestor, so list ↔ detail starts at the top. */
+function scrollToTop(el: HTMLElement | null) {
+  for (let node = el?.parentElement; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (/(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight) {
+      node.scrollTop = 0;
+      return;
+    }
+  }
+  window.scrollTo(0, 0);
+}
+
+export function HabitsView({ focusHabit }: { focusHabit?: string }) {
+  const habits = useHabits();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [sheet, setSheet] = useState<{ open: boolean; habit: HabitRow | null }>({ open: false, habit: null });
+  const [hint, setHint] = useState(() => {
+    try {
+      return localStorage.getItem(ONBOARD_KEY) !== "seen";
+    } catch {
+      return true;
+    }
+  });
+
+  const summaries = useMemo(() => {
+    const map = new Map<string, HabitSummary>();
+    for (const h of habits.habits) map.set(h.id, summarizeHabit(h, h.logs, habits.today));
+    return map;
+  }, [habits.habits, habits.today]);
+
+  const selected = focusHabit ? habits.habits.find((h) => h.id === focusHabit) : undefined;
+
+  useEffect(() => {
+    scrollToTop(rootRef.current);
+  }, [focusHabit]);
+
+  const open = useCallback((id: string) => setHabitHash(id), []);
+  const back = useCallback(() => {
+    if ((window.history.state as { habitDetail?: boolean } | null)?.habitDetail) window.history.back();
+    else setHabitHash(null);
+  }, []);
+
+  const toggle = useCallback(
+    (id: string) => {
+      if (hint) {
+        setHint(false);
+        try {
+          localStorage.setItem(ONBOARD_KEY, "seen");
+        } catch {
+          // A private window: the hint just shows again next time.
+        }
+      }
+      void habits.toggleToday(id);
+    },
+    [habits, hint],
+  );
+
+  const save = async (input: HabitInput) => {
+    if (sheet.habit) await habits.update(sheet.habit.id, input);
+    else await habits.create(input);
+  };
+
+  const sheetEl = (
+    <HabitSheet
+      open={sheet.open}
+      habit={sheet.habit}
+      onClose={() => setSheet((s) => ({ ...s, open: false }))}
+      onSave={save}
+    />
+  );
+
+  // ---- A habit's own page ------------------------------------------
+  if (focusHabit && selected) {
+    return (
+      <div className="page-content habits-view" ref={rootRef}>
+        <HabitDetail
+          habit={selected}
+          summary={summaries.get(selected.id)!}
+          today={habits.today}
+          onBack={back}
+          onEdit={() => setSheet({ open: true, habit: selected })}
+          onUpdate={(patch) => habits.update(selected.id, patch)}
+          onRemove={async () => {
+            await habits.remove(selected.id);
+            back();
+          }}
+        />
+        {sheetEl}
+      </div>
+    );
+  }
+
+  // ---- The list -----------------------------------------------------
+  const due = habits.habits.filter((h) => {
+    const s = summaries.get(h.id)!;
+    return s.dueToday || s.doneToday;
+  });
+  const doneCount = due.filter((h) => summaries.get(h.id)!.doneToday).length;
+
+  return (
+    <div className="page-content habits-view" ref={rootRef}>
+      <header className="page-heading habits-heading">
+        <div>
+          <div className="eyebrow muted-eyebrow">HABITS</div>
+          <h1>Build your rhythm.</h1>
+          <p className="page-meta">
+            {habits.loading
+              ? "Loading…"
+              : habits.habits.length
+                ? due.length
+                  ? `${doneCount} of ${due.length} done today`
+                  : "Nothing due today — enjoy the rest"
+                : "Small, repeatable, yours."}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="habits-add"
+          onClick={() => setSheet({ open: true, habit: null })}
+          disabled={!habits.configured}
+          aria-label="New habit"
+        >
+          <Plus size={22} strokeWidth={2.4} />
+        </button>
+      </header>
+
+      {!habits.configured && (
+        <div className="data-banner" role="status">
+          Habits need the backend configured — set VITE_API_URL.
+        </div>
+      )}
+      {habits.error && (
+        <div className="data-banner data-banner-error habits-banner" role="alert">
+          <span>{habits.error}</span>
+          <button type="button" onClick={habits.clearError} aria-label="Dismiss">
+            ×
+          </button>
+        </div>
+      )}
+      {focusHabit && !selected && !habits.loading && (
+        <div className="data-banner" role="status">
+          That habit isn’t here any more — it may have been archived or deleted.
+        </div>
+      )}
+
+      {habits.loading ? (
+        <HabitsSkeleton />
+      ) : habits.habits.length === 0 ? (
+        <section className="habits-empty">
+          <span className="habits-empty-mark" aria-hidden="true">
+            <Plus size={26} />
+          </span>
+          <h2>Start your first habit</h2>
+          <p>Pick something small. Swipe it done each day; the streak takes care of itself.</p>
+          <button
+            type="button"
+            className="hsheet-save"
+            onClick={() => setSheet({ open: true, habit: null })}
+            disabled={!habits.configured}
+          >
+            New habit
+          </button>
+        </section>
+      ) : (
+        <>
+          <nav className="habit-strip" aria-label="Your habits">
+            {habits.habits.map((h) => {
+              const s = summaries.get(h.id)!;
+              const Icon = habitIcon(h.icon);
+              return (
+                <button
+                  key={h.id}
+                  type="button"
+                  className={`habit-orb ${s.doneToday ? "done" : ""} ${s.atRisk ? "risk" : ""}`}
+                  data-accent={h.accent_color}
+                  onClick={() => open(h.id)}
+                  aria-label={`${h.title}${s.doneToday ? ", done today" : ""}. Open`}
+                >
+                  <span className="habit-orb-ring">
+                    <Icon size={24} strokeWidth={1.9} />
+                  </span>
+                  <span className="habit-orb-label">{h.title}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="habits-section-head">
+            <span className="hkicker">Today</span>
+            {hint && <span className="habits-hint">Swipe a habit either way to mark it done</span>}
+          </div>
+
+          <div className="habit-bars">
+            {habits.habits.map((h) => {
+              const s = summaries.get(h.id)!;
+              return (
+                <HabitSwipeBar
+                  key={h.id}
+                  habit={h}
+                  summary={s}
+                  busy={habits.busy.has(h.id)}
+                  onToggle={() => toggle(h.id)}
+                  onOpen={() => open(h.id)}
+                  nextDueLabel={dueLabel(s.nextDue, habits.today)}
+                />
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {sheetEl}
+    </div>
+  );
+}
+
+function HabitsSkeleton() {
+  return (
+    <div className="habits-skeleton" aria-label="Loading habits">
+      <div className="row">
+        {Array.from({ length: 5 }, (_, i) => (
+          <i key={i} className="orb" />
+        ))}
+      </div>
+      {Array.from({ length: 3 }, (_, i) => (
+        <i key={i} className="bar" />
+      ))}
+    </div>
+  );
+}

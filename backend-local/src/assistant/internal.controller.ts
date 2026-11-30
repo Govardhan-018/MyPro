@@ -21,6 +21,11 @@ const completeInput = z.object({
     .min(1)
     .max(100),
   model: z.string().max(60).optional(),
+  /**
+   * 'light' → the lightest configured model, for short cheap lines (the
+   * habit coach). Ignored when `model` is given.
+   */
+  tier: z.enum(['default', 'light']).optional(),
   temperature: z.number().min(0).max(2).optional(),
 });
 
@@ -28,6 +33,16 @@ const completeInput = z.object({
  * render → laptop only: generation for scheduled briefs and reports.
  * Shared-secret auth; never exposed to browsers.
  */
+/**
+ * The lightest model configured: ASSISTANT_LIGHT_MODEL, else the chat model.
+ * Not the router model — in this deployment that is a large reasoning model,
+ * slower than a flash-lite chat model for a one-line answer. Env only.
+ */
+export function lightModel(): string {
+  const e = env();
+  return e.ASSISTANT_LIGHT_MODEL || e.ASSISTANT_MODEL;
+}
+
 @Controller('internal/ai')
 @UseGuards(InternalAuthGuard)
 export class InternalAiController {
@@ -44,11 +59,15 @@ export class InternalAiController {
         })
       : (input.system ?? this.assistant.systemPrompt({}));
 
+    const light = !input.model && input.tier === 'light';
     const text = await this.assistant.complete(
-      input.model ?? env().ASSISTANT_MODEL,
+      input.model ?? (light ? lightModel() : env().ASSISTANT_MODEL),
       input.temperature ?? 1,
       system,
       input.messages,
+      // A reasoning model spends its thinking from the same budget, so keep
+      // effort low rather than the ceiling tight.
+      light ? { reasoningEffort: 'low', maxTokens: 800 } : {},
     );
     return { text };
   }

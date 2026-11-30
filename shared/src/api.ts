@@ -25,6 +25,10 @@ import type {
   StravaStatus,
   SendResult,
   SkillRow,
+  HabitInput,
+  HabitInsight,
+  HabitListResponse,
+  HabitResponse,
 } from './types';
 
 export class ApiError extends Error {
@@ -502,6 +506,25 @@ export function createApi(
           edits ?? {},
         ),
       reject: (id: string) => agentPost<{ ok: boolean }>(`/skills/pending/${id}/reject`),
+    },
+
+    /**
+     * Habits (migration 0027). Binary, today-only: `toggleToday` is the one
+     * write to a habit's history, and the server refuses any date that is not
+     * today in your timezone. The insight is generated on the agent by the
+     * lightest configured model and cached server-side.
+     */
+    habits: {
+      list: () => get<HabitListResponse>('/habits'),
+      get: (id: string) => get<HabitResponse>(`/habits/${id}`),
+      create: (body: HabitInput) => post<HabitResponse>('/habits', body),
+      update: (id: string, body: Partial<HabitInput>) =>
+        patch<HabitResponse>(`/habits/${id}`, body),
+      remove: (id: string) => del(`/habits/${id}`),
+      /** `done` sets the state (idempotent); omitted, it flips it. */
+      toggleToday: (id: string, body: { date?: string; done?: boolean } = {}) =>
+        post<HabitResponse>(`/habits/${id}/toggle-today`, body),
+      insight: (id: string) => get<HabitInsight>(`/habits/${id}/insight`),
     },
 
     /** Presence — lets the UI grey the assistant out when the laptop is asleep. */

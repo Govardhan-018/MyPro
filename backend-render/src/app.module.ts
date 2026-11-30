@@ -16,6 +16,7 @@ import { InterestsModule } from './interests/interests.module';
 import { GmailModule } from './gmail/gmail.module';
 import { SchedulesModule } from './schedules/schedules.module';
 import { SchedulerModule } from './scheduler/scheduler.module';
+import { HabitsModule } from './habits/habits.module';
 
 /**
  * backend-render — the always-on core. Everything except the assistant,
@@ -40,6 +41,7 @@ import { SchedulerModule } from './scheduler/scheduler.module';
     InterestsModule,
     SchedulesModule,
     SchedulerModule,
+    HabitsModule,
   ],
 })
 export class AppModule {}

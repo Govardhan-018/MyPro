@@ -271,6 +271,27 @@ calendar items, not just scheduled jobs. Each occurrence carries a channel
 0025 is applied render reads and writes without `kind` (a reminder is stored
 as a plain event rather than failing).
 
+### 4.4a Habits (migration 0027)
+
+```sql
+habits(id, user_id, title, icon, accent_color,
+       frequency_type text check in ('daily','every_n_days','weekly','custom'),
+       interval_days int 1..365,          -- 1 daily, 7 weekly, N; 1 for weekday-custom
+       start_date date,                   -- local date tracking began
+       reminder_enabled bool, reminder_time time, last_notified_date date,
+       archived bool, sort_order int, created_at, updated_at)
+habit_days(habit_id, day_of_week 0..6, primary key(habit_id, day_of_week))   -- 4NF
+habit_logs(id, habit_id, user_id, completed_date date, completed_at,
+           unique(habit_id, completed_date))   -- binary: a row means "done that day"
+habit_insights(habit_id pk, user_id, cache_key, text, created_at)  -- coach-line cache
+```
+
+Owner-only RLS (habit_days through its parent). A trigger keeps
+`habit_logs.user_id` equal to the habit's owner. Only today's log may be
+written or removed — enforced by render (`habits.module.ts`), since "today"
+depends on the profile timezone. Habit reminders live only here; they are
+never calendar events or schedules.
+
 ### 4.5 Tasks
 
 ```sql
@@ -741,6 +762,11 @@ channels: `push | telegram | email | in_app`. Full field table in `backend/READM
                                                        encrypted + write-only)
     /sync                                POST
     /accounts/:id                        DELETE
+/api/v1/habits                           GET/POST      (GET → {today, timezone, habits[+logs]})
+    /:id                                 GET/PATCH/DELETE
+    /:id/toggle-today                    POST          ({date?, done?}; 403 unless date is
+                                                       today in the profile timezone)
+    /:id/insight                         GET           (coach line, light model, cached)
 /api/v1/nodes/status                     GET           (is the laptop awake?)
 /api/v1/internal/gmail/send              POST          (node→node, shared secret)
 ```
@@ -757,7 +783,8 @@ channels: `push | telegram | email | in_app`. Full field table in `backend/READM
 /api/v1/skills                                             GET
 /api/v1/skills/invocations|pending                         GET
 /api/v1/skills/pending/:id/approve|reject                  POST
-/api/v1/internal/ai/complete                               POST  (node→node)
+/api/v1/internal/ai/complete                               POST  (node→node; tier:'light' →
+                                                                  ASSISTANT_LIGHT_MODEL)
 ```
 
 Clients hold **no** Supabase credentials, so nothing hits Supabase directly —

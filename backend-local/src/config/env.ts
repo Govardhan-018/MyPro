@@ -110,6 +110,12 @@ const schema = z.object({
    */
   ASSISTANT_ROUTER_MODEL: optionalText(),
   ASSISTANT_PLANNER_MODEL: optionalText(),
+  /**
+   * The lightest, fastest model you have, for tiny generations where speed
+   * beats depth — today the one-or-two-sentence habit coach line. Same
+   * `vendor:model` form. Blank → ASSISTANT_MODEL.
+   */
+  ASSISTANT_LIGHT_MODEL: optionalText(),
 
   /**
    * The drain loop (Phase 11.1). On by default: this machine is the clock's

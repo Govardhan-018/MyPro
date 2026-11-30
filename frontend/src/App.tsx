@@ -39,6 +39,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Flame,
   Headphones,
   HeartPulse,
   Home,
@@ -76,6 +77,7 @@ import { ArticleReaderModal } from "./components/library/ArticleReaderModal";
 import { BookOptionsModal } from "./components/library/BookOptionsModal";
 import { StorageSyncView } from "./components/settings/StorageSyncView";
 import { SchedulesView } from "./components/schedules/SchedulesView";
+import { HabitsView } from "./components/habits/HabitsView";
 import { NotificationToasts } from "./components/NotificationToasts";
 import { characterInitial } from "./components/assistant/CharacterPanel";
 import { Markdown } from "./components/assistant/Markdown";
@@ -164,6 +166,7 @@ import { groupByDate, isoDate, timeLabel, durationLabel, effectiveLead, leadLabe
 type View =
   | "today"
   | "calendar"
+  | "habits"
   | "library"
   | "knowledge"
   | "health"
@@ -174,6 +177,7 @@ type View =
 const VIEWS: View[] = [
   "today",
   "calendar",
+  "habits",
   "library",
   "knowledge",
   "health",
@@ -209,6 +213,8 @@ function viewFromHash(): View {
 export interface DeepLinkFocus {
   event?: string;
   at?: string;
+  /** `#habits?habit=<id>` — a habit's own page. */
+  habit?: string;
   token: number;
 }
 
@@ -219,6 +225,7 @@ function focusFromHash(token: number): DeepLinkFocus {
   return {
     event: params.get("event") ?? undefined,
     at: params.get("at") ?? undefined,
+    habit: params.get("habit") ?? undefined,
     token,
   };
 }
@@ -284,6 +291,7 @@ function readColorPref(): boolean {
 const navItems: { id: View; label: string; icon: typeof Home }[] = [
   { id: "today", label: "Today", icon: Home },
   { id: "calendar", label: "Calendar", icon: CalendarDays },
+  { id: "habits", label: "Habits", icon: Flame },
   { id: "library", label: "My Library", icon: Library },
   { id: "knowledge", label: "My Knowledge", icon: Brain },
   { id: "health", label: "Health Records", icon: HeartPulse },
@@ -5031,7 +5039,7 @@ function AppShell({
   const activeRoot = () =>
     displayedRef.current === "assistant" ? assistantRef.current : pageRef.current;
 
-  const navigate = useCallback((next: View) => {
+  const navigate = useCallback((next: View, options?: { keepFocus?: boolean }) => {
     setView(next);
     // Keep the address bar in step so a refresh returns here. `replaceState`
     // rather than a hash assignment: this records where you are, it does not
@@ -5039,6 +5047,14 @@ function AppShell({
     if (typeof window !== "undefined") {
       const hash = next === "settings" ? "" : `#${next}`;
       window.history.replaceState(null, "", `${window.location.pathname}${hash}`);
+      // The new hash carries no focus: drop the old one, so pressing Habits
+      // from a habit's page lands on the list rather than staying put. A
+      // deep link (the hashchange below) has just set its focus — keep it.
+      if (!options?.keepFocus) {
+        setDeepLinkFocus((prev) =>
+          prev.event || prev.at || prev.habit ? { token: prev.token + 1 } : prev,
+        );
+      }
     }
     pendingRef.current = next;
     // An exit is already running; it will show the latest requested page.
@@ -5106,7 +5122,7 @@ function AppShell({
       const next = viewFromHash();
       // Refresh the focus first, so the view it lands on can act on it.
       setDeepLinkFocus((prev) => focusFromHash(prev.token + 1));
-      if (next !== displayedRef.current) navigate(next);
+      if (next !== displayedRef.current) navigate(next, { keepFocus: true });
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -5328,6 +5344,7 @@ function AppShell({
     if (displayedView === "today")
       return <TodayView navigate={navigate} items={libraryItems} onOpenMedia={openMedia} />;
     if (displayedView === "calendar") return <CalendarView focus={deepLinkFocus} />;
+    if (displayedView === "habits") return <HabitsView focusHabit={deepLinkFocus.habit} />;
     if (displayedView === "library")
       return (
         <LibraryView

@@ -49,9 +49,19 @@ export class AgentClient {
 
   async complete(params: {
     userId: string;
-    persona: AgentPersona;
+    /** The persona to build the system prompt from on the laptop… */
+    persona?: AgentPersona;
+    /** …or a prebuilt one (used when no persona is given). */
+    system?: string;
     messages: AgentMessage[];
     model?: string;
+    /**
+     * 'light' asks the laptop for its lightest configured model
+     * (ASSISTANT_LIGHT_MODEL → ASSISTANT_ROUTER_MODEL → ASSISTANT_MODEL), for
+     * short, cheap generations like the habit coach line. Model names stay in
+     * the laptop's env; render never names one.
+     */
+    tier?: 'default' | 'light';
     temperature?: number;
     timeoutMs?: number;
   }): Promise<string> {
@@ -72,8 +82,10 @@ export class AgentClient {
         body: JSON.stringify({
           user_id: params.userId,
           persona: params.persona,
+          system: params.system,
           messages: params.messages,
           model: params.model,
+          tier: params.tier,
           temperature: params.temperature,
         }),
         signal: controller.signal,

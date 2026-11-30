@@ -405,3 +405,62 @@ export function gmailScopesGrantSend(scopes: string | null | undefined): boolean
     'https://www.googleapis.com/auth/gmail.send',
   );
 }
+
+/* ---- Habits (migration 0027) ----------------------------------------- */
+
+export type HabitFrequencyType = 'daily' | 'every_n_days' | 'weekly' | 'custom';
+
+/** A habit with its completion dates, as `GET /habits` returns it. */
+export interface HabitRow {
+  id: string;
+  title: string;
+  icon: string;
+  accent_color: string;
+  frequency_type: HabitFrequencyType;
+  interval_days: number;
+  /** Weekdays 0 (Sun) – 6 (Sat) for a custom weekly schedule; empty otherwise. */
+  custom_days: number[];
+  start_date: string;
+  reminder_enabled: boolean;
+  /** `HH:mm`, in the user's own timezone. */
+  reminder_time: string | null;
+  last_notified_date: string | null;
+  archived: boolean;
+  sort_order: number;
+  created_at: string;
+  /** Every local date (`YYYY-MM-DD`) it was done, ascending. */
+  logs: string[];
+}
+
+/** `GET /habits`: the list plus the server's idea of "today" for this user. */
+export interface HabitListResponse {
+  today: string;
+  timezone: string;
+  habits: HabitRow[];
+}
+
+/** One habit plus the same `today`, as every single-habit endpoint returns. */
+export interface HabitResponse {
+  today: string;
+  timezone: string;
+  habit: HabitRow;
+}
+
+export interface HabitInput {
+  title: string;
+  icon?: string;
+  accent_color?: string;
+  frequency_type: HabitFrequencyType;
+  interval_days?: number;
+  custom_days?: number[];
+  reminder_enabled?: boolean;
+  reminder_time?: string | null;
+  archived?: boolean;
+}
+
+export interface HabitInsight {
+  text: string;
+  /** 'ai' came from the model; 'fallback' is a rule-based line (agent offline). */
+  source: 'ai' | 'fallback';
+  cached: boolean;
+}

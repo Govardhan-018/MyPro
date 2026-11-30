@@ -29,6 +29,7 @@ export const NOTIFICATION_VIEWS = [
   'knowledge',
   'health',
   'schedules',
+  'habits',
   'assistant',
   'settings',
 ] as const;

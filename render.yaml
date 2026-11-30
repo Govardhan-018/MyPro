@@ -160,6 +160,10 @@ services:
         value: openai/gpt-oss-120b
       - key: ASSISTANT_PLANNER_MODEL
         value: openai/gpt-oss-120b
+      # The habit coach line: one or two sentences, so the fastest, lightest
+      # tier wins. Falls back to ASSISTANT_MODEL when unset.
+      - key: ASSISTANT_LIGHT_MODEL
+        value: gemini:gemini-flash-lite-latest
       # Tried in order when the chat model fails after its retries. Worth
       # having because each vendor fails differently.
       - key: LLM_FALLBACK_MODEL

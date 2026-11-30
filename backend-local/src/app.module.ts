@@ -11,6 +11,7 @@ import { SchedulerModule } from './scheduler/scheduler.module';
 import { PulseModule } from './pulse/pulse.service';
 import { ResearchModule } from './research/research.module';
 import { FitnessModule } from './fitness/fitness.module';
+import { HabitsModule } from './habits/habit-reminder.service';
 
 /**
  * backend-local — the personal agent on your laptop.
@@ -33,6 +34,7 @@ import { FitnessModule } from './fitness/fitness.module';
     ResearchModule,
     FitnessModule,
     SchedulerModule,
+    HabitsModule,
     PulseModule,
   ],
 })
