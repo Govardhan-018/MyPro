@@ -939,7 +939,8 @@ history can never be rewritten.**
   `#habits?habit=<id>` (pushed to history so back returns to the list):
   streak card, coach line, circled-day month, reminder. In the GO TO drawer.
 - **Coach** — `GET /habits/:id/insight` on render → agent `internal/ai/complete`
-  with `tier: 'light'` (`ASSISTANT_LIGHT_MODEL` → `ASSISTANT_MODEL`), cached in
+  with `tier: 'light'` (`ASSISTANT_LIGHT_MODEL`, deployed as Groq's
+  `llama-3.1-8b-instant`, → `ASSISTANT_MODEL`), cached in
   `habit_insights` by today|streak|log count. Agent asleep → rule-based line,
   not cached.
 - **Nudges** — `HabitReminderService` on the agent's clock (`SCHEDULER_ENABLED`):

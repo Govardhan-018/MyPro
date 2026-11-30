@@ -161,9 +161,13 @@ services:
       - key: ASSISTANT_PLANNER_MODEL
         value: openai/gpt-oss-120b
       # The habit coach line: one or two sentences, so the fastest, lightest
-      # tier wins. Falls back to ASSISTANT_MODEL when unset.
+      # tier wins. Groq (its key is already required, so nothing new to add),
+      # on its small instant model: the biggest free daily allowance in the
+      # catalogue, and it keeps the Gemini budget for chat. Not a reasoning
+      # model — the LLM layer drops reasoning_effort for it automatically.
+      # Falls back to ASSISTANT_MODEL when unset.
       - key: ASSISTANT_LIGHT_MODEL
-        value: gemini:gemini-flash-lite-latest
+        value: llama-3.1-8b-instant
       # Tried in order when the chat model fails after its retries. Worth
       # having because each vendor fails differently.
       - key: LLM_FALLBACK_MODEL

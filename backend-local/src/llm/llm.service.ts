@@ -111,6 +111,12 @@ const isTransient = (message: string): boolean =>
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Groq's 400 for `reasoning_effort` sent to a model that does not reason. */
+export const isUnsupportedReasoningEffort = (err: unknown): boolean => {
+  const message = err instanceof Error ? err.message : String(err);
+  return /reasoning_effort/i.test(message) && /not supported|unsupported|invalid|does not support/i.test(message);
+};
+
 type ChatMessage = Groq.Chat.Completions.ChatCompletionMessageParam;
 
 /**
@@ -334,12 +340,26 @@ export class LlmService {
       ...(tools.length ? { tools, tool_choice: 'auto' as const } : {}),
     };
 
-    const res =
-      vendor === 'groq'
-        ? await this.groq().chat.completions.create(
-            body as unknown as Parameters<Groq['chat']['completions']['create']>[0],
-          )
-        : await this.compatibleFetch(vendor, body);
+    const groqCreate = (payload: Record<string, unknown>) =>
+      this.groq().chat.completions.create(
+        payload as unknown as Parameters<Groq['chat']['completions']['create']>[0],
+      );
+
+    let res: unknown;
+    if (vendor === 'groq') {
+      try {
+        res = await groqCreate(body);
+      } catch (err) {
+        // Only Groq's reasoning models take `reasoning_effort`; a plain
+        // instruct model (e.g. a Llama) answers 400. Drop it and go again
+        // once, so a caller asking for low effort works on either kind.
+        if (!reasoningEffort || !isUnsupportedReasoningEffort(err)) throw err;
+        const { reasoning_effort: _dropped, ...plain } = body as Record<string, unknown>;
+        res = await groqCreate(plain);
+      }
+    } else {
+      res = await this.compatibleFetch(vendor, body);
+    }
 
     const message = (res as { choices?: { message?: ChatMessage }[] }).choices?.[0]?.message as
       | {
