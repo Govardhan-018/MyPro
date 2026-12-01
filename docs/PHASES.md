@@ -91,7 +91,7 @@ never a second implementation.
 | 17 | The seam | all | ⬜ |
 | 18 | Make it last | all | ⬜ |
 | 22 | News waterfall, media, interest profile, proactive agent | local · web | ✅ built + live-tested (needs migration 0026; API-Sports account suspended at time of test) |
-| 28 | Habits: binary today-only tracking, cadence-aware streaks, coach line, isolated nudges | all | ✅ built (needs migration 0027; signed-in views verified against a mocked API only) |
+| 28 | Habits: binary today-only tracking, cadence-aware streaks, coach line, isolated nudges | all | ✅ built (needs migrations 0027 + 0028; signed-in views verified against a mocked API only) |
 | 23 | Context-aware proactivity (briefings, feedback loop, profile UI) | local · web | ⬜ next |
 | 24 | Recall: semantic memory over everything | all | ⬜ |
 | 25 | Voice and vision | web/app · local | ⬜ |
@@ -922,7 +922,7 @@ learns from how you react, remembers everything you have read, hears and
 sees, and can act — and you can see that it is getting better. Each phase
 stays inside the zero-cost rule.
 
-### ✅ Phase 28 — Habits *(built 2026-11-30; needs migration 0027)*
+### ✅ Phase 28 — Habits *(built 2026-11-30; needs migrations 0027 + 0028)*
 **Goal: a habit is a yes/no for today, the streak respects its cadence, and
 history can never be rewritten.**
 - **Engine** — `shared/src/habits.ts`, pure, copied byte-for-byte into both
@@ -932,6 +932,12 @@ history can never be rewritten.**
   inside the window — 24th/27th/30th on every-3-days is 3. Weekday cadences
   (Mon/Wed/Fri): consecutive scheduled days done; today pending never breaks it.
   Consistency = % of windows completed (an open window never counts against).
+  Weekly target (`times_per_week`, 0028: e.g. 3× a week, any days, Mon–Sun
+  weeks): the streak counts weeks that hit the target; this week is pending
+  until it does, and the week tracking began never counts against you.
+- **Every habit is on the list every day**, sorted by what is still owed:
+  needs doing today → done today but weekly target still open → on target
+  (`summary.targetMet`). The re-sort waits for the swipe's spring-back.
 - **Today-only lock** — `POST /habits/:id/toggle-today` resolves "today" in the
   profile timezone on render and 403s any other `date`. It is the only write to
   `habit_logs`; the UI's calendar is read-only.

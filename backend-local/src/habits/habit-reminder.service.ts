@@ -20,6 +20,7 @@ export interface ReminderHabit {
   title: string;
   frequency_type: HabitCadence['frequency_type'];
   interval_days: number;
+  weekly_target?: number | null;
   start_date: string | null;
   reminder_time: string | null;
   last_notified_date: string | null;
@@ -62,6 +63,7 @@ export function pickNudges(
       interval_days: habit.interval_days,
       custom_days: (habit.habit_days ?? []).map((d) => d.day_of_week),
       start_date: habit.start_date,
+      weekly_target: habit.weekly_target,
     };
     const summary = summarizeHabit(cadence, logsOf(habit.id), today);
     if (summary.doneToday || !summary.dueToday) continue;
@@ -73,11 +75,12 @@ export function pickNudges(
 export function nudgeText(n: Nudge): { title: string; body: string } {
   const { summary: s } = n;
   const unit = `${s.unit}${s.current === 1 ? '' : 's'}`;
-  const body = s.atRisk
+  const tally = s.week ? `${s.week.done}/${s.week.target} this week. ` : '';
+  const body = tally + (s.atRisk
     ? `Your ${s.current}-${unit.replace(/s$/, '')} streak ends tonight — swipe it done to keep it.`
     : s.current > 0
       ? `${s.current} ${unit} in a row. Keep it going.`
-      : 'Swipe it done on your Habits page to start a streak.';
+      : 'Swipe it done on your Habits page to start a streak.');
   return { title: `Habit nudge: Time for ${n.habit.title}`, body };
 }
 
@@ -120,7 +123,7 @@ export class HabitReminderService {
     const { data, error } = await db
       .from('habits')
       .select(
-        'id, user_id, title, frequency_type, interval_days, start_date, reminder_time, last_notified_date, habit_days(day_of_week)',
+        '*, habit_days(day_of_week)',
       )
       .eq('reminder_enabled', true)
       .eq('archived', false)

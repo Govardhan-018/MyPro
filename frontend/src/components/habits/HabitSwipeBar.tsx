@@ -183,9 +183,18 @@ export function HabitSwipeBar({
                   <Flame size={12} strokeWidth={2.4} />
                   {summary.current}
                 </span>
+                {summary.week && (
+                  <span
+                    className={`hb-week ${summary.targetMet ? "met" : ""}`}
+                    aria-label={`${summary.week.done} of ${summary.week.target} this week`}
+                  >
+                    {summary.week.done}/{summary.week.target}
+                    <small>wk</small>
+                  </span>
+                )}
                 {summary.atRisk ? (
-                  <span className="hb-note risk">Ends tonight</span>
-                ) : !done && !summary.dueToday && nextDueLabel ? (
+                  <span className="hb-note risk">{summary.week ? "Every day left counts" : "Ends tonight"}</span>
+                ) : !summary.week && !done && !summary.dueToday && nextDueLabel ? (
                   <span className="hb-note">{nextDueLabel}</span>
                 ) : null}
               </span>

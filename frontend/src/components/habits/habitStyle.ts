@@ -92,6 +92,7 @@ export const FREQUENCY_PRESETS: {
   { id: "every3", label: "Every 3 days", frequency_type: "every_n_days", interval_days: 3 },
   { id: "weekly", label: "Weekly", frequency_type: "weekly", interval_days: 7 },
   { id: "every10", label: "Every 10 days", frequency_type: "every_n_days", interval_days: 10 },
+  { id: "perweek", label: "Times a week", frequency_type: "times_per_week", interval_days: 1 },
   { id: "custom", label: "Custom", frequency_type: "custom", interval_days: 1 },
 ];
 

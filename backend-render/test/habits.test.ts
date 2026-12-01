@@ -127,20 +127,23 @@ describe('normalizeCadence', () => {
   const base = { title: 'x', icon: 'run', accent_color: 'mint' as const, reminder_enabled: false };
   it('stores every frequency one way', () => {
     expect(normalizeCadence({ ...base, frequency_type: 'daily' })).toEqual({
-      frequency_type: 'daily', interval_days: 1, custom_days: [],
+      frequency_type: 'daily', interval_days: 1, custom_days: [], weekly_target: null,
     });
     for (const n of [2, 3, 10]) {
       expect(normalizeCadence({ ...base, frequency_type: 'every_n_days', interval_days: n }).interval_days).toBe(n);
     }
     expect(normalizeCadence({ ...base, frequency_type: 'weekly' }).interval_days).toBe(7);
     expect(normalizeCadence({ ...base, frequency_type: 'custom', custom_days: [5, 1, 3, 1] })).toEqual({
-      frequency_type: 'custom', interval_days: 1, custom_days: [1, 3, 5],
+      frequency_type: 'custom', interval_days: 1, custom_days: [1, 3, 5], weekly_target: null,
     });
     expect(normalizeCadence({ ...base, frequency_type: 'custom', interval_days: 4 })).toEqual({
-      frequency_type: 'custom', interval_days: 4, custom_days: [],
+      frequency_type: 'custom', interval_days: 4, custom_days: [], weekly_target: null,
     });
     // Every 7 days is weekly; every 1 day is daily.
     expect(normalizeCadence({ ...base, frequency_type: 'every_n_days', interval_days: 7 }).frequency_type).toBe('weekly');
+    expect(normalizeCadence({ ...base, frequency_type: 'times_per_week', weekly_target: 4 })).toEqual({
+      frequency_type: 'times_per_week', interval_days: 1, custom_days: [], weekly_target: 4,
+    });
   });
 });
 
@@ -159,6 +162,7 @@ describe('HabitsService', () => {
       { frequency_type: 'weekly' },
       { frequency_type: 'custom', custom_days: [1, 3, 5] },
       { frequency_type: 'custom', interval_days: 5 },
+      { frequency_type: 'times_per_week', weekly_target: 3 },
     ];
     for (const f of inputs) {
       const { habit } = await ctx.service.create(USER, { title: 'Walk', ...f });
@@ -167,10 +171,15 @@ describe('HabitsService', () => {
     }
     const custom = ctx.tables.habits.find((h) => h.frequency_type === 'custom' && h.interval_days === 1)!;
     expect(ctx.tables.habit_days.filter((d) => d.habit_id === custom.id).map((d) => d.day_of_week)).toEqual([1, 3, 5]);
-    expect((await ctx.service.list(USER)).habits).toHaveLength(7);
+    const list = (await ctx.service.list(USER)).habits;
+    expect(list).toHaveLength(8);
+    expect(list.find((h) => h.frequency_type === 'times_per_week')?.weekly_target).toBe(3);
   });
 
   it('rejects a bad cadence or a reminder without a time with 400', async () => {
+    await expect(ctx.service.create(USER, { title: 'x', frequency_type: 'times_per_week' })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
     await expect(ctx.service.create(USER, { title: 'x', frequency_type: 'every_n_days' })).rejects.toBeInstanceOf(
       BadRequestException,
     );

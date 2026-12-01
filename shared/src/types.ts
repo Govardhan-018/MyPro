@@ -408,7 +408,7 @@ export function gmailScopesGrantSend(scopes: string | null | undefined): boolean
 
 /* ---- Habits (migration 0027) ----------------------------------------- */
 
-export type HabitFrequencyType = 'daily' | 'every_n_days' | 'weekly' | 'custom';
+export type HabitFrequencyType = 'daily' | 'every_n_days' | 'weekly' | 'custom' | 'times_per_week';
 
 /** A habit with its completion dates, as `GET /habits` returns it. */
 export interface HabitRow {
@@ -420,6 +420,8 @@ export interface HabitRow {
   interval_days: number;
   /** Weekdays 0 (Sun) – 6 (Sat) for a custom weekly schedule; empty otherwise. */
   custom_days: number[];
+  /** Completions wanted per Mon–Sun week, for `times_per_week`; else null. */
+  weekly_target: number | null;
   start_date: string;
   reminder_enabled: boolean;
   /** `HH:mm`, in the user's own timezone. */
@@ -453,6 +455,7 @@ export interface HabitInput {
   frequency_type: HabitFrequencyType;
   interval_days?: number;
   custom_days?: number[];
+  weekly_target?: number | null;
   reminder_enabled?: boolean;
   reminder_time?: string | null;
   archived?: boolean;

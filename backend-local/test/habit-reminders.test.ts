@@ -65,6 +65,15 @@ describe('pickNudges', () => {
     expect(la.today).toBe('2026-11-29');
   });
 
+  it('a weekly target nudges until the week is met, never twice in a day', () => {
+    const thrice = { ...base, frequency_type: 'times_per_week' as const, weekly_target: 3 };
+    // Mon 30 Nov: nothing yet this week → nudge, with the tally.
+    const [n] = pickNudges([thrice], zone, () => [], at0715);
+    expect(nudgeText(n).body).toMatch(/^0\/3 this week/);
+    // Already done today → quiet.
+    expect(pickNudges([thrice], zone, () => ['2026-11-30'], at0715)).toHaveLength(0);
+  });
+
   it('titles the card "Habit nudge: Time for …"', () => {
     const [n] = pickNudges([base], zone, () => ['2026-11-28', '2026-11-29'], at0715);
     const text = nudgeText(n);

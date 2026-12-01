@@ -28,6 +28,7 @@ interface Draft {
   customMode: CustomMode;
   customDays: number[];
   customInterval: number;
+  weeklyTarget: number;
   reminderEnabled: boolean;
   reminderTime: string;
 }
@@ -42,6 +43,7 @@ function draftFrom(habit?: HabitRow | null): Draft {
       customMode: "weekdays",
       customDays: [1, 3, 5],
       customInterval: 4,
+      weeklyTarget: 3,
       reminderEnabled: false,
       reminderTime: "08:00",
     };
@@ -49,6 +51,8 @@ function draftFrom(habit?: HabitRow | null): Draft {
   const preset =
     habit.frequency_type === "custom"
       ? "custom"
+      : habit.frequency_type === "times_per_week"
+        ? "perweek"
       : FREQUENCY_PRESETS.find(
           (p) => p.frequency_type === habit.frequency_type && p.interval_days === habit.interval_days,
         )?.id ?? "custom";
@@ -62,6 +66,7 @@ function draftFrom(habit?: HabitRow | null): Draft {
     customMode: intervalCustom ? "interval" : "weekdays",
     customDays: habit.custom_days.length ? habit.custom_days : [1, 3, 5],
     customInterval: intervalCustom ? habit.interval_days : 4,
+    weeklyTarget: habit.weekly_target ?? 3,
     reminderEnabled: habit.reminder_enabled,
     reminderTime: habit.reminder_time ?? "08:00",
   };
@@ -75,6 +80,9 @@ function toInput(d: Draft): HabitInput {
     reminder_enabled: d.reminderEnabled,
     reminder_time: d.reminderEnabled ? d.reminderTime : d.reminderTime || null,
   };
+  if (d.preset === "perweek") {
+    return { ...base, frequency_type: "times_per_week", interval_days: 1, custom_days: [], weekly_target: d.weeklyTarget };
+  }
   if (d.preset !== "custom") {
     const p = FREQUENCY_PRESETS.find((x) => x.id === d.preset)!;
     return { ...base, frequency_type: p.frequency_type, interval_days: p.interval_days, custom_days: [] };
@@ -255,6 +263,37 @@ export function HabitSheet({
                 </button>
               ))}
             </div>
+
+            {draft.preset === "perweek" && (
+              <div className="hsheet-custom">
+                <div className="hsheet-stepper">
+                  <button
+                    type="button"
+                    aria-label="Fewer times"
+                    disabled={draft.weeklyTarget <= 1}
+                    onClick={() => set("weeklyTarget", Math.max(1, draft.weeklyTarget - 1))}
+                  >
+                    <Minus size={16} />
+                  </button>
+                  <output className="hsheet-count" aria-live="polite">
+                    {draft.weeklyTarget}
+                  </output>
+                  <button
+                    type="button"
+                    aria-label="More times"
+                    disabled={draft.weeklyTarget >= 7}
+                    onClick={() => set("weeklyTarget", Math.min(7, draft.weeklyTarget + 1))}
+                  >
+                    <Plus size={16} />
+                  </button>
+                  <span>{draft.weeklyTarget === 1 ? "time" : "times"} a week</span>
+                </div>
+                <p className="hsheet-note">
+                  Any days, Monday to Sunday. It stays on your list every day; the streak counts
+                  weeks you hit {draft.weeklyTarget}.
+                </p>
+              </div>
+            )}
 
             {draft.preset === "custom" && (
               <div className="hsheet-custom">

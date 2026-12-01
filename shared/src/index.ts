@@ -141,6 +141,7 @@ export {
   streakUnit,
   summarizeHabit,
   weekdayOf,
+  weekStartDay,
   type CycleState,
   type HabitCadence,
   type HabitSummary,

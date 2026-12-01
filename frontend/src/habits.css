@@ -386,6 +386,46 @@
 .hb-streak.live {
   color: var(--flame);
 }
+.hb-week {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.8);
+  white-space: nowrap;
+}
+.hb-week small {
+  font-size: 9px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.5);
+}
+.hb-week.met {
+  background: var(--hc);
+  color: var(--hc-ink);
+}
+.hb-week.met small {
+  color: inherit;
+  opacity: 0.7;
+}
+.habits-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 2px 0;
+}
+.habits-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
 .hb-note {
   font-family: var(--font-mono);
   font-size: 10.5px;
@@ -1311,6 +1351,25 @@
   background: #0b0b10;
   color: #ffffff;
   cursor: pointer;
+}
+.hsheet-stepper button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.hsheet-count {
+  min-width: 44px;
+  font-family: var(--font-hero);
+  font-size: 30px;
+  line-height: 1;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.hsheet-note {
+  margin: 10px 2px 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.5);
 }
 .hsheet-stepper input {
   width: 68px;

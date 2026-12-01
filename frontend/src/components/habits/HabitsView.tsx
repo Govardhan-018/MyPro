@@ -4,8 +4,13 @@
  * Opening a habit *pushes* a history entry (the rest of the app replaces), so
  * the phone's back gesture returns to the list rather than leaving Habits.
  * The App parses the hash into `focusHabit`; this view only reads it.
+ *
+ * Every habit is on the list every day. The bars sort by what is still owed:
+ * needs doing today on top, then weekly targets done today but not yet met,
+ * then everything already on target at the bottom.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { motion, useReducedMotion } from "framer-motion";
 import { Plus } from "lucide-react";
 import { summarizeHabit, type HabitInput, type HabitRow, type HabitSummary } from "@mypro/shared";
 import { useHabits } from "../../lib/useHabits";
@@ -16,6 +21,14 @@ import { habitIcon } from "./habitStyle";
 import { dueLabel } from "./dates";
 
 const ONBOARD_KEY = "mypro.habits.swipeHint";
+/** Let a swipe's spring-back finish before its bar moves to its new place. */
+const RESORT_DELAY_MS = 550;
+
+/** 0: still owed today · 1: done today, weekly target still open · 2: on target. */
+export function habitTier(s: HabitSummary): 0 | 1 | 2 {
+  if (s.targetMet) return 2;
+  return s.doneToday ? 1 : 0;
+}
 
 function setHabitHash(id: string | null) {
   if (id) {
@@ -58,6 +71,31 @@ export function HabitsView({ focusHabit }: { focusHabit?: string }) {
   }, [habits.habits, habits.today]);
 
   const selected = focusHabit ? habits.habits.find((h) => h.id === focusHabit) : undefined;
+
+  // The sorted order, stable within a tier (the habits' own order).
+  const ranked = useMemo(
+    () =>
+      habits.habits
+        .map((h, i) => ({ id: h.id, i, tier: habitTier(summaries.get(h.id)!) }))
+        .sort((a, b) => a.tier - b.tier || a.i - b.i)
+        .map((x) => x.id),
+    [habits.habits, summaries],
+  );
+  // What is on screen trails `ranked` by a beat, so a bar you just swiped
+  // springs home first and then glides to its new place.
+  const [order, setOrder] = useState<string[]>(ranked);
+  const rankedKey = ranked.join("|");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setOrder(ranked), RESORT_DELAY_MS);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rankedKey]);
+  const byId = useMemo(() => new Map(habits.habits.map((h) => [h.id, h])), [habits.habits]);
+  const shown = [
+    ...order.filter((id) => byId.has(id)),
+    ...ranked.filter((id) => !order.includes(id)), // new habits appear at once
+  ].map((id) => byId.get(id)!);
+  const reduceMotion = useReducedMotion();
 
   useEffect(() => {
     scrollToTop(rootRef.current);
@@ -120,11 +158,8 @@ export function HabitsView({ focusHabit }: { focusHabit?: string }) {
   }
 
   // ---- The list -----------------------------------------------------
-  const due = habits.habits.filter((h) => {
-    const s = summaries.get(h.id)!;
-    return s.dueToday || s.doneToday;
-  });
-  const doneCount = due.filter((h) => summaries.get(h.id)!.doneToday).length;
+  const onTarget = habits.habits.filter((h) => summaries.get(h.id)!.targetMet).length;
+  const toGo = habits.habits.length - onTarget;
 
   return (
     <div className="page-content habits-view" ref={rootRef}>
@@ -136,9 +171,9 @@ export function HabitsView({ focusHabit }: { focusHabit?: string }) {
             {habits.loading
               ? "Loading…"
               : habits.habits.length
-                ? due.length
-                  ? `${doneCount} of ${due.length} done today`
-                  : "Nothing due today — enjoy the rest"
+                ? toGo
+                  ? `${toGo} to go · ${onTarget} on target`
+                  : "Everything’s on target — nice"
                 : "Small, repeatable, yours."}
           </p>
         </div>
@@ -220,18 +255,37 @@ export function HabitsView({ focusHabit }: { focusHabit?: string }) {
           </div>
 
           <div className="habit-bars">
-            {habits.habits.map((h) => {
+            {shown.map((h, i) => {
               const s = summaries.get(h.id)!;
+              const tier = habitTier(s);
+              const prevTier = i ? habitTier(summaries.get(shown[i - 1].id)!) : null;
+              // Sorted by the displayed order, so the divider moves with it.
+              const firstOnTarget = tier === 2 && prevTier !== 2 && i > 0;
               return (
-                <HabitSwipeBar
-                  key={h.id}
-                  habit={h}
-                  summary={s}
-                  busy={habits.busy.has(h.id)}
-                  onToggle={() => toggle(h.id)}
-                  onOpen={() => open(h.id)}
-                  nextDueLabel={dueLabel(s.nextDue, habits.today)}
-                />
+                <Fragment key={h.id}>
+                  {firstOnTarget && (
+                    <motion.div
+                      layout={reduceMotion ? false : "position"}
+                      className="habits-divider"
+                      role="separator"
+                    >
+                      <span className="hkicker">On target</span>
+                    </motion.div>
+                  )}
+                  <motion.div
+                    layout={reduceMotion ? false : "position"}
+                    transition={{ type: "spring", stiffness: 380, damping: 34 }}
+                  >
+                    <HabitSwipeBar
+                      habit={h}
+                      summary={s}
+                      busy={habits.busy.has(h.id)}
+                      onToggle={() => toggle(h.id)}
+                      onOpen={() => open(h.id)}
+                      nextDueLabel={dueLabel(s.nextDue, habits.today)}
+                    />
+                  </motion.div>
+                </Fragment>
               );
             })}
           </div>

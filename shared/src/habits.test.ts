@@ -126,6 +126,71 @@ describe('consistency and cycles', () => {
   });
 });
 
+describe('times per week', () => {
+  // Weeks are Mon–Sun; 2026-11-30 is a Monday.
+  const three: HabitCadence = {
+    frequency_type: 'times_per_week',
+    interval_days: 1,
+    weekly_target: 3,
+    start_date: '2026-11-02',
+  };
+  const hit = [
+    '2026-11-03', '2026-11-05', '2026-11-07', // wk of 2nd: 3
+    '2026-11-10', '2026-11-11', '2026-11-14', // wk of 9th: 3
+    '2026-11-16', '2026-11-18', '2026-11-20', // wk of 16th: 3
+    '2026-11-23', '2026-11-24', '2026-11-27', '2026-11-29', // wk of 23rd: 4
+  ];
+
+  it('counts weeks that hit the target; this week is pending', () => {
+    expect(computeStreaks(three, hit, '2026-11-30')).toEqual({ current: 4, best: 4 });
+  });
+
+  it('a week short of the target breaks the chain once it closes', () => {
+    const short = hit.filter((d) => d !== '2026-11-18' && d !== '2026-11-20');
+    expect(computeStreaks(three, short, '2026-11-30')).toEqual({ current: 1, best: 2 });
+  });
+
+  it('the week tracking began is never held against you', () => {
+    const lateStart = { ...three, start_date: '2026-11-21' }; // a Saturday
+    expect(computeStreaks(lateStart, ['2026-11-23', '2026-11-25', '2026-11-27'], '2026-11-30').current).toBe(1);
+    expect(recentCycles(lateStart, ['2026-11-23', '2026-11-25', '2026-11-27'], '2026-11-30').slice(-3)).toEqual([
+      'none', 'done', 'pending',
+    ]);
+  });
+
+  it('tracks the week tally, target met and due-ness', () => {
+    let s = summarizeHabit(three, ['2026-11-30'], '2026-11-30');
+    expect(s.week).toEqual({ done: 1, target: 3 });
+    expect(s.targetMet).toBe(false);
+    expect(s.dueToday).toBe(false); // done today: nothing more owed today
+    expect(s.nextDue).toBe('2026-12-01');
+    s = summarizeHabit(three, ['2026-11-30', '2026-12-01', '2026-12-02'], '2026-12-02');
+    expect(s.targetMet).toBe(true);
+    expect(s.nextDue).toBe('2026-12-07');
+    expect(isDueToday(three, ['2026-11-30', '2026-12-01', '2026-12-02'], '2026-12-03')).toBe(false);
+    expect(isDueToday(three, ['2026-11-30'], '2026-12-03')).toBe(true);
+  });
+
+  it('is at risk when every remaining day is now needed', () => {
+    // Sat 5 Dec, 1 done, 3 wanted: Sat + Sun left, 2 still short.
+    expect(summarizeHabit(three, [...hit, '2026-12-01'], '2026-12-05').atRisk).toBe(true);
+    expect(summarizeHabit(three, [...hit, '2026-12-01'], '2026-12-04').atRisk).toBe(false);
+  });
+
+  it('consistency is the share of whole weeks that hit the target', () => {
+    expect(consistency(three, hit, '2026-11-30', '2026-11-01')).toBe(100);
+  });
+});
+
+describe('targetMet across cadences', () => {
+  it('daily is met once done today; an every-N window already satisfied is met', () => {
+    expect(summarizeHabit(daily, [], '2026-11-30').targetMet).toBe(false);
+    expect(summarizeHabit(daily, ['2026-11-30'], '2026-11-30').targetMet).toBe(true);
+    expect(summarizeHabit(every(3), ['2026-11-29'], '2026-11-30').targetMet).toBe(true);
+    expect(summarizeHabit(every(3), ['2026-11-27'], '2026-11-30').targetMet).toBe(false);
+  });
+});
+
 describe('labels', () => {
   it('names every frequency', () => {
     expect(frequencyLabel(daily)).toBe('Daily');
@@ -133,5 +198,6 @@ describe('labels', () => {
     expect(frequencyLabel(weekly)).toBe('Weekly');
     expect(frequencyLabel(monWedFri)).toBe('Mon · Wed · Fri');
     expect(frequencyLabel({ frequency_type: 'custom', interval_days: 4 })).toBe('Every 4 days');
+    expect(frequencyLabel({ frequency_type: 'times_per_week', interval_days: 1, weekly_target: 3 })).toBe('3× a week');
   });
 });

@@ -42,9 +42,10 @@ const habitInput = z
     title: z.string().trim().min(1, 'Give the habit a name').max(80),
     icon: z.string().regex(/^[a-z0-9-]{1,40}$/, 'Unknown icon').default('sparkles'),
     accent_color: z.enum(HABIT_ACCENTS).default('lavender'),
-    frequency_type: z.enum(['daily', 'every_n_days', 'weekly', 'custom']),
+    frequency_type: z.enum(['daily', 'every_n_days', 'weekly', 'custom', 'times_per_week']),
     interval_days: z.number().int().min(1).max(365).optional(),
     custom_days: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+    weekly_target: z.number().int().min(1).max(7).nullable().optional(),
     reminder_enabled: z.boolean().default(false),
     reminder_time: z.string().nullable().optional(),
     archived: z.boolean().optional(),
@@ -59,6 +60,9 @@ const habitInput = z
         message: 'Pick days of the week or an "every N days" interval',
         path: ['custom_days'],
       });
+    }
+    if (v.frequency_type === 'times_per_week' && !v.weekly_target) {
+      ctx.addIssue({ code: 'custom', message: 'Pick how many times a week', path: ['weekly_target'] });
     }
     if (v.reminder_time != null && !normalizeTime(v.reminder_time)) {
       ctx.addIssue({ code: 'custom', message: 'Reminder time must be HH:mm', path: ['reminder_time'] });
@@ -93,23 +97,36 @@ export function normalizeCadence(v: HabitInput): {
   frequency_type: HabitInput['frequency_type'];
   interval_days: number;
   custom_days: number[];
+  weekly_target: number | null;
 } {
+  const plain = (
+    frequency_type: HabitInput['frequency_type'],
+    interval_days: number,
+    custom_days: number[] = [],
+  ) => ({ frequency_type, interval_days, custom_days, weekly_target: null });
   switch (v.frequency_type) {
+    case 'times_per_week':
+      return {
+        frequency_type: 'times_per_week',
+        interval_days: 1,
+        custom_days: [],
+        weekly_target: v.weekly_target ?? 3,
+      };
     case 'daily':
-      return { frequency_type: 'daily', interval_days: 1, custom_days: [] };
+      return plain('daily', 1);
     case 'weekly':
-      return { frequency_type: 'weekly', interval_days: 7, custom_days: [] };
+      return plain('weekly', 7);
     case 'every_n_days': {
       const n = v.interval_days ?? 2;
       // "Every 1 day" is daily; "every 7" is weekly. Store them as such.
-      if (n === 1) return { frequency_type: 'daily', interval_days: 1, custom_days: [] };
-      if (n === 7) return { frequency_type: 'weekly', interval_days: 7, custom_days: [] };
-      return { frequency_type: 'every_n_days', interval_days: n, custom_days: [] };
+      if (n === 1) return plain('daily', 1);
+      if (n === 7) return plain('weekly', 7);
+      return plain('every_n_days', n);
     }
     case 'custom': {
       const days = [...new Set(v.custom_days ?? [])].sort((a, b) => a - b);
-      if (days.length) return { frequency_type: 'custom', interval_days: 1, custom_days: days };
-      return { frequency_type: 'custom', interval_days: v.interval_days ?? 1, custom_days: [] };
+      if (days.length) return plain('custom', 1, days);
+      return plain('custom', v.interval_days ?? 1);
     }
   }
 }
@@ -126,6 +143,7 @@ interface DbHabit {
   accent_color: string;
   frequency_type: HabitInput['frequency_type'];
   interval_days: number;
+  weekly_target?: number | null;
   start_date: string;
   reminder_enabled: boolean;
   reminder_time: string | null;
@@ -144,6 +162,7 @@ export interface HabitView {
   frequency_type: HabitInput['frequency_type'];
   interval_days: number;
   custom_days: number[];
+  weekly_target: number | null;
   start_date: string;
   reminder_enabled: boolean;
   reminder_time: string | null;
@@ -167,6 +186,7 @@ function toView(row: DbHabit, logs: string[]): HabitView {
     frequency_type: row.frequency_type,
     interval_days: row.interval_days,
     custom_days: (row.habit_days ?? []).map((d) => d.day_of_week).sort((a, b) => a - b),
+    weekly_target: row.weekly_target ?? null,
     start_date: row.start_date,
     reminder_enabled: row.reminder_enabled,
     reminder_time: normalizeTime(row.reminder_time),
@@ -178,12 +198,15 @@ function toView(row: DbHabit, logs: string[]): HabitView {
   };
 }
 
-export function cadenceOf(h: Pick<HabitView, 'frequency_type' | 'interval_days' | 'custom_days' | 'start_date'>): HabitCadence {
+export function cadenceOf(
+  h: Pick<HabitView, 'frequency_type' | 'interval_days' | 'custom_days' | 'start_date' | 'weekly_target'>,
+): HabitCadence {
   return {
     frequency_type: h.frequency_type,
     interval_days: h.interval_days,
     custom_days: h.custom_days,
     start_date: h.start_date,
+    weekly_target: h.weekly_target,
   };
 }
 
@@ -200,7 +223,7 @@ export const COACH_SYSTEM = [
 ].join(' ');
 
 export function coachFacts(
-  habit: Pick<HabitView, 'title' | 'frequency_type' | 'interval_days' | 'custom_days' | 'start_date'>,
+  habit: Pick<HabitView, 'title' | 'frequency_type' | 'interval_days' | 'custom_days' | 'start_date' | 'weekly_target'>,
   summary: HabitSummary,
   logs: string[],
   today: string,
@@ -210,6 +233,7 @@ export function coachFacts(
     `Habit: ${habit.title}`,
     `Frequency: ${frequencyLabel(cadenceOf(habit))}`,
     `Today: ${today} (${summary.doneToday ? 'done' : summary.dueToday ? 'due, not done yet' : 'not due'})`,
+    ...(summary.week ? [`This week (Mon–Sun): ${summary.week.done} of ${summary.week.target} done`] : []),
     `Current streak: ${summary.current} ${summary.unit}${summary.current === 1 ? '' : 's'}`,
     `Best streak: ${summary.best}`,
     `Streak at risk today: ${summary.atRisk ? 'yes' : 'no'}`,
@@ -353,6 +377,7 @@ export class HabitsService {
           accent_color: input.accent_color,
           frequency_type: cadence.frequency_type,
           interval_days: cadence.interval_days,
+          ...(cadence.weekly_target ? { weekly_target: cadence.weekly_target } : {}),
           start_date: clock.today,
           reminder_enabled: input.reminder_enabled,
           reminder_time: normalizeTime(input.reminder_time ?? null),
@@ -380,6 +405,7 @@ export class HabitsService {
       frequency_type: existing.frequency_type,
       interval_days: existing.interval_days,
       custom_days: existing.custom_days,
+      weekly_target: existing.weekly_target,
       reminder_enabled: existing.reminder_enabled,
       reminder_time: existing.reminder_time,
       archived: existing.archived,
@@ -402,6 +428,11 @@ export class HabitsService {
           accent_color: merged.accent_color,
           frequency_type: cadence.frequency_type,
           interval_days: cadence.interval_days,
+          // Written only when a habit has (or had) one, so a database without
+          // migration 0028 keeps working for every other frequency.
+          ...(cadence.weekly_target || existing.weekly_target
+            ? { weekly_target: cadence.weekly_target }
+            : {}),
           reminder_enabled: merged.reminder_enabled,
           reminder_time: reminderTime,
           archived: merged.archived ?? false,

@@ -91,11 +91,13 @@ export function HabitDetail({
 
 function StreakCard({ summary, today }: { summary: HabitSummary; today: string }) {
   const unit = summary.unit;
-  const status = summary.doneToday
-    ? "Done"
-    : summary.dueToday
-      ? "Due"
-      : (dueLabel(summary.nextDue, today) ?? "—");
+  const status = summary.week
+    ? `${summary.week.done}/${summary.week.target}`
+    : summary.doneToday
+      ? "Done"
+      : summary.dueToday
+        ? "Due"
+        : (dueLabel(summary.nextDue, today) ?? "—");
   return (
     <section className={`hstreak ${summary.current ? "live" : ""}`} aria-label="Streak">
       <div className="hstreak-main">
@@ -108,7 +110,11 @@ function StreakCard({ summary, today }: { summary: HabitSummary; today: string }
             <b>{summary.current}</b>
             <span>{plural(summary.current, unit)}</span>
           </div>
-          {summary.atRisk && <span className="hstreak-risk">Ends tonight — do it today</span>}
+          {summary.atRisk && (
+            <span className="hstreak-risk">
+              {summary.week ? "Every day left this week counts" : "Ends tonight — do it today"}
+            </span>
+          )}
         </div>
       </div>
 
@@ -130,7 +136,7 @@ function StreakCard({ summary, today }: { summary: HabitSummary; today: string }
           </dd>
         </div>
         <div>
-          <dt className="hkicker">Today</dt>
+          <dt className="hkicker">{summary.week ? "This week" : "Today"}</dt>
           <dd className="hstreak-today">{status}</dd>
         </div>
       </dl>

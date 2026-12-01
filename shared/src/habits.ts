@@ -20,9 +20,16 @@
  *  - **Weekdays** (custom: e.g. Mon/Wed/Fri). A streak is the run of scheduled
  *    days completed in a row. Today, if scheduled and not yet done, is pending
  *    rather than missed. Completions on unscheduled days neither help nor hurt.
+ *  - **Weekly target** (`times_per_week`: e.g. 3× a week, any days). Weeks run
+ *    Monday–Sunday in the user's zone. A streak is the run of weeks that hit
+ *    the target; this week is pending until it does, and the week tracking
+ *    began is never held against you (it may have started on a Saturday).
+ *
+ * Every habit can be marked on any day (one tick per day, today only); the
+ * cadence decides what counts toward the streak and when the target is met.
  */
 
-export type HabitFrequencyType = 'daily' | 'every_n_days' | 'weekly' | 'custom';
+export type HabitFrequencyType = 'daily' | 'every_n_days' | 'weekly' | 'custom' | 'times_per_week';
 
 /** What the engine needs to know about a habit. */
 export interface HabitCadence {
@@ -33,6 +40,8 @@ export interface HabitCadence {
   custom_days?: number[] | null;
   /** The local date tracking began (`YYYY-MM-DD`). Nothing before it is "missed". */
   start_date?: string | null;
+  /** Completions wanted per Monday–Sunday week (1–7), for `times_per_week`. */
+  weekly_target?: number | null;
 }
 
 export type CycleState = 'done' | 'missed' | 'pending' | 'none';
@@ -44,6 +53,14 @@ export interface HabitSummary {
   best: number;
   /** Today is a day the habit asks for, and it is not done yet. */
   dueToday: boolean;
+  /**
+   * The current period's target is met: done today (daily, weekdays), the
+   * current window already satisfied (every N days), or this week's count
+   * reached (times per week). Nothing more is owed right now.
+   */
+  targetMet: boolean;
+  /** This week's tally, for a weekly-target habit; null otherwise. */
+  week: { done: number; target: number } | null;
   /** The streak ends tonight unless today is done. */
   atRisk: boolean;
   /** The next date it is due (today when due today), or null for none. */
@@ -143,9 +160,16 @@ export function normalizeTime(value: string | null | undefined): string | null {
 /* Cadence                                                             */
 /* ------------------------------------------------------------------ */
 
-type Mode = { kind: 'interval'; n: number } | { kind: 'weekdays'; days: Set<number> };
+type Mode =
+  | { kind: 'interval'; n: number }
+  | { kind: 'weekdays'; days: Set<number> }
+  | { kind: 'weekly'; target: number };
 
 export function cadenceMode(c: HabitCadence): Mode {
+  if (c.frequency_type === 'times_per_week') {
+    const target = Math.floor(Number(c.weekly_target));
+    return { kind: 'weekly', target: Number.isFinite(target) ? Math.min(7, Math.max(1, target)) : 1 };
+  }
   const days = (c.custom_days ?? []).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6);
   if (c.frequency_type === 'custom' && days.length) {
     // Every day of the week is just daily.
@@ -161,6 +185,7 @@ export function cadenceMode(c: HabitCadence): Mode {
 /** "Daily", "Every 3 days", "Weekly", "Mon · Wed · Fri". */
 export function frequencyLabel(c: HabitCadence): string {
   const mode = cadenceMode(c);
+  if (mode.kind === 'weekly') return mode.target === 7 ? '7× a week' : `${mode.target}× a week`;
   if (mode.kind === 'weekdays') {
     return [...mode.days]
       .sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)) // Monday first
@@ -174,6 +199,7 @@ export function frequencyLabel(c: HabitCadence): string {
 
 export function streakUnit(c: HabitCadence): string {
   const mode = cadenceMode(c);
+  if (mode.kind === 'weekly') return 'week';
   if (mode.kind === 'weekdays') return 'session';
   if (mode.n === 1) return 'day';
   if (mode.n === 7) return 'week';
@@ -190,6 +216,21 @@ function cleanDates(dates: Iterable<string>, today: string): number[] {
     if (n <= t) set.add(n);
   }
   return [...set].sort((a, b) => a - b);
+}
+
+/** The Monday (day number) of the week holding `day`. */
+export function weekStartDay(day: number): number {
+  return day - ((new Date(day * DAY_MS).getUTCDay() + 6) % 7);
+}
+
+/** Completions per week, keyed by the week's Monday. */
+function weekCounts(days: number[]): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const d of days) {
+    const w = weekStartDay(d);
+    out.set(w, (out.get(w) ?? 0) + 1);
+  }
+  return out;
 }
 
 function startDay(c: HabitCadence, days: number[], today: number): number {
@@ -223,6 +264,23 @@ export function computeStreaks(
     return { current: alive ? run : 0, best };
   }
 
+  if (mode.kind === 'weekly') {
+    const counts = weekCounts(days);
+    const firstWeek = weekStartDay(startDay(c, days, t));
+    const thisWeek = weekStartDay(t);
+    let run = 0;
+    let best = 0;
+    for (let w = firstWeek; w <= thisWeek; w += 7) {
+      if ((counts.get(w) ?? 0) >= mode.target) {
+        run++;
+        best = Math.max(best, run);
+      } else if (w !== thisWeek && w !== firstWeek) {
+        run = 0; // a whole week passed short of the target
+      }
+    }
+    return { current: run, best };
+  }
+
   // Weekday mode: walk the scheduled days from the start to today.
   const done = new Set(days);
   const start = startDay(c, days, t);
@@ -251,6 +309,11 @@ export function computeStreaks(
  */
 function windowsBack(mode: Mode, today: number, count: number): [number, number][] {
   const out: [number, number][] = [];
+  if (mode.kind === 'weekly') {
+    const thisWeek = weekStartDay(today);
+    for (let k = 0; k < count; k++) out.push([thisWeek - 7 * k, thisWeek - 7 * k + 6]);
+    return out;
+  }
   if (mode.kind === 'interval') {
     for (let k = 0; k < count; k++) {
       const end = today - k * mode.n;
@@ -269,13 +332,18 @@ function windowState(
   done: number[],
   today: number,
   start: number,
+  need = 1,
 ): CycleState {
   if (win[1] < start) return 'none';
-  const hit = done.some((d) => d >= win[0] && d <= win[1]);
-  if (hit) return 'done';
+  const hits = done.filter((d) => d >= win[0] && d <= win[1]).length;
+  if (hits >= need) return 'done';
   // The window holding today is still open.
-  return win[1] >= today ? 'pending' : 'missed';
+  if (win[1] >= today) return 'pending';
+  // A weekly target is never held against the week tracking began in.
+  return need > 1 && win[0] < start ? 'none' : 'missed';
 }
+
+const needOf = (mode: Mode) => (mode.kind === 'weekly' ? mode.target : 1);
 
 /**
  * % of scheduled windows completed between `from` and today. An open window
@@ -295,8 +363,11 @@ export function consistency(
   let hit = 0;
   for (const win of windowsBack(mode, t, MAX_WALK_DAYS)) {
     if (win[1] < start) break;
-    const clipped: [number, number] = [Math.max(win[0], start), win[1]];
-    const state = windowState(clipped, days, t, start);
+    // A week is judged whole (its count can't be clipped); other windows are
+    // clipped to the range so a habit started mid-window is treated fairly.
+    const clipped: [number, number] =
+      mode.kind === 'weekly' ? win : [Math.max(win[0], start), win[1]];
+    const state = windowState(clipped, days, t, start, needOf(mode));
     if (state === 'pending' || state === 'none') continue;
     total++;
     if (state === 'done') hit++;
@@ -313,8 +384,9 @@ export function recentCycles(
   const t = dayNumber(today);
   const days = cleanDates(dates, today);
   const start = startDay(c, days, t);
-  return windowsBack(cadenceMode(c), t, count)
-    .map((win) => windowState(win, days, t, start))
+  const mode = cadenceMode(c);
+  return windowsBack(mode, t, count)
+    .map((win) => windowState(win, days, t, start, needOf(mode)))
     .reverse();
 }
 
@@ -331,6 +403,12 @@ export function nextDueDate(
   const days = cleanDates(dates, today);
   const doneToday = days[days.length - 1] === t;
   const mode = cadenceMode(c);
+  if (mode.kind === 'weekly') {
+    const thisWeek = weekStartDay(t);
+    const count = days.filter((d) => d >= thisWeek).length;
+    if (count >= mode.target) return isoFromDay(thisWeek + 7); // met: next week
+    return isoFromDay(doneToday ? t + 1 : t);
+  }
   if (mode.kind === 'interval') {
     if (!days.length) return today;
     const due = days[days.length - 1] + mode.n;
@@ -364,14 +442,26 @@ export function summarizeHabit(
   const dueToday = nextDue === today;
   const mode = cadenceMode(c);
 
-  // At risk: a live streak that ends with today unless today is done.
+  let week: HabitSummary['week'] = null;
+  if (mode.kind === 'weekly') {
+    const thisWeek = weekStartDay(t);
+    week = { done: days.filter((d) => d >= thisWeek).length, target: mode.target };
+  }
+
+  // At risk: a live streak that ends unless today is done.
   let atRisk = false;
   if (!doneToday && current > 0) {
-    atRisk =
-      mode.kind === 'interval'
-        ? t - days[days.length - 1] === mode.n
-        : mode.days.has(new Date(t * DAY_MS).getUTCDay());
+    if (mode.kind === 'interval') atRisk = t - days[days.length - 1] === mode.n;
+    else if (mode.kind === 'weekdays') atRisk = mode.days.has(new Date(t * DAY_MS).getUTCDay());
+    else if (week) {
+      // Every remaining day of the week, today included, is now needed.
+      const daysLeft = weekStartDay(t) + 7 - t;
+      const short = week.target - week.done;
+      atRisk = short > 0 && short >= daysLeft;
+    }
   }
+
+  const targetMet = week ? week.done >= week.target : doneToday || !dueToday;
 
   const monthStart = `${today.slice(0, 8)}01`;
   return {
@@ -379,6 +469,8 @@ export function summarizeHabit(
     current,
     best,
     dueToday,
+    targetMet,
+    week,
     atRisk,
     nextDue,
     consistency30: consistency(c, dates, today, addDays(today, -29)),

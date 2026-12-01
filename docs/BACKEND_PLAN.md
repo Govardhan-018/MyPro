@@ -271,12 +271,14 @@ calendar items, not just scheduled jobs. Each occurrence carries a channel
 0025 is applied render reads and writes without `kind` (a reminder is stored
 as a plain event rather than failing).
 
-### 4.4a Habits (migration 0027)
+### 4.4a Habits (migrations 0027, 0028)
 
 ```sql
 habits(id, user_id, title, icon, accent_color,
-       frequency_type text check in ('daily','every_n_days','weekly','custom'),
+       frequency_type text check in ('daily','every_n_days','weekly','custom',
+                                     'times_per_week'),          -- 0028
        interval_days int 1..365,          -- 1 daily, 7 weekly, N; 1 for weekday-custom
+       weekly_target smallint 1..7,       -- times_per_week only (0028)
        start_date date,                   -- local date tracking began
        reminder_enabled bool, reminder_time time, last_notified_date date,
        archived bool, sort_order int, created_at, updated_at)
