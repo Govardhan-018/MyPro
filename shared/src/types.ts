@@ -422,6 +422,8 @@ export interface HabitRow {
   custom_days: number[];
   /** Completions wanted per Mon–Sun week, for `times_per_week`; else null. */
   weekly_target: number | null;
+  /** Stay on the daily list every day, even once its target is met. */
+  show_every_day: boolean;
   start_date: string;
   reminder_enabled: boolean;
   /** `HH:mm`, in the user's own timezone. */
@@ -456,6 +458,7 @@ export interface HabitInput {
   interval_days?: number;
   custom_days?: number[];
   weekly_target?: number | null;
+  show_every_day?: boolean;
   reminder_enabled?: boolean;
   reminder_time?: string | null;
   archived?: boolean;

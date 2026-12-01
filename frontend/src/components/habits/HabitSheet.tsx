@@ -6,7 +6,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Minus, Plus, X } from "lucide-react";
+import { CalendarCheck2, CalendarClock, Minus, Plus, X } from "lucide-react";
 import type { HabitInput, HabitRow } from "@mypro/shared";
 import {
   FREQUENCY_PRESETS,
@@ -29,6 +29,7 @@ interface Draft {
   customDays: number[];
   customInterval: number;
   weeklyTarget: number;
+  showEveryDay: boolean;
   reminderEnabled: boolean;
   reminderTime: string;
 }
@@ -44,6 +45,7 @@ function draftFrom(habit?: HabitRow | null): Draft {
       customDays: [1, 3, 5],
       customInterval: 4,
       weeklyTarget: 3,
+      showEveryDay: false,
       reminderEnabled: false,
       reminderTime: "08:00",
     };
@@ -67,6 +69,7 @@ function draftFrom(habit?: HabitRow | null): Draft {
     customDays: habit.custom_days.length ? habit.custom_days : [1, 3, 5],
     customInterval: intervalCustom ? habit.interval_days : 4,
     weeklyTarget: habit.weekly_target ?? 3,
+    showEveryDay: habit.show_every_day ?? false,
     reminderEnabled: habit.reminder_enabled,
     reminderTime: habit.reminder_time ?? "08:00",
   };
@@ -77,6 +80,7 @@ function toInput(d: Draft): HabitInput {
     title: d.title.trim(),
     icon: d.icon,
     accent_color: d.accent,
+    show_every_day: d.showEveryDay,
     reminder_enabled: d.reminderEnabled,
     reminder_time: d.reminderEnabled ? d.reminderTime : d.reminderTime || null,
   };
@@ -366,6 +370,32 @@ export function HabitSheet({
                 )}
               </div>
             )}
+          </div>
+
+          <div className="hsheet-field">
+            <span className="hsheet-label">On the daily list</span>
+            <div className={`hrem ${draft.showEveryDay ? "on" : ""}`}>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draft.showEveryDay}
+                className="hrem-switch"
+                onClick={() => set("showEveryDay", !draft.showEveryDay)}
+              >
+                <span className="hrem-icon" aria-hidden="true">
+                  {draft.showEveryDay ? <CalendarCheck2 size={17} /> : <CalendarClock size={17} />}
+                </span>
+                <span className="hrem-text">
+                  <strong>Show every day</strong>
+                  <small>
+                    {draft.showEveryDay
+                      ? "Always on the list, even once its target is met"
+                      : "Steps off the list once on target, back when due"}
+                  </small>
+                </span>
+                <i className="hrem-knob" aria-hidden="true" />
+              </button>
+            </div>
           </div>
 
           <div className="hsheet-field">

@@ -188,6 +188,15 @@ describe('HabitsService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  it('saves "show every day", off by default, and keeps it across edits', async () => {
+    const { habit } = await ctx.service.create(USER, { title: 'Walk', frequency_type: 'daily' });
+    expect(habit.show_every_day).toBe(false);
+    const on = await ctx.service.update(USER, habit.id, { show_every_day: true });
+    expect(on.habit.show_every_day).toBe(true);
+    const renamed = await ctx.service.update(USER, habit.id, { title: 'Evening walk' });
+    expect(renamed.habit.show_every_day).toBe(true);
+  });
+
   it('toggle-today marks, revokes, and is idempotent with `done`', async () => {
     ctx.tables.habits.push({ id: HID, user_id: 'u1', title: 'Walk', frequency_type: 'daily', interval_days: 1, start_date: today(), archived: false });
     let res = await ctx.service.toggleToday(USER, HID, {});

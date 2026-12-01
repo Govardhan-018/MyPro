@@ -46,6 +46,7 @@ const habitInput = z
     interval_days: z.number().int().min(1).max(365).optional(),
     custom_days: z.array(z.number().int().min(0).max(6)).max(7).optional(),
     weekly_target: z.number().int().min(1).max(7).nullable().optional(),
+    show_every_day: z.boolean().default(false),
     reminder_enabled: z.boolean().default(false),
     reminder_time: z.string().nullable().optional(),
     archived: z.boolean().optional(),
@@ -144,6 +145,7 @@ interface DbHabit {
   frequency_type: HabitInput['frequency_type'];
   interval_days: number;
   weekly_target?: number | null;
+  show_every_day?: boolean | null;
   start_date: string;
   reminder_enabled: boolean;
   reminder_time: string | null;
@@ -163,6 +165,7 @@ export interface HabitView {
   interval_days: number;
   custom_days: number[];
   weekly_target: number | null;
+  show_every_day: boolean;
   start_date: string;
   reminder_enabled: boolean;
   reminder_time: string | null;
@@ -187,6 +190,7 @@ function toView(row: DbHabit, logs: string[]): HabitView {
     interval_days: row.interval_days,
     custom_days: (row.habit_days ?? []).map((d) => d.day_of_week).sort((a, b) => a - b),
     weekly_target: row.weekly_target ?? null,
+    show_every_day: row.show_every_day ?? false,
     start_date: row.start_date,
     reminder_enabled: row.reminder_enabled,
     reminder_time: normalizeTime(row.reminder_time),
@@ -378,6 +382,8 @@ export class HabitsService {
           frequency_type: cadence.frequency_type,
           interval_days: cadence.interval_days,
           ...(cadence.weekly_target ? { weekly_target: cadence.weekly_target } : {}),
+          // Only when switched on, so a database without 0029 still creates.
+          ...(input.show_every_day ? { show_every_day: true } : {}),
           start_date: clock.today,
           reminder_enabled: input.reminder_enabled,
           reminder_time: normalizeTime(input.reminder_time ?? null),
@@ -406,6 +412,7 @@ export class HabitsService {
       interval_days: existing.interval_days,
       custom_days: existing.custom_days,
       weekly_target: existing.weekly_target,
+      show_every_day: existing.show_every_day,
       reminder_enabled: existing.reminder_enabled,
       reminder_time: existing.reminder_time,
       archived: existing.archived,
@@ -432,6 +439,9 @@ export class HabitsService {
           // migration 0028 keeps working for every other frequency.
           ...(cadence.weekly_target || existing.weekly_target
             ? { weekly_target: cadence.weekly_target }
+            : {}),
+          ...(merged.show_every_day !== existing.show_every_day
+            ? { show_every_day: merged.show_every_day }
             : {}),
           reminder_enabled: merged.reminder_enabled,
           reminder_time: reminderTime,

@@ -5,9 +5,10 @@
  * the phone's back gesture returns to the list rather than leaving Habits.
  * The App parses the hash into `focusHabit`; this view only reads it.
  *
- * Every habit is on the list every day. The bars sort by what is still owed:
- * needs doing today on top, then weekly targets done today but not yet met,
- * then everything already on target at the bottom.
+ * A habit's bar is on the list while it is still owed and on days it was
+ * ticked; "Show every day" (a per-habit setting) keeps it there always. The
+ * bars sort by what is still owed: needs doing today on top, then weekly
+ * targets done today but not yet met, then everything on target.
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
@@ -19,16 +20,11 @@ import { HabitSheet } from "./HabitSheet";
 import { HabitDetail } from "./HabitDetail";
 import { habitIcon } from "./habitStyle";
 import { dueLabel } from "./dates";
+import { habitTier, onDailyList } from "./habitList";
 
 const ONBOARD_KEY = "mypro.habits.swipeHint";
 /** Let a swipe's spring-back finish before its bar moves to its new place. */
 const RESORT_DELAY_MS = 550;
-
-/** 0: still owed today · 1: done today, weekly target still open · 2: on target. */
-export function habitTier(s: HabitSummary): 0 | 1 | 2 {
-  if (s.targetMet) return 2;
-  return s.doneToday ? 1 : 0;
-}
 
 function setHabitHash(id: string | null) {
   if (id) {
@@ -72,14 +68,19 @@ export function HabitsView({ focusHabit }: { focusHabit?: string }) {
 
   const selected = focusHabit ? habits.habits.find((h) => h.id === focusHabit) : undefined;
 
+  // Off the list today: on target, not ticked today, not "show every day".
+  const [revealAll, setRevealAll] = useState(false);
+  const resting = habits.habits.filter((h) => !onDailyList(h, summaries.get(h.id)!));
+
   // The sorted order, stable within a tier (the habits' own order).
   const ranked = useMemo(
     () =>
       habits.habits
+        .filter((h) => revealAll || onDailyList(h, summaries.get(h.id)!))
         .map((h, i) => ({ id: h.id, i, tier: habitTier(summaries.get(h.id)!) }))
         .sort((a, b) => a.tier - b.tier || a.i - b.i)
         .map((x) => x.id),
-    [habits.habits, summaries],
+    [habits.habits, summaries, revealAll],
   );
   // What is on screen trails `ranked` by a beat, so a bar you just swiped
   // springs home first and then glides to its new place.
@@ -255,6 +256,9 @@ export function HabitsView({ focusHabit }: { focusHabit?: string }) {
           </div>
 
           <div className="habit-bars">
+            {shown.length === 0 && (
+              <p className="habits-clear">Everything’s on target for now — nothing owed today.</p>
+            )}
             {shown.map((h, i) => {
               const s = summaries.get(h.id)!;
               const tier = habitTier(s);
@@ -289,6 +293,14 @@ export function HabitsView({ focusHabit }: { focusHabit?: string }) {
               );
             })}
           </div>
+
+          {resting.length > 0 && (
+            <button type="button" className="habits-resting" onClick={() => setRevealAll((v) => !v)}>
+              {revealAll
+                ? "Hide habits that are on target"
+                : `${resting.length} on target ${resting.length === 1 ? "is" : "are"} resting · Show all`}
+            </button>
+          )}
         </>
       )}
 
