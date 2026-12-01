@@ -470,3 +470,62 @@ export interface HabitInsight {
   source: 'ai' | 'fallback';
   cached: boolean;
 }
+
+/* ---- Health (migration 0030) ----------------------------------------- */
+
+export type HealthSeverity = 'mild' | 'moderate' | 'severe';
+export type MedicationForm = 'pills' | 'syrup' | 'other';
+
+export type HealthMedicationRow = {
+  id?: string;
+  name: string;
+  form?: MedicationForm | null;
+  /** Number of pills / fills. */
+  quantity?: number | null;
+};
+
+/**
+ * A sickness as `GET /health/records` returns it. A type alias (not an
+ * interface) so older callers can still treat it as a plain record.
+ */
+export type HealthRecordRow = {
+  id: string;
+  /** The symptom / sickness name. */
+  name: string;
+  started_on: string;
+  /** Null while it is still going on. */
+  ended_on: string | null;
+  severity: HealthSeverity | null;
+  /** Set when this continues an earlier sickness. */
+  parent_record_id?: string | null;
+  doctor_visited?: boolean | null;
+  /** Doctor or hospital name. */
+  doctor?: string | null;
+  hospital_location?: string | null;
+  /** When you went to the doctor / hospital. */
+  consultation_on?: string | null;
+  recovery_days?: number | null;
+  notes?: string | null;
+  health_medications?: HealthMedicationRow[];
+  created_at: string;
+  last_edited_at?: string | null;
+  /** Inside the 10-day edit window. */
+  editable: boolean;
+  /** When the window closes (ISO), or null if unknown. */
+  editable_until: string | null;
+};
+
+export type HealthRecordInput = {
+  name: string;
+  started_on: string;
+  ended_on?: string | null;
+  severity?: HealthSeverity | null;
+  parent_record_id?: string | null;
+  doctor_visited?: boolean | null;
+  doctor?: string | null;
+  hospital_location?: string | null;
+  consultation_on?: string | null;
+  recovery_days?: number | null;
+  notes?: string | null;
+  medications?: { name: string; form?: MedicationForm | null; quantity?: number | null }[];
+};

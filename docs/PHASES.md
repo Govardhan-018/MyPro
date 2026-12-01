@@ -92,6 +92,7 @@ never a second implementation.
 | 18 | Make it last | all | ⬜ |
 | 22 | News waterfall, media, interest profile, proactive agent | local · web | ✅ built + live-tested (needs migration 0026; API-Sports account suspended at time of test) |
 | 28 | Habits: binary today-only tracking, cadence-aware streaks, coach line, isolated nudges | all | ✅ built (needs migrations 0027–0029; signed-in views verified against a mocked API only) |
+| 29 | Health wizard + severity cards (10-day edit lock, no uploads), calendar month swipe, Habits in the bottom bar, tab swiping | web · render | ✅ built (needs migration 0030; verified on a mocked API) |
 | 23 | Context-aware proactivity (briefings, feedback loop, profile UI) | local · web | ⬜ next |
 | 24 | Recall: semantic memory over everything | all | ⬜ |
 | 25 | Voice and vision | web/app · local | ⬜ |
@@ -959,6 +960,29 @@ history can never be rewritten.**
   `calendar_events` or `assistant_schedules`, so nothing reaches Calendar/Today.
 - **Not done:** Android-native screens (the WebView shell shows the web page);
   per-habit history editing is deliberately impossible.
+
+### ✅ Phase 29 — Health wizard, month swipe, tab swipe *(built 2026-12-01; needs migration 0030)*
+**Goal: log a sickness in seconds while unwell, finish it later; move around
+the phone app with your thumb.**
+- **Health** (`components/health/`): severity cards (mild mint · moderate
+  amber · severe rose) showing status, doctor/meds, continuation and an
+  `Editable · Nd left` / `Locked` badge. A swipe-step wizard: origin
+  (new / continuation) + symptom + dates → severity + doctor? → doctor details
+  (only if yes) → medicines (pills/syrup/other, pill count) → recovery days +
+  notes. Only symptom + start date are required; "Save now" from any step.
+  10-day edit window from the last edit, enforced by render (403). All
+  document/photo upload code removed (table kept, unused).
+- **Calendar**: on phones the month grid is a card deck — swipe left/right for
+  next/previous month (sink-and-slide, spring curve); arrows only ≥ 768px.
+- **Bottom bar**: Today · Calendar · (assistant) · Library · **Habits**.
+  Health stays in GO TO and the sidebar.
+- **Tab swipe** (`lib/useTabSwipe.ts`): swipe between Today ↔ Calendar ↔
+  Library ↔ Habits with the page following the finger. Claimed only past 14px
+  and 1.6× more sideways than vertical; never from `data-no-tab-swipe` zones
+  (month deck, habit strip and bars, notification cards, sheets), sideways
+  scrollers, text fields or dialogs; off on a habit's page and non-tab pages.
+- **Android native fallback** (`HealthScreen.tsx`) kept working against the
+  new API (start date defaulted, medicines in the body, severity normalised).
 
 ### ⬜ Phase 23 — Context-aware proactivity · *next*
 **Goal: the right message at the right moment, and it learns which ones you

@@ -10478,3 +10478,54 @@ button.agenda-row {
   cursor: default;
   pointer-events: none;
 }
+
+/* =====================================================================
+   Calendar — the month deck (phones). See components/calendar/MonthDeck.
+   The side months wait one width (+16px) off each edge; a drag brings one
+   in over the current month, which sinks back (scale + fade). Cards are
+   opaque so the deck never shows two grids through each other.
+   ===================================================================== */
+.cal-deck {
+  position: relative;
+  /* Clip the side months without clipping the current card's shadow much. */
+  overflow: hidden;
+  margin: -6px;
+  padding: 6px;
+  /* Vertical scroll stays the page's; sideways is the month swipe. */
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cal-deck-card {
+  transform-origin: 50% 40%;
+  will-change: transform, opacity;
+}
+.cal-deck-card.is-prev,
+.cal-deck-card.is-next {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  right: 6px;
+  pointer-events: none;
+}
+.cal-deck-card.is-prev {
+  transform: translate3d(calc(-100% - 16px), 0, 0);
+}
+.cal-deck-card.is-next {
+  transform: translate3d(calc(100% + 16px), 0, 0);
+}
+.cal-deck .cal-month {
+  background-color: #0a0a0c;
+}
+
+/* Phones swipe months; the arrows are for mouse users. */
+@media (max-width: 767px) {
+  .cal-tool-icon {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cal-deck-card {
+    transition: none !important;
+  }
+}

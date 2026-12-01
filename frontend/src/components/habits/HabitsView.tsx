@@ -228,7 +228,7 @@ export function HabitsView({ focusHabit }: { focusHabit?: string }) {
         </section>
       ) : (
         <>
-          <nav className="habit-strip" aria-label="Your habits">
+          <nav className="habit-strip" aria-label="Your habits" data-no-tab-swipe="true">
             {habits.habits.map((h) => {
               const s = summaries.get(h.id)!;
               const Icon = habitIcon(h.icon);

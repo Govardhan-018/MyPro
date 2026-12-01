@@ -393,13 +393,18 @@ item_sources(
 ### 4.10 Health (gated — separate, minimal, auditable)
 
 ```sql
-health_records(id, user_id, name, status, severity,
+health_records(id, user_id, name, status, severity,     -- severity: mild|moderate|severe
                started_on date, ended_on date, diagnosis text,
-               doctor text, consultation_on date, notes text)
+               doctor text, consultation_on date, notes text,
+               parent_record_id → health_records,         -- 0030: "Continuation" (same owner)
+               doctor_visited bool, hospital_location text,  -- 0030
+               recovery_days int,                         -- 0030
+               last_edited_at timestamptz)                -- 0030: 10-day edit window
 health_symptoms(id, health_record_id, name, started_on date, severity text, notes text)   -- 1:M
 health_medications(id, health_record_id, name, dosage text, frequency text,
-                   started_on date, ended_on date, reason text, observations text)         -- 1:M
-health_documents(id, health_record_id, filename, kind text, storage_path text)             -- 1:M
+                   started_on date, ended_on date, reason text, observations text,
+                   form text, quantity int)               -- 0030: pills|syrup|other, pills/fills
+health_documents(...)   -- RETIRED (0030): no API/UI writes or reads it; table kept, droppable
 
 health_access_grants(
   id, user_id,
@@ -408,6 +413,15 @@ health_access_grants(
   granted_at timestamptz, expires_at timestamptz not null
 )
 ```
+
+Only `name` (the symptom) and `started_on` are required; everything else is
+filled in later. A record is editable for **10 days from its last edit**
+(`last_edited_at`, reset by every successful edit) — `PATCH /health/records/:id`
+and the legacy symptom route answer **403 "Editing window (10 days) has
+expired"** after that (`editWindow` in `health-records.module.ts`). Responses
+carry `editable` and `editable_until` so the UI never guesses. Medications are
+written with the record (`medications: [...]` replaces the set). No documents
+or photos are uploaded or stored.
 
 ### 4.11 Assistant (the friend)
 
@@ -748,7 +762,11 @@ channels: `push | telegram | email | in_app`. Full field table in `backend/READM
 /api/v1/calendar/events|categories       GET/POST/PATCH/DELETE
     /events/:id/complete                 POST/DELETE   (mark done / undo; 12h window enforced)
 /api/v1/tasks                            GET/POST/PATCH/DELETE
-/api/v1/health/records                   GET/POST/PATCH/DELETE  (requires grant)
+/api/v1/health/records                   GET/POST       (POST: name + started_on required;
+                                                       medications ride along)
+    /:id                                 GET/PATCH/DELETE (PATCH: 403 after 10 days since
+                                                       the last edit)
+    /:id/symptoms                        POST          (legacy, Android native; same lock)
 /api/v1/health/grant                     GET/POST/DELETE
 /api/v1/notifications                    GET/PATCH/DELETE (+ /read-all, /:id/read; DELETE clears read ones)
 /api/v1/devices                          GET/POST/DELETE

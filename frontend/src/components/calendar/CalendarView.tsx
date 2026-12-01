@@ -44,6 +44,7 @@ import {
   type NewEventInput,
 } from "../../lib/useCalendar";
 import { dayOrder, useAgenda } from "../../lib/useAgenda";
+import { MonthDeck } from "./MonthDeck";
 import { buildScheduleInput, formFromRow } from "../../lib/useSchedules";
 import type { DeepLinkFocus } from "../../App";
 
@@ -340,13 +341,20 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
       )}
 
       <div className="cal-layout">
-        <MonthGrid
+        <MonthDeck
           year={year}
           month={month}
-          byDate={byDate}
-          todayIso={todayIso}
-          selectedIso={selectedIso}
-          onSelect={setSelectedIso}
+          onShift={shiftMonth}
+          render={(y, m) => (
+            <MonthGrid
+              year={y}
+              month={m}
+              byDate={byDate}
+              todayIso={todayIso}
+              selectedIso={selectedIso}
+              onSelect={setSelectedIso}
+            />
+          )}
         />
         <DayPanel
           date={selectedDate}

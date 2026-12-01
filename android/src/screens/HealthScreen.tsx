@@ -240,12 +240,18 @@ export function HealthScreen() {
 
     const body: Record<string, unknown> = { name };
     if (draft.status.trim()) body.status = draft.status.trim();
-    if (draft.severity.trim()) body.severity = draft.severity.trim();
+    // The API takes mild | moderate | severe only.
+    const severity = draft.severity.trim().toLowerCase();
+    if (['mild', 'moderate', 'severe'].includes(severity)) body.severity = severity;
+    // A start date is required now; a new record defaults to today.
     if (draft.startedOn.trim()) body.started_on = draft.startedOn.trim();
+    else if (!draft.id) body.started_on = new Date().toISOString().slice(0, 10);
     if (draft.endedOn.trim()) body.ended_on = draft.endedOn.trim();
     if (draft.doctor.trim()) body.doctor = draft.doctor.trim();
     if (draft.diagnosis.trim()) body.diagnosis = draft.diagnosis.trim();
     if (draft.notes.trim()) body.notes = draft.notes.trim();
+    // Medicines are saved with the record (on create; editing keeps the list).
+    if (!draft.id && draft.medication.trim()) body.medications = [{ name: draft.medication.trim() }];
 
     setSaving(true);
     try {
@@ -262,14 +268,6 @@ export function HealthScreen() {
           .filter(Boolean);
         for (const symptom of symptoms) {
           await client.api.health.addSymptom(id, { name: symptom }).catch(() => undefined);
-        }
-        if (draft.medication.trim()) {
-          await client.api.health
-            .addMedication(id, {
-              name: draft.medication.trim(),
-              ...(draft.dosage.trim() ? { dosage: draft.dosage.trim() } : {}),
-            })
-            .catch(() => undefined);
         }
       }
 

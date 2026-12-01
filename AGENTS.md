@@ -49,10 +49,14 @@ verified against the project's JWKS endpoint.
 ## Frontend structure
 
 - `frontend/src/main.tsx` — entrypoint; imports `index.css` + `reading-listening.css`
-  + `habits.css`
+  + `habits.css` + `health.css`
 - `frontend/src/App.tsx` — primary application component (all views)
 - `frontend/src/components/` — library reader, podcast player, settings views,
-  `habits/` (list, swipe bar, detail, sheet)
+  `habits/` (list, swipe bar, detail, sheet), `health/` (severity cards, swipe
+  wizard), `calendar/MonthDeck.tsx` (phone month swipe)
+- Swipes: every horizontal gesture is axis-locked. The bottom-bar tab swipe
+  (`lib/useTabSwipe.ts`) yields to anything marked `data-no-tab-swipe`, to
+  sideways scrollers, text fields and dialogs — mark any new swipeable zone.
 - `frontend/src/lib/` — `env.ts` (VITE_* config), `supabase.ts` (auth),
   `api.ts` (typed client; `api.assistant.*` targets the agent, the rest render)
 - `frontend/src/types/`, `frontend/src/data/`, `frontend/src/utils/`

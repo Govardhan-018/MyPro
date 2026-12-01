@@ -29,6 +29,8 @@ import type {
   HabitInsight,
   HabitListResponse,
   HabitResponse,
+  HealthRecordInput,
+  HealthRecordRow,
 } from './types';
 
 export class ApiError extends Error {
@@ -334,16 +336,17 @@ export function createApi(
     },
 
     health: {
-      records: () => get<Record<string, unknown>[]>('/health/records'),
-      create: (body: Record<string, unknown>) => post('/health/records', body),
-      update: (id: string, body: Record<string, unknown>) => patch(`/health/records/${id}`, body),
+      records: () => get<HealthRecordRow[]>('/health/records'),
+      /** Only `name` and `started_on` are required; medications ride along. */
+      create: (body: HealthRecordInput | Record<string, unknown>) =>
+        post<HealthRecordRow>('/health/records', body),
+      /** 403 once 10 days have passed since the record's last edit. */
+      update: (id: string, body: Partial<HealthRecordInput> | Record<string, unknown>) =>
+        patch<HealthRecordRow>(`/health/records/${id}`, body),
       remove: (id: string) => del(`/health/records/${id}`),
+      /** Legacy (the native Android screen); same 10-day lock. */
       addSymptom: (id: string, body: Record<string, unknown>) =>
         post(`/health/records/${id}/symptoms`, body),
-      addMedication: (id: string, body: Record<string, unknown>) =>
-        post(`/health/records/${id}/medications`, body),
-      addDocument: (id: string, body: Record<string, unknown>) =>
-        post(`/health/records/${id}/documents`, body),
       // assistant consent
       grant: () => get<Record<string, unknown> | null>('/health/grant'),
       createGrant: (minutes = 60, scope: 'read' | 'read_write' = 'read') =>

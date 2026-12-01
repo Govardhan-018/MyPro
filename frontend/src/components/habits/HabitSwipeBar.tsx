@@ -148,6 +148,8 @@ export function HabitSwipeBar({
       ref={rootRef}
       className={`hb ${done ? "is-done" : ""} ${armed ? "armed" : ""} ${dir ? `dir-${dir}` : ""}`}
       data-accent={habit.accent_color}
+      // Its own two-way swipe owns sideways gestures here, not the tab swipe.
+      data-no-tab-swipe="true"
     >
       {/* The under-layer: what releasing will do. */}
       <div className={`hb-under ${done ? "revoke" : "mark"}`} aria-hidden="true">

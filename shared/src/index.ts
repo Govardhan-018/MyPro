@@ -122,6 +122,11 @@ export type {
   HabitResponse,
   HabitInput,
   HabitInsight,
+  HealthSeverity,
+  MedicationForm,
+  HealthMedicationRow,
+  HealthRecordRow,
+  HealthRecordInput,
 } from './types';
 export {
   WEEKDAY_SHORT,

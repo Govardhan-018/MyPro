@@ -100,7 +100,7 @@ export function SwipeNotificationCard({
   };
 
   return (
-    <li className={`notif-card-wrap ${leaving ? "is-leaving" : ""}`}>
+    <li className={`notif-card-wrap ${leaving ? "is-leaving" : ""}`} data-no-tab-swipe="true">
       <motion.div className="notif-reveal" style={{ opacity: reveal }} aria-hidden="true">
         <span>
           <Check size={16} /> Mark as read

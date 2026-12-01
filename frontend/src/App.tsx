@@ -13,9 +13,7 @@ import {
 import type { LottieHandle } from "lottie-react";
 import {
   AlarmClock,
-  Archive,
   Bell,
-  ArrowRight,
   BookOpen,
   Bookmark,
   Brain,
@@ -48,7 +46,6 @@ import {
   Mail,
   Palette,
   Pencil,
-  Pill,
   Play,
   Plus,
   Search,
@@ -57,8 +54,6 @@ import {
   Settings,
   Sparkles,
   StickyNote,
-  Stethoscope,
-  Thermometer,
   Trash2,
   Upload,
   WifiOff,
@@ -155,12 +150,8 @@ import {
   type KnowledgeGroup,
   type SourceType,
 } from "./lib/knowledgeGroups";
-import {
-  useHealth,
-  type IllnessDocument,
-  type IllnessMedication,
-  type IllnessRecord,
-} from "./lib/useHealth";
+import { HealthView } from "./components/health/HealthView";
+import { useTabSwipe } from "./lib/useTabSwipe";
 import { groupByDate, isoDate, timeLabel, durationLabel, effectiveLead, leadLabel } from "./lib/useCalendar";
 
 type View =
@@ -184,6 +175,12 @@ const VIEWS: View[] = [
   "schedules",
   "assistant",
 ];
+
+/**
+ * The bottom-bar tabs you can swipe between on a phone, in bar order (the
+ * assistant in the middle of the bar is a button, not a swipe stop).
+ */
+const SWIPE_TABS: View[] = ["today", "calendar", "library", "habits"];
 
 /**
  * The section to open on load, taken from the address bar.
@@ -3062,918 +3059,6 @@ function SourceCover({ group, size = "small" }: { group: KnowledgeGroup; size?: 
   );
 }
 
-// IllnessRecord / IllnessMedication / IllnessDocument now live in ./lib/useHealth.
-
-const demoIllnessRecords: IllnessRecord[] = [
-  {
-    id: 1,
-    name: "Seasonal influenza",
-    startDate: "2025-01-12",
-    endDate: "2025-01-20",
-    status: "Recovered",
-    severity: "Moderate",
-    symptoms: ["Fever", "Dry cough", "Fatigue", "Body aches"],
-    symptomStart: "2025-01-12",
-    symptomSeverity: "Moderate",
-    symptomNotes: "Fever was highest during the first two evenings.",
-    doctor: "Riverside Family Clinic",
-    diagnosis: "Influenza A, recorded by clinician",
-    consultationDate: "2025-01-14",
-    medicalNotes: "Rest, hydration, and symptom monitoring were recommended.",
-    medications: [
-      {
-        name: "Oseltamivir",
-        dosage: "75 mg",
-        frequency: "Twice daily",
-        startDate: "2025-01-14",
-        endDate: "2025-01-19",
-        reason: "As prescribed after consultation",
-        observations: "Mild nausea on the first day.",
-      },
-      {
-        name: "Paracetamol",
-        dosage: "500 mg",
-        frequency: "As recorded when needed",
-        startDate: "2025-01-12",
-        endDate: "2025-01-17",
-        reason: "Fever and body aches",
-      },
-    ],
-    documents: [{ name: "Clinic prescription.pdf", type: "Prescription" }],
-    recoveryDate: "2025-01-20",
-    recoveryHelp: "Rest, fluids, and gradually returning to normal activity.",
-    recoveryNotes: "Energy returned slowly over several days after the fever ended.",
-  },
-  {
-    id: 2,
-    name: "Acute sinus infection",
-    startDate: "2024-10-03",
-    endDate: "2024-10-15",
-    status: "Recovered",
-    severity: "Mild",
-    symptoms: ["Sinus pressure", "Headache", "Congestion"],
-    symptomStart: "2024-10-03",
-    symptomSeverity: "Mild",
-    doctor: "Northside Medical Centre",
-    diagnosis: "Acute sinusitis, recorded at consultation",
-    consultationDate: "2024-10-07",
-    medications: [
-      {
-        name: "Amoxicillin",
-        dosage: "As recorded on prescription",
-        frequency: "Three times daily",
-        startDate: "2024-10-07",
-        endDate: "2024-10-14",
-        reason: "Recorded treatment for sinus infection",
-      },
-    ],
-    documents: [],
-    recoveryDate: "2024-10-15",
-    recoveryHelp: "Warm showers, rest, and completing the recorded medication course.",
-  },
-  {
-    id: 3,
-    name: "COVID-19 episode",
-    startDate: "2023-08-18",
-    endDate: "2023-08-30",
-    status: "Recovered",
-    severity: "Moderate",
-    symptoms: ["Sore throat", "Fever", "Loss of smell", "Fatigue"],
-    symptomStart: "2023-08-18",
-    symptomSeverity: "Moderate",
-    symptomNotes: "Fatigue continued after the other symptoms improved.",
-    diagnosis: "Positive home and laboratory test",
-    consultationDate: "2023-08-21",
-    medicalNotes: "Telephone consultation; personal record only.",
-    medications: [
-      {
-        name: "Paracetamol",
-        dosage: "500 mg",
-        frequency: "As personally recorded",
-        startDate: "2023-08-18",
-        endDate: "2023-08-24",
-        reason: "Fever",
-      },
-    ],
-    documents: [
-      { name: "Laboratory result.pdf", type: "Test report" },
-      { name: "Consultation summary.pdf", type: "Medical note" },
-    ],
-    recoveryDate: "2023-08-30",
-    recoveryHelp: "Rest and a gradual return to activity.",
-    recoveryNotes: "Full sense of smell returned over the following month.",
-  },
-  {
-    id: 4,
-    name: "Food poisoning episode",
-    startDate: "2022-05-09",
-    status: "Incomplete record",
-    severity: "Moderate",
-    symptoms: ["Nausea", "Stomach cramps"],
-    medications: [],
-    documents: [],
-    recoveryNotes: "Recovery date was not recorded.",
-  },
-];
-
-const emptyIllnessForm = {
-  name: "",
-  startDate: "",
-  endDate: "",
-  severity: "",
-  status: "Incomplete record",
-  symptoms: "",
-  symptomStart: "",
-  symptomSeverity: "",
-  symptomNotes: "",
-  doctor: "",
-  diagnosis: "",
-  consultationDate: "",
-  medicalNotes: "",
-  medicine: "",
-  dosage: "",
-  frequency: "",
-  medicationStart: "",
-  medicationEnd: "",
-  medicationReason: "",
-  sideEffects: "",
-  recoveryDate: "",
-  recoveryHelp: "",
-  recoveryNotes: "",
-};
-
-function displayHealthDate(value?: string) {
-  if (!value) return "Not recorded";
-  return new Intl.DateTimeFormat("en", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(new Date(`${value}T00:00:00Z`));
-}
-
-function illnessDuration(startDate?: string, endDate?: string) {
-  if (!startDate || !endDate) return "Not available";
-  const milliseconds =
-    new Date(`${endDate}T00:00:00Z`).getTime() - new Date(`${startDate}T00:00:00Z`).getTime();
-  const days = Math.max(1, Math.round(milliseconds / 86_400_000) + 1);
-  return `${days} days`;
-}
-
-function HealthView() {
-  // Loaded from /health/records (mapped) when configured; else the demo seed.
-  const health = useHealth(demoIllnessRecords);
-  const records = health.records;
-  const [query, setQuery] = useState("");
-  const [year, setYear] = useState("All years");
-  const [status, setStatus] = useState("All statuses");
-  const [selectedRecord, setSelectedRecord] = useState<IllnessRecord | null>(null);
-  const [showForm, setShowForm] = useState(false);
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [form, setForm] = useState(emptyIllnessForm);
-  const [documentNames, setDocumentNames] = useState<string[]>([]);
-  const [savingMode, setSavingMode] = useState<"draft" | "final" | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
-
-  const years = Array.from(
-    new Set(
-      records
-        .map((record) => record.startDate?.slice(0, 4))
-        .filter((item): item is string => Boolean(item)),
-    ),
-  ).sort((a, b) => Number(b) - Number(a));
-  const totalMedications = records.reduce((total, record) => total + record.medications.length, 0);
-  const totalDocuments = records.reduce((total, record) => total + record.documents.length, 0);
-  const visibleRecords = records
-    .filter((record) => {
-      const matchesQuery = `${record.name} ${record.symptoms.join(" ")}`
-        .toLowerCase()
-        .includes(query.toLowerCase());
-      const matchesYear = year === "All years" || record.startDate?.startsWith(year);
-      const matchesStatus = status === "All statuses" || record.status === status;
-      return matchesQuery && matchesYear && matchesStatus;
-    })
-    .sort((a, b) => (b.startDate ?? "").localeCompare(a.startDate ?? ""));
-
-  const updateForm = (field: keyof typeof emptyIllnessForm, value: string) => {
-    setForm((current) => ({ ...current, [field]: value }));
-  };
-
-  const closeForm = () => {
-    if (savingMode) return;
-    setShowForm(false);
-    setEditingId(null);
-    setForm(emptyIllnessForm);
-    setDocumentNames([]);
-    setFormError(null);
-  };
-
-  const saveIllness = async (asDraft: boolean) => {
-    if (savingMode) return;
-    setSavingMode(asDraft ? "draft" : "final");
-    const existing = editingId === null ? null : records.find((item) => item.id === editingId);
-    const record: IllnessRecord = {
-      id: editingId ?? Date.now(),
-      serverId: existing?.serverId,
-      name: form.name.trim() || "Untitled illness record",
-      startDate: form.startDate || undefined,
-      endDate: form.endDate || form.recoveryDate || undefined,
-      status: asDraft ? "Incomplete record" : (form.status as IllnessRecord["status"]),
-      severity: form.severity || undefined,
-      symptoms: form.symptoms
-        .split(",")
-        .map((symptom) => symptom.trim())
-        .filter(Boolean),
-      symptomStart: form.symptomStart || undefined,
-      symptomSeverity: form.symptomSeverity || undefined,
-      symptomNotes: form.symptomNotes || undefined,
-      doctor: form.doctor || undefined,
-      diagnosis: form.diagnosis || undefined,
-      consultationDate: form.consultationDate || undefined,
-      medicalNotes: form.medicalNotes || undefined,
-      medications: form.medicine
-        ? [
-            {
-              name: form.medicine,
-              dosage: form.dosage || undefined,
-              frequency: form.frequency || undefined,
-              startDate: form.medicationStart || undefined,
-              endDate: form.medicationEnd || undefined,
-              reason: form.medicationReason || undefined,
-              observations: form.sideEffects || undefined,
-            },
-            ...(editingId === null
-              ? []
-              : (records.find((item) => item.id === editingId)?.medications.slice(1) ?? [])),
-          ]
-        : editingId === null
-          ? []
-          : (records.find((item) => item.id === editingId)?.medications ?? []),
-      documents: documentNames.map((name) => ({ name, type: "Uploaded document" })),
-      recoveryDate: form.recoveryDate || undefined,
-      recoveryHelp: form.recoveryHelp || undefined,
-      recoveryNotes: form.recoveryNotes || undefined,
-    };
-    // A failed save used to reject out of the click handler: the modal stayed
-    // open, the buttons stayed disabled and nothing said why.
-    try {
-      await health.saveRecord(record, editingId !== null);
-      setFormError(null);
-    } catch (caught) {
-      setFormError(
-        caught instanceof Error ? caught.message : "That record could not be saved.",
-      );
-      return;
-    } finally {
-      setSavingMode(null);
-    }
-    closeForm();
-  };
-
-  const editRecord = (record: IllnessRecord) => {
-    const medication = record.medications[0];
-    setEditingId(record.id);
-    setForm({
-      name: record.name,
-      startDate: record.startDate ?? "",
-      endDate: record.endDate ?? "",
-      severity: record.severity ?? "",
-      status: record.status,
-      symptoms: record.symptoms.join(", "),
-      symptomStart: record.symptomStart ?? "",
-      symptomSeverity: record.symptomSeverity ?? "",
-      symptomNotes: record.symptomNotes ?? "",
-      doctor: record.doctor ?? "",
-      diagnosis: record.diagnosis ?? "",
-      consultationDate: record.consultationDate ?? "",
-      medicalNotes: record.medicalNotes ?? "",
-      medicine: medication?.name ?? "",
-      dosage: medication?.dosage ?? "",
-      frequency: medication?.frequency ?? "",
-      medicationStart: medication?.startDate ?? "",
-      medicationEnd: medication?.endDate ?? "",
-      medicationReason: medication?.reason ?? "",
-      sideEffects: medication?.observations ?? "",
-      recoveryDate: record.recoveryDate ?? "",
-      recoveryHelp: record.recoveryHelp ?? "",
-      recoveryNotes: record.recoveryNotes ?? "",
-    });
-    setDocumentNames(record.documents.map((document) => document.name));
-    setSelectedRecord(null);
-    setShowForm(true);
-  };
-
-  const healthStats: { icon: typeof Home; value: number; label: string; tone: string }[] = [
-    { icon: HeartPulse, value: records.length, label: "Total illnesses recorded", tone: "coral" },
-    { icon: Pill, value: totalMedications, label: "Total medication records", tone: "lavender" },
-    { icon: FileText, value: totalDocuments, label: "Medical documents uploaded", tone: "blue" },
-  ];
-
-  return (
-    <div className="page-content foundation-view health-history-view">
-      <header className="page-heading">
-        <div>
-          <div className="eyebrow muted-eyebrow">HEALTH</div>
-          <h1>Your health history.</h1>
-          <p className="page-meta">
-            {records.length} {records.length === 1 ? "record" : "records"}
-            {totalMedications > 0 ? ` · ${totalMedications} medications` : ""}
-          </p>
-        </div>
-        <button className="primary-button" onClick={() => setShowForm(true)}>
-          <Plus size={17} /> Add Previous Illness
-        </button>
-      </header>
-
-      {health.error && (
-        <div className="data-banner data-banner-error" role="alert">
-          {health.error}
-        </div>
-      )}
-      {health.loading && !health.error && (
-        <div className="data-banner" aria-live="polite">
-          <Loading variant="inline" size={18} text="Loading your health records…" />
-        </div>
-      )}
-
-      <div className="health-privacy-note">
-        <Archive size={17} />
-        <p>
-          <strong>Personal reference only.</strong> Not medical advice.
-        </p>
-      </div>
-
-      <section className="health-overview">
-        {healthStats.map(({ icon: Icon, value, label, tone }) => (
-          <div className={`glass-card health-stat health-stat-${tone}`} key={label}>
-            <span>
-              <Icon size={18} />
-            </span>
-            <div>
-              <strong>{value}</strong>
-              <small>{label}</small>
-            </div>
-          </div>
-        ))}
-      </section>
-
-      <section className="glass-card illness-history-card">
-        <div className="illness-history-heading">
-          <div>
-            <span className="section-kicker">ILLNESS HISTORY</span>
-            <h2>Previous sickness episodes</h2>
-          </div>
-          <span>{visibleRecords.length} records</span>
-        </div>
-        <div className="health-history-filters">
-          <label>
-            <Search size={15} />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search illness or symptom"
-            />
-          </label>
-          <select value={year} onChange={(event) => setYear(event.target.value)}>
-            <option>All years</option>
-            {years.map((item) => (
-              <option key={item}>{item}</option>
-            ))}
-          </select>
-          <select value={status} onChange={(event) => setStatus(event.target.value)}>
-            <option>All statuses</option>
-            <option>Recovered</option>
-            <option>Recovery ongoing</option>
-            <option>Incomplete record</option>
-          </select>
-        </div>
-        <div className="illness-timeline">
-          {visibleRecords.map((record) => (
-            <article className="illness-record-row" key={record.id}>
-              <div className="illness-timeline-date">
-                <strong>
-                  {record.startDate
-                    ? new Date(`${record.startDate}T00:00:00Z`).getUTCFullYear()
-                    : "—"}
-                </strong>
-                <span>
-                  {record.startDate
-                    ? new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" }).format(
-                        new Date(`${record.startDate}T00:00:00Z`),
-                      )
-                    : "Unknown"}
-                </span>
-              </div>
-              <i
-                className={`illness-timeline-dot status-${record.status
-                  .toLowerCase()
-                  .replace(/\s+/g, "-")}`}
-              />
-              <div className="illness-record-content">
-                <div className="illness-record-title">
-                  <div>
-                    <h3>{record.name}</h3>
-                    <p>
-                      {displayHealthDate(record.startDate)} —{" "}
-                      {record.endDate ? displayHealthDate(record.endDate) : "Recovery date unknown"}
-                    </p>
-                  </div>
-                  <span
-                    className={`recovery-status status-${record.status
-                      .toLowerCase()
-                      .replace(/\s+/g, "-")}`}
-                  >
-                    {record.status}
-                  </span>
-                </div>
-                <div className="symptom-tags">
-                  {record.symptoms.slice(0, 4).map((symptom) => (
-                    <span key={symptom}>{symptom}</span>
-                  ))}
-                  {record.symptoms.length === 0 && <span>No symptoms recorded</span>}
-                </div>
-                <div className="illness-record-footer">
-                  <span>
-                    <Pill size={13} /> {record.medications.length} medication records
-                  </span>
-                  <button onClick={() => setSelectedRecord(record)}>
-                    View details <ArrowRight size={14} />
-                  </button>
-                </div>
-              </div>
-            </article>
-          ))}
-          {visibleRecords.length === 0 && (
-            <div className="health-empty-state">
-              <Search size={21} />
-              <strong>No illness records found</strong>
-              <span>Try a different search, year, or recovery status.</span>
-            </div>
-          )}
-        </div>
-      </section>
-
-      {selectedRecord && (
-        <div className="modal-backdrop" onMouseDown={() => setSelectedRecord(null)}>
-          <div className="health-detail-modal" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="modal-heading">
-              <div>
-                <span className="section-kicker">ILLNESS RECORD</span>
-                <h2>{selectedRecord.name}</h2>
-                <p>
-                  {displayHealthDate(selectedRecord.startDate)} · {selectedRecord.status}
-                </p>
-              </div>
-              <IconButton label="Close" onClick={() => setSelectedRecord(null)}>
-                <X size={18} />
-              </IconButton>
-            </div>
-            <div className="health-detail-sections">
-              <HealthDetailSection icon={ClipboardList} label="A" title="Basic information">
-                <DetailGrid
-                  items={[
-                    ["Illness", selectedRecord.name],
-                    ["Started", displayHealthDate(selectedRecord.startDate)],
-                    ["Ended", displayHealthDate(selectedRecord.endDate)],
-                    ["Duration", illnessDuration(selectedRecord.startDate, selectedRecord.endDate)],
-                    ["Severity", selectedRecord.severity ?? "Not recorded"],
-                    ["Recovery status", selectedRecord.status],
-                  ]}
-                />
-              </HealthDetailSection>
-              <HealthDetailSection icon={Thermometer} label="B" title="Symptoms">
-                <div className="detail-tags">
-                  {selectedRecord.symptoms.map((symptom) => (
-                    <span key={symptom}>{symptom}</span>
-                  ))}
-                </div>
-                <DetailGrid
-                  items={[
-                    ["Symptoms began", displayHealthDate(selectedRecord.symptomStart)],
-                    ["Recorded severity", selectedRecord.symptomSeverity ?? "Not recorded"],
-                    ["Observations", selectedRecord.symptomNotes ?? "Not recorded"],
-                  ]}
-                />
-              </HealthDetailSection>
-              <HealthDetailSection icon={Stethoscope} label="C" title="Medical consultation">
-                <DetailGrid
-                  items={[
-                    ["Doctor or hospital", selectedRecord.doctor ?? "Not recorded"],
-                    ["Consultation date", displayHealthDate(selectedRecord.consultationDate)],
-                    ["Recorded diagnosis", selectedRecord.diagnosis ?? "Not recorded"],
-                    ["Medical notes", selectedRecord.medicalNotes ?? "Not recorded"],
-                  ]}
-                />
-              </HealthDetailSection>
-              <HealthDetailSection icon={Pill} label="D" title="Medication history">
-                {selectedRecord.medications.length ? (
-                  selectedRecord.medications.map((medication, index) => (
-                    <div className="medication-history-row" key={`${medication.name}-${index}`}>
-                      <h4>{medication.name}</h4>
-                      <DetailGrid
-                        items={[
-                          ["Dosage", medication.dosage ?? "Not recorded"],
-                          ["Frequency", medication.frequency ?? "Not recorded"],
-                          ["Start date", displayHealthDate(medication.startDate)],
-                          ["End date", displayHealthDate(medication.endDate)],
-                          ["Reason", medication.reason ?? "Not recorded"],
-                          [
-                            "Observations / side effects",
-                            medication.observations ?? "Not recorded",
-                          ],
-                        ]}
-                      />
-                    </div>
-                  ))
-                ) : (
-                  <p className="not-recorded">No medication was recorded for this illness.</p>
-                )}
-              </HealthDetailSection>
-              <HealthDetailSection icon={FileText} label="E" title="Tests and documents">
-                {/* Only the filename is recorded, so there is nothing to open —
-                    these are a list, not buttons that do nothing. */}
-                {selectedRecord.documents.length ? (
-                  <div className="health-documents">
-                    {selectedRecord.documents.map((document, index) => (
-                      <div key={`${document.name}-${index}`}>
-                        <FileText size={15} />
-                        <span>
-                          <strong>{document.name}</strong>
-                          <small>{document.type}</small>
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="not-recorded">No medical documents were added.</p>
-                )}
-              </HealthDetailSection>
-              <HealthDetailSection icon={CheckCircle2} label="F" title="Recovery notes">
-                <DetailGrid
-                  items={[
-                    ["Recovery date", displayHealthDate(selectedRecord.recoveryDate)],
-                    ["What helped", selectedRecord.recoveryHelp ?? "Not recorded"],
-                    ["Personal observations", selectedRecord.recoveryNotes ?? "Not recorded"],
-                  ]}
-                />
-              </HealthDetailSection>
-            </div>
-            <div className="health-detail-footer">
-              <p>Personal historical record · Not medical advice</p>
-              <button className="primary-button" onClick={() => editRecord(selectedRecord)}>
-                <Pencil size={14} /> Update record
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showForm && (
-        <div className="modal-backdrop" onMouseDown={closeForm}>
-          <div className="health-form-modal" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="modal-heading">
-              <div>
-                <span className="section-kicker">
-                  {editingId ? "UPDATE HISTORY" : "ADD PREVIOUS ILLNESS"}
-                </span>
-                <h2>{editingId ? "Update illness record" : "Record a past illness"}</h2>
-                <p>All fields are optional. Add only what you remember.</p>
-              </div>
-              <IconButton label="Close" onClick={closeForm}>
-                <X size={18} />
-              </IconButton>
-            </div>
-            <div className="health-form-scroll">
-              <HealthFormSection number="01" title="Basic information">
-                <label className="field-label health-field-wide">
-                  ILLNESS OR CONDITION
-                  <input
-                    value={form.name}
-                    onChange={(event) => updateForm("name", event.target.value)}
-                    placeholder="e.g. Seasonal influenza"
-                  />
-                </label>
-                <div className="field-grid">
-                  <HealthInput
-                    label="DATE STARTED"
-                    type="date"
-                    value={form.startDate}
-                    onChange={(value) => updateForm("startDate", value)}
-                  />
-                  <HealthInput
-                    label="DATE ENDED"
-                    type="date"
-                    value={form.endDate}
-                    onChange={(value) => updateForm("endDate", value)}
-                  />
-                  <HealthSelect
-                    label="SEVERITY"
-                    value={form.severity}
-                    onChange={(value) => updateForm("severity", value)}
-                    options={["", "Mild", "Moderate", "Severe"]}
-                  />
-                  <HealthSelect
-                    label="RECOVERY STATUS"
-                    value={form.status}
-                    onChange={(value) => updateForm("status", value)}
-                    options={["Recovered", "Recovery ongoing", "Incomplete record"]}
-                  />
-                </div>
-              </HealthFormSection>
-              <HealthFormSection number="02" title="Symptoms">
-                <label className="field-label health-field-wide">
-                  SYMPTOMS — SEPARATE WITH COMMAS
-                  <input
-                    value={form.symptoms}
-                    onChange={(event) => updateForm("symptoms", event.target.value)}
-                    placeholder="Fever, cough, fatigue"
-                  />
-                </label>
-                <div className="field-grid">
-                  <HealthInput
-                    label="SYMPTOMS STARTED"
-                    type="date"
-                    value={form.symptomStart}
-                    onChange={(value) => updateForm("symptomStart", value)}
-                  />
-                  <HealthSelect
-                    label="PERSONALLY RECORDED SEVERITY"
-                    value={form.symptomSeverity}
-                    onChange={(value) => updateForm("symptomSeverity", value)}
-                    options={["", "Mild", "Moderate", "Severe"]}
-                  />
-                </div>
-                <HealthTextarea
-                  label="ADDITIONAL OBSERVATIONS"
-                  value={form.symptomNotes}
-                  onChange={(value) => updateForm("symptomNotes", value)}
-                />
-              </HealthFormSection>
-              <HealthFormSection number="03" title="Medical consultation">
-                <div className="field-grid">
-                  <HealthInput
-                    label="DOCTOR OR HOSPITAL"
-                    value={form.doctor}
-                    onChange={(value) => updateForm("doctor", value)}
-                  />
-                  <HealthInput
-                    label="CONSULTATION DATE"
-                    type="date"
-                    value={form.consultationDate}
-                    onChange={(value) => updateForm("consultationDate", value)}
-                  />
-                </div>
-                <HealthInput
-                  label="DIAGNOSIS AS RECORDED"
-                  value={form.diagnosis}
-                  onChange={(value) => updateForm("diagnosis", value)}
-                  wide
-                />
-                <HealthTextarea
-                  label="MEDICAL NOTES"
-                  value={form.medicalNotes}
-                  onChange={(value) => updateForm("medicalNotes", value)}
-                />
-              </HealthFormSection>
-              <HealthFormSection number="04" title="Medication details">
-                <div className="field-grid">
-                  <HealthInput
-                    label="MEDICINE NAME"
-                    value={form.medicine}
-                    onChange={(value) => updateForm("medicine", value)}
-                  />
-                  <HealthInput
-                    label="DOSAGE"
-                    value={form.dosage}
-                    onChange={(value) => updateForm("dosage", value)}
-                  />
-                  <HealthInput
-                    label="FREQUENCY"
-                    value={form.frequency}
-                    onChange={(value) => updateForm("frequency", value)}
-                  />
-                  <HealthInput
-                    label="REASON FOR TAKING IT"
-                    value={form.medicationReason}
-                    onChange={(value) => updateForm("medicationReason", value)}
-                  />
-                  <HealthInput
-                    label="START DATE"
-                    type="date"
-                    value={form.medicationStart}
-                    onChange={(value) => updateForm("medicationStart", value)}
-                  />
-                  <HealthInput
-                    label="END DATE"
-                    type="date"
-                    value={form.medicationEnd}
-                    onChange={(value) => updateForm("medicationEnd", value)}
-                  />
-                </div>
-                <HealthTextarea
-                  label="PERSONAL OBSERVATIONS OR SIDE EFFECTS"
-                  value={form.sideEffects}
-                  onChange={(value) => updateForm("sideEffects", value)}
-                />
-              </HealthFormSection>
-              <HealthFormSection number="05" title="Tests and documents">
-                <label className="health-upload">
-                  <Upload size={18} />
-                  <span>
-                    <strong>Add medical documents</strong>
-                    <small>Prescription, blood test, scan, or other report · Demo only</small>
-                  </span>
-                  <input
-                    type="file"
-                    multiple
-                    onChange={(event) =>
-                      setDocumentNames(
-                        Array.from(event.target.files ?? []).map((file) => file.name),
-                      )
-                    }
-                  />
-                </label>
-                {documentNames.length > 0 && (
-                  <div className="uploaded-file-list">
-                    {documentNames.map((name) => (
-                      <span key={name}>
-                        <FileText size={12} /> {name}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </HealthFormSection>
-              <HealthFormSection number="06" title="Recovery notes">
-                <HealthInput
-                  label="RECOVERY DATE"
-                  type="date"
-                  value={form.recoveryDate}
-                  onChange={(value) => updateForm("recoveryDate", value)}
-                  wide
-                />
-                <HealthTextarea
-                  label="WHAT HELPED DURING RECOVERY"
-                  value={form.recoveryHelp}
-                  onChange={(value) => updateForm("recoveryHelp", value)}
-                />
-                <HealthTextarea
-                  label="ADDITIONAL PERSONAL OBSERVATIONS"
-                  value={form.recoveryNotes}
-                  onChange={(value) => updateForm("recoveryNotes", value)}
-                />
-              </HealthFormSection>
-            </div>
-            <div className="health-form-footer">
-              {formError && (
-                <p className="composer-error" role="alert">
-                  {formError}
-                </p>
-              )}
-              <button
-                className="secondary-button"
-                onClick={() => saveIllness(true)}
-                disabled={savingMode !== null}
-                aria-busy={savingMode === "draft"}
-              >
-                {savingMode === "draft" ? <Spinner /> : <Save size={14} />}
-                {savingMode === "draft" ? "Saving…" : "Save incomplete"}
-              </button>
-              <button
-                className="primary-button"
-                onClick={() => saveIllness(false)}
-                disabled={savingMode !== null}
-                aria-busy={savingMode === "final"}
-              >
-                {savingMode === "final" ? <Spinner /> : <Check size={14} />}
-                {savingMode === "final" ? "Saving…" : "Save record"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function HealthDetailSection({
-  icon: Icon,
-  label,
-  title,
-  children,
-}: {
-  icon: typeof Home;
-  label: string;
-  title: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className="health-detail-section">
-      <div className="health-detail-section-title">
-        <span>{label}</span>
-        <Icon size={16} />
-        <h3>{title}</h3>
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function DetailGrid({ items }: { items: string[][] }) {
-  return (
-    <div className="health-detail-grid">
-      {items.map(([label, value]) => (
-        <div key={label}>
-          <span>{label}</span>
-          <p>{value}</p>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function HealthFormSection({
-  number,
-  title,
-  children,
-}: {
-  number: string;
-  title: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className="health-form-section">
-      <div className="health-form-section-title">
-        <span>{number}</span>
-        <h3>{title}</h3>
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function HealthInput({
-  label,
-  value,
-  onChange,
-  type = "text",
-  wide = false,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  type?: string;
-  wide?: boolean;
-}) {
-  return (
-    <label className={`field-label ${wide ? "health-field-wide" : ""}`}>
-      {label}
-      <input type={type} value={value} onChange={(event) => onChange(event.target.value)} />
-    </label>
-  );
-}
-
-function HealthSelect({
-  label,
-  value,
-  onChange,
-  options,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  options: string[];
-}) {
-  return (
-    <label className="field-label">
-      {label}
-      <select value={value} onChange={(event) => onChange(event.target.value)}>
-        {options.map((option) => (
-          <option value={option} key={option || "empty"}>
-            {option || "Not recorded"}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
-function HealthTextarea({
-  label,
-  value,
-  onChange,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <label className="field-label health-field-wide">
-      {label}
-      <textarea value={value} onChange={(event) => onChange(event.target.value)} />
-    </label>
-  );
-}
-
 /**
  * Web-push state, said plainly. "Blocked" and "Unavailable" are different
  * problems — one the user can undo in their browser, one they cannot — so the
@@ -4719,6 +3804,7 @@ const SMALL_ITEMS = [
   ".health-stat > *",
   ".health-history-filters",
   ".illness-record-row",
+  ".hl-card",
   ".settings-card button",
 ].join(", ");
 const NEVER_ANIMATE = ".modal-backdrop, .app-toast";
@@ -4801,8 +3887,19 @@ function revealPage(root: HTMLElement): Animation[] {
   return animations;
 }
 
-function hidePage(root: HTMLElement): Animation {
+function hidePage(root: HTMLElement, swipedFrom?: number): Animation {
   const reduced = prefersReducedMotion();
+  // A tab swipe: carry on sideways from where the finger left the page.
+  if (swipedFrom !== undefined && !reduced) {
+    const dir = Math.sign(swipedFrom) || 1;
+    return root.animate(
+      [
+        { opacity: 1 - Math.min(0.35, Math.abs(swipedFrom) / 600), transform: `translate3d(${swipedFrom}px, 0, 0)` },
+        { opacity: 0, transform: `translate3d(${swipedFrom + dir * 70}px, 0, 0)` },
+      ],
+      { duration: EXIT_DURATION, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" },
+    );
+  }
   return root.animate(
     [
       { opacity: 1, transform: "translateY(0)" },
@@ -5084,7 +4181,8 @@ function AppShell({
       commit();
       return;
     }
-    const exit = hidePage(root);
+    const exit = hidePage(root, swipeExitRef.current ?? undefined);
+    swipeExitRef.current = null;
     exitRef.current = exit;
     /*
      * The fade is an embellishment; the navigation is not.
@@ -5103,6 +4201,39 @@ function AppShell({
     exitTimerRef.current = window.setTimeout(commit, EXIT_DURATION + 60);
     exit.finished.then(commit).catch(commit);
   }, []);
+
+  /*
+   * Swipe between the bottom-bar tabs on a phone (lib/useTabSwipe.ts has the
+   * arbitration rules). Off on sub-pages (a habit's page), with the
+   * notifications panel open, and anywhere that isn't a bottom-bar tab.
+   */
+  const swipeExitRef = useRef<number | null>(null);
+  const swipeEnterRef = useRef(0);
+  const swipeState = useRef({ habitDetail: false, bellOpen: false });
+  swipeState.current = { habitDetail: Boolean(deepLinkFocus.habit), bellOpen };
+  const swipeTarget = (dir: 1 | -1): View | null => {
+    const i = SWIPE_TABS.indexOf(displayedRef.current);
+    return i === -1 ? null : SWIPE_TABS[i + dir] ?? null;
+  };
+  useTabSwipe({
+    rootRef: scrollRef,
+    stageRef: pageRef,
+    enabled: () =>
+      window.matchMedia("(max-width: 767px)").matches &&
+      SWIPE_TABS.includes(displayedRef.current) &&
+      !swipeState.current.habitDetail &&
+      !swipeState.current.bellOpen &&
+      !exitRef.current,
+    canGo: (dir) => swipeTarget(dir) !== null,
+    onCommit: (dir, offset) => {
+      const next = swipeTarget(dir);
+      if (!next) return;
+      swipeExitRef.current = offset;
+      swipeEnterRef.current = dir;
+      navigator.vibrate?.(6);
+      navigate(next);
+    },
+  });
 
   // Keep the ref that `navigate` reasons about in step with what is actually
   // rendered, so the two can never disagree about where we are.
@@ -5284,6 +4415,17 @@ function AppShell({
     scrollRef.current?.scrollTo({ top: 0 });
     const root = displayedView === "assistant" ? assistantRef.current : pageRef.current;
     if (root) entranceRef.current = revealPage(root);
+    // Arrived by a tab swipe: the new page slides in from the side it came from.
+    const from = swipeEnterRef.current;
+    swipeEnterRef.current = 0;
+    if (root && from && !prefersReducedMotion()) {
+      entranceRef.current.push(
+        root.animate(
+          [{ transform: `translate3d(${from * 48}px, 0, 0)` }, { transform: "translate3d(0, 0, 0)" }],
+          { duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        ),
+      );
+    }
   }, [displayedView, entranceToken]);
 
   useEffect(
@@ -5599,7 +4741,7 @@ function AppShell({
       </div>
       <MobileNavSheet
         items={navItems}
-        tabIds={["today", "calendar", "assistant", "library", "health"]}
+        tabIds={["today", "calendar", "assistant", "library", "habits"]}
         view={view}
         onNavigate={(id) => navigate(id as View)}
         colorMode={colorMode}
