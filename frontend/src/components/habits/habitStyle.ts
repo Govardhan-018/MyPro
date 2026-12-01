@@ -68,14 +68,18 @@ export function habitIcon(key: string): LucideIcon {
   return HABIT_ICONS.find((i) => i.key === key)?.Icon ?? Sparkles;
 }
 
-/** Pastel-neon accents. Shown under Color Mode; Monochrome keeps them white. */
+/**
+ * The app's own palette (the sidebar and calendar use these same hexes).
+ * Shown under Color Mode; Monochrome keeps habits white. Keys are what the
+ * server stores — `lime` is kept as a key and shows as teal.
+ */
 export const HABIT_ACCENTS = [
   { key: "lavender", label: "Lavender", hex: "#b69af5" },
-  { key: "mint", label: "Mint", hex: "#7de8c0" },
-  { key: "amber", label: "Amber", hex: "#fbc56d" },
-  { key: "lime", label: "Lime", hex: "#c6f36b" },
-  { key: "sky", label: "Sky", hex: "#7cc8f8" },
-  { key: "coral", label: "Coral", hex: "#f7a1a8" },
+  { key: "mint", label: "Mint", hex: "#83d9b0" },
+  { key: "amber", label: "Gold", hex: "#f1c477" },
+  { key: "lime", label: "Teal", hex: "#70dce5" },
+  { key: "sky", label: "Blue", hex: "#71b7f5" },
+  { key: "coral", label: "Rose", hex: "#f49aa6" },
 ] as const;
 
 export type HabitAccent = (typeof HABIT_ACCENTS)[number]["key"];

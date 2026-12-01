@@ -2,22 +2,26 @@
    Health — severity cards and the swipe-step wizard.
 
    Phone-first like habits.css (and it reuses that file's .habits-add,
-   .habits-empty, .habits-banner and .habits-skeleton). Severity colour is
-   information, not decoration, so — like the habit swipe layers — it shows
-   in Monochrome too: mild mint, moderate amber, severe rose.
+   .habits-empty, .habits-banner and .habits-skeleton).
+
+   Colour the house way: severity is mint / gold / rose from the app's own
+   palette, used on the icon and a tinted label — no glows, no washes — and
+   only under Color Mode. In Monochrome the severity word carries it.
    ===================================================================== */
 
 [data-severity] {
-  --sev: rgba(255, 255, 255, 0.55);
+  --sev: #ffffff;
+  --sev-soft: color-mix(in srgb, var(--sev) 10%, transparent);
+  --sev-line: color-mix(in srgb, var(--sev) 26%, transparent);
 }
-[data-severity="mild"] {
-  --sev: #6ee7b7;
+.color-mode [data-severity="mild"] {
+  --sev: #83d9b0;
 }
-[data-severity="moderate"] {
-  --sev: #fbbf24;
+.color-mode [data-severity="moderate"] {
+  --sev: #f1c477;
 }
-[data-severity="severe"] {
-  --sev: #fb7185;
+.color-mode [data-severity="severe"] {
+  --sev: #f49aa6;
 }
 
 .hl-view {
@@ -46,14 +50,12 @@
   gap: 4px 10px;
   padding: 14px 12px 12px 14px;
   border-radius: 20px;
-  border: 1px solid color-mix(in srgb, var(--sev) 26%, transparent);
-  background:
-    linear-gradient(120deg, color-mix(in srgb, var(--sev) 9%, transparent), transparent 55%),
-    #0b0b0d;
-  box-shadow: 0 0 0 0 transparent;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0b0b0d;
+  transition: border-color 1000ms ease;
 }
 .hl-card.ongoing {
-  box-shadow: 0 0 22px color-mix(in srgb, var(--sev) 14%, transparent);
+  border-color: color-mix(in srgb, var(--sev) 22%, rgba(255, 255, 255, 0.08));
 }
 .hl-open {
   display: flex;
@@ -74,8 +76,10 @@
   display: grid;
   place-items: center;
   border-radius: 14px;
-  background: color-mix(in srgb, var(--sev) 15%, #141418);
+  background: color-mix(in srgb, var(--sev) 10%, #141418);
+  box-shadow: inset 0 0 0 1px var(--sev-line);
   color: var(--sev);
+  transition: color 1000ms ease, background-color 1000ms ease;
 }
 .hl-text {
   display: flex;
@@ -100,11 +104,12 @@
 .hl-sev {
   padding: 2px 8px;
   border-radius: 999px;
-  background: var(--sev);
-  color: #0b0b0f;
+  border: 1px solid var(--sev-line);
+  background: var(--sev-soft);
+  color: var(--sev);
   font-family: var(--font-mono);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.02em;
 }
 .hl-status {
@@ -117,8 +122,7 @@
   white-space: nowrap;
 }
 .hl-status.is-ongoing {
-  border-color: color-mix(in srgb, var(--sev) 55%, transparent);
-  color: var(--sev);
+  color: #ffffff;
 }
 .hl-flag {
   display: inline-flex;
@@ -250,7 +254,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  color: #fca5a5 !important;
+  color: #f49aa6 !important;
 }
 
 /* ---- Wizard sheet ---------------------------------------------------- */
@@ -278,15 +282,12 @@
   display: flex;
   flex-direction: column;
   border-radius: 26px 26px 0 0;
-  border: 1px solid color-mix(in srgb, var(--sev) 30%, rgba(255, 255, 255, 0.08));
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-bottom: 0;
-  background:
-    radial-gradient(140% 60% at 50% 0%, color-mix(in srgb, var(--sev) 9%, transparent), transparent 70%),
-    #121218;
+  background: #121218;
   color: #ffffff;
   box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.6);
   animation: h-rise 300ms cubic-bezier(0.2, 0.9, 0.3, 1);
-  transition: border-color 300ms ease;
 }
 .hw-grip {
   flex: none;
@@ -369,7 +370,7 @@
 }
 .hw-dots button.active {
   width: 24px;
-  background: color-mix(in srgb, var(--sev) 70%, #ffffff);
+  background: #ffffff;
 }
 .hw-body {
   flex: 1;
@@ -424,7 +425,7 @@
   margin-left: 4px;
   font-style: normal;
   letter-spacing: 0.06em;
-  color: color-mix(in srgb, var(--sev) 70%, #ffffff);
+  color: rgba(255, 255, 255, 0.75);
 }
 .hw-field input,
 .hw-field select,
@@ -522,12 +523,11 @@
   transform: scale(0.97);
 }
 .hw-severity i {
-  width: 14px;
-  height: 14px;
+  width: 10px;
+  height: 10px;
   margin-bottom: 4px;
   border-radius: 50%;
   background: var(--sev);
-  box-shadow: 0 0 12px color-mix(in srgb, var(--sev) 50%, transparent);
 }
 .hw-severity strong {
   font-family: var(--font-ui);
@@ -539,8 +539,8 @@
   color: rgba(255, 255, 255, 0.55);
 }
 .hw-severity button.selected {
-  border-color: var(--sev);
-  background: color-mix(in srgb, var(--sev) 14%, #0b0b10);
+  border-color: color-mix(in srgb, var(--sev) 50%, transparent);
+  background: color-mix(in srgb, var(--sev) 8%, #0b0b10);
 }
 
 .hw-meds {
@@ -583,9 +583,9 @@
   cursor: pointer;
 }
 .hw-chips button.selected {
-  border-color: transparent;
-  background: #ffffff;
-  color: #000000;
+  border-color: rgba(255, 255, 255, 0.45);
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
   font-weight: 600;
 }
 .hw-meds input.hw-qty {
@@ -669,7 +669,7 @@
 .hw-error {
   margin: 0 0 10px;
   font-size: 13px;
-  color: #fca5a5;
+  color: #f49aa6;
 }
 .hw-actions {
   display: grid;
@@ -727,7 +727,7 @@
   .hw-sheet {
     max-height: min(86vh, 860px);
     border-radius: 26px;
-    border-bottom: 1px solid color-mix(in srgb, var(--sev) 30%, rgba(255, 255, 255, 0.08));
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     animation: h-pop 180ms ease-out;
   }
   .hw-grip {

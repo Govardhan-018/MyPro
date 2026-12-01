@@ -7,27 +7,33 @@
    16px (iOS zooms on anything smaller), and the sheet respects the
    safe-area inset.
 
-   Accent rule (house style): everything is white in Monochrome; a habit's
-   pastel accent shows only under `.color-mode`. Components read `--hc`.
-   The swipe under-layers are the exception — Mark Done (mint) and Revoke
-   (amber) are feedback, like --success/--warning, so they always show.
+   Colour follows the rest of the app: white in Monochrome; under
+   `.color-mode` a habit takes one of the app's own pastels (the same hexes
+   as the sidebar and calendar). Colour is used the house way — on an icon
+   or a word, with a thin tinted border and a faint tinted fill — never as a
+   glow or a solid slab. Components read `--hc` (the colour), `--hc-soft`
+   (the fill) and `--hc-line` (the border).
    ===================================================================== */
 
 [data-accent] {
   --hc: #ffffff;
-  --hc-ink: #0b0b0f; /* text on a filled --hc */
+  --hc-ink: #0b0b0f; /* text on a filled --hc (toggle knobs only) */
+  --hc-soft: color-mix(in srgb, var(--hc) 10%, transparent);
+  --hc-line: color-mix(in srgb, var(--hc) 26%, transparent);
 }
+/* The app's palette. `lime` is a stored key from before; it shows as teal. */
 .color-mode [data-accent="lavender"] { --hc: #b69af5; }
-.color-mode [data-accent="mint"] { --hc: #7de8c0; }
-.color-mode [data-accent="amber"] { --hc: #fbc56d; }
-.color-mode [data-accent="lime"] { --hc: #c6f36b; }
-.color-mode [data-accent="sky"] { --hc: #7cc8f8; }
-.color-mode [data-accent="coral"] { --hc: #f7a1a8; }
+.color-mode [data-accent="mint"] { --hc: #83d9b0; }
+.color-mode [data-accent="amber"] { --hc: #f1c477; }
+.color-mode [data-accent="lime"] { --hc: #70dce5; }
+.color-mode [data-accent="sky"] { --hc: #71b7f5; }
+.color-mode [data-accent="coral"] { --hc: #f49aa6; }
 
 .habits-view {
   --flame: #ffffff;
-  --mark: #34d399;
-  --revoke: #fbbf24;
+  /* Swipe feedback: neutral in Monochrome, mint / gold in Color Mode. */
+  --mark: #ffffff;
+  --revoke: rgba(255, 255, 255, 0.7);
   /* Opaque on purpose: the shell's --surface-1 is a translucent white wash,
      and a swipe bar must fully hide the action layer beneath it. These are
      that same wash pre-composited over the black page. */
@@ -39,7 +45,9 @@
   max-width: 760px;
 }
 .color-mode .habits-view {
-  --flame: #fb923c;
+  --flame: #f5b266;
+  --mark: #83d9b0;
+  --revoke: #f1c477;
 }
 .habits-view *,
 .hsheet * {
@@ -76,8 +84,7 @@
   background: #ffffff;
   color: #000000;
   cursor: pointer;
-  box-shadow: 0 6px 22px rgba(255, 255, 255, 0.14);
-  transition: transform var(--dur-fast, 120ms) ease, box-shadow 200ms ease;
+  transition: transform var(--dur-fast, 120ms) ease;
 }
 .habits-add:active {
   transform: scale(0.92);
@@ -158,12 +165,9 @@
   transform: scale(0.93);
 }
 .habit-orb.done .habit-orb-ring {
-  border-color: var(--hc);
+  border-color: color-mix(in srgb, var(--hc) 70%, transparent);
   color: var(--hc);
-  background: color-mix(in srgb, var(--hc) 11%, var(--h-surface));
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--hc) 16%, transparent),
-    0 0 20px color-mix(in srgb, var(--hc) 40%, transparent);
+  background: color-mix(in srgb, var(--hc) 8%, var(--h-surface));
 }
 .habit-orb.risk .habit-orb-ring::after {
   content: "";
@@ -237,20 +241,19 @@
   transition: background-color 160ms ease, color 160ms ease;
 }
 .hb-under.mark {
-  background: color-mix(in srgb, var(--mark) 20%, #06100c);
+  background: color-mix(in srgb, var(--mark) 8%, #0b0b0d);
   color: var(--mark);
 }
 .hb-under.revoke {
-  background: color-mix(in srgb, var(--revoke) 18%, #120d03);
+  background: color-mix(in srgb, var(--revoke) 7%, #0b0b0d);
   color: var(--revoke);
 }
+/* Past the threshold: a little more colour — enough to read "let go now". */
 .hb.armed .hb-under.mark {
-  background: var(--mark);
-  color: #03140d;
+  background: color-mix(in srgb, var(--mark) 18%, #0b0b0d);
 }
 .hb.armed .hb-under.revoke {
-  background: var(--revoke);
-  color: #1a1203;
+  background: color-mix(in srgb, var(--revoke) 16%, #0b0b0d);
 }
 /* Icon over word, so the action reads in full inside the ~85px reveal. */
 .hb-under-label {
@@ -293,7 +296,7 @@
   cursor: grabbing;
 }
 .hb.is-done .hb-card {
-  border-color: color-mix(in srgb, var(--hc) 30%, transparent);
+  border-color: color-mix(in srgb, var(--hc) 18%, transparent);
 }
 .hb-card.pulse-0 {
   animation: hb-pulse-0 520ms ease-out;
@@ -301,13 +304,12 @@
 .hb-card.pulse-1 {
   animation: hb-pulse-1 520ms ease-out;
 }
+/* A brief border flash to confirm the toggle — no halo. */
 @keyframes hb-pulse-0 {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--hc) 50%, transparent); }
-  100% { box-shadow: 0 0 0 12px transparent; }
+  0% { border-color: color-mix(in srgb, var(--hc) 55%, transparent); }
 }
 @keyframes hb-pulse-1 {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--hc) 50%, transparent); }
-  100% { box-shadow: 0 0 0 12px transparent; }
+  0% { border-color: color-mix(in srgb, var(--hc) 55%, transparent); }
 }
 
 .hb-row {
@@ -406,12 +408,13 @@
   color: rgba(255, 255, 255, 0.5);
 }
 .hb-week.met {
-  background: var(--hc);
-  color: var(--hc-ink);
+  background: var(--hc-soft);
+  box-shadow: inset 0 0 0 1px var(--hc-line);
+  color: var(--hc);
 }
 .hb-week.met small {
   color: inherit;
-  opacity: 0.7;
+  opacity: 0.75;
 }
 .habits-resting {
   display: block;
@@ -480,9 +483,9 @@
 }
 .hb-status.done {
   padding: 0 12px;
-  border-color: transparent;
-  background: var(--hc);
-  color: var(--hc-ink);
+  border-color: var(--hc-line);
+  background: var(--hc-soft);
+  color: var(--hc);
 }
 .hb-status:disabled {
   cursor: progress;
@@ -513,8 +516,8 @@
   border-radius: inherit;
   background: repeating-linear-gradient(
     135deg,
-    var(--hc) 0 2px,
-    color-mix(in srgb, var(--hc) 22%, transparent) 2px 5px
+    color-mix(in srgb, var(--hc) 65%, transparent) 0 2px,
+    color-mix(in srgb, var(--hc) 12%, transparent) 2px 5px
   );
   transition: width 600ms cubic-bezier(0.2, 0.9, 0.3, 1);
 }
@@ -630,9 +633,9 @@
   display: grid;
   place-items: center;
   border-radius: 18px;
-  background: color-mix(in srgb, var(--hc) 14%, var(--h-surface-2));
+  background: color-mix(in srgb, var(--hc) 10%, var(--h-surface-2));
   color: var(--hc);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--hc) 22%, transparent);
+  box-shadow: inset 0 0 0 1px var(--hc-line);
 }
 .hdetail-title h1 {
   margin: 0;
@@ -660,9 +663,7 @@
   padding: 18px 18px 16px;
   border-radius: 24px;
   border: 1px solid var(--h-line);
-  background:
-    radial-gradient(120% 90% at 0% 0%, color-mix(in srgb, var(--flame) 10%, transparent), transparent 60%),
-    var(--h-surface);
+  background: var(--h-surface);
 }
 .hstreak-main {
   display: flex;
@@ -681,12 +682,8 @@
 }
 .hstreak.live .hstreak-flame {
   color: var(--flame);
-  background: color-mix(in srgb, var(--flame) 14%, transparent);
-  box-shadow: 0 0 28px color-mix(in srgb, var(--flame) 35%, transparent);
-  animation: h-breathe 3.2s ease-in-out infinite;
-}
-@keyframes h-breathe {
-  50% { box-shadow: 0 0 40px color-mix(in srgb, var(--flame) 55%, transparent); }
+  background: color-mix(in srgb, var(--flame) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--flame) 24%, transparent);
 }
 .hstreak-now {
   display: flex;
@@ -766,8 +763,7 @@
   border-radius: 999px;
 }
 .cyc.done {
-  background: var(--hc);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--hc) 35%, transparent);
+  background: color-mix(in srgb, var(--hc) 75%, transparent);
 }
 .cyc.missed {
   background: rgba(255, 255, 255, 0.12);
@@ -787,11 +783,7 @@
   padding: 14px 16px;
   border-radius: 18px;
   border: 1px solid var(--h-line);
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--hc) 8%, var(--h-surface)) 0%,
-    var(--h-surface) 70%
-  );
+  background: var(--h-surface);
 }
 .hcoach-mark {
   flex: none;
@@ -918,11 +910,12 @@
   color: rgba(255, 255, 255, 0.72);
   transition: background-color 1000ms ease, color 400ms ease;
 }
+/* Completed days: a clear ring with a faint fill — circled, not stamped. */
 .hcal-day.done > span {
-  background: var(--hc);
-  color: var(--hc-ink);
-  font-weight: 700;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--hc) 25%, transparent);
+  background: color-mix(in srgb, var(--hc) 14%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--hc) 75%, transparent);
+  color: #ffffff;
+  font-weight: 600;
 }
 .hcal-day.today > span {
   outline: 1.5px solid rgba(255, 255, 255, 0.6);
@@ -960,7 +953,7 @@
   color: var(--h-muted);
 }
 .hremcard-state.error {
-  color: #f87171;
+  color: #f49aa6;
 }
 .hremcard-note {
   margin: 10px 2px 0;
@@ -1112,7 +1105,7 @@
   background: rgba(255, 255, 255, 0.06);
 }
 .hmenu-list .danger {
-  color: #f87171;
+  color: #f49aa6;
 }
 
 /* ---- Sheet --------------------------------------------------------- */
@@ -1256,10 +1249,9 @@
   cursor: pointer;
 }
 .hsheet-icons button.selected {
-  border-color: var(--hc);
-  background: color-mix(in srgb, var(--hc) 16%, #0b0b10);
+  border-color: color-mix(in srgb, var(--hc) 60%, transparent);
+  background: var(--hc-soft);
   color: var(--hc);
-  box-shadow: 0 0 0 1px var(--hc);
 }
 .hsheet-swatches {
   display: flex;
@@ -1298,9 +1290,9 @@
   transition: background-color 160ms ease, color 160ms ease;
 }
 .hsheet-chips button.selected {
-  border-color: transparent;
-  background: var(--hc);
-  color: var(--hc-ink);
+  border-color: color-mix(in srgb, var(--hc) 45%, transparent);
+  background: var(--hc-soft);
+  color: var(--hc);
   font-weight: 600;
 }
 .hsheet-custom {
@@ -1350,9 +1342,9 @@
   cursor: pointer;
 }
 .hsheet-days button.selected {
-  border-color: transparent;
-  background: var(--hc);
-  color: var(--hc-ink);
+  border-color: color-mix(in srgb, var(--hc) 45%, transparent);
+  background: var(--hc-soft);
+  color: var(--hc);
 }
 .hsheet-stepper {
   display: flex;
@@ -1421,7 +1413,7 @@
 .hsheet-error {
   margin: 0 0 10px;
   font-size: 13px;
-  color: #f87171;
+  color: #f49aa6;
 }
 .hsheet-actions {
   display: grid;
@@ -1458,7 +1450,7 @@
 
 .color-mode .mobile-nav-card[data-nav-id="habits"] svg,
 .color-mode .sidebar [data-nav="habits"] svg {
-  color: #fbc56d;
+  color: #f5b266;
 }
 
 /* ---- Small phones (≤ 360px) --------------------------------------- */
@@ -1544,7 +1536,6 @@
   }
   .hb-card.pulse-0,
   .hb-card.pulse-1,
-  .hstreak.live .hstreak-flame,
   .hsheet,
   .hsheet-backdrop,
   .habits-skeleton i,
