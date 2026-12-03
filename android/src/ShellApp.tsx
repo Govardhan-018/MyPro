@@ -22,6 +22,7 @@ import { client } from './lib/client';
 import {
   clearDeviceForSignOut,
   fireTestNotification,
+  handleNotificationAction,
   notificationStatus,
   requestPermissionOrOpenSettings,
   syncClock,
@@ -212,14 +213,21 @@ function Shell() {
   // `notificationHash`) and stored on it, so here we just open it.
   const handledLaunch = useRef<string | null>(null);
   useEffect(() => {
+    // "Snooze" is handled on the spot and stays on the current screen; a body
+    // tap, "Open" or "Read brief" goes to the notification's route.
+    const routeResponse = async (response: Notifications.NotificationResponse) => {
+      if (await handleNotificationAction(response)) return;
+      openHash(hashOf(response));
+    };
     void Notifications.getLastNotificationResponseAsync().then((response) => {
       const id = response?.notification.request.identifier ?? null;
       if (!id || handledLaunch.current === id) return;
       handledLaunch.current = id;
-      openHash(hashOf(response));
+      void routeResponse(response);
     });
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {
-      openHash(hashOf(response));
+      handledLaunch.current = response.notification.request.identifier;
+      void routeResponse(response);
     });
     return () => sub.remove();
   }, [openHash]);

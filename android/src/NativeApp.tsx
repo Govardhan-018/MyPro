@@ -8,7 +8,7 @@ import * as Notifications from 'expo-notifications';
 import { Ionicons } from '@expo/vector-icons';
 import { isAgentConfigured, isApiConfigured, type AuthSession } from '@mypro/shared';
 import { client } from './lib/client';
-import { armUpcoming, registerForPush } from './lib/notifications';
+import { armUpcoming, handleNotificationAction, registerForPush } from './lib/notifications';
 import { NAV_COLLAPSED_HEIGHT, TabBar, type View_ } from './components/TabBar';
 import { Card, Glass, Loading, ToastProvider } from './components/ui';
 import { AssistantScreen } from './screens/AssistantScreen';
@@ -121,7 +121,9 @@ export function NativeApp() {
 
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
       tapped.current = response.notification.request.identifier;
-      open(response.notification.request.content.data?.deeplink);
+      void handleNotificationAction(response).then((snoozed) => {
+        if (!snoozed) open(response.notification.request.content.data?.deeplink);
+      });
     });
     return () => subscription.remove();
   }, [session]);

@@ -152,3 +152,7 @@
 # These are small; keep them as ordinary git blobs.
 # ---------------------------------------------------------------------------
 frontend/public/*.png   !filter !diff !merge text=auto
+
+# The Android notification glyph is a few KB; kept as an ordinary blob so it
+# needs no LFS round-trip.
+android/assets/notification-icon.png   !filter !diff !merge binary

@@ -93,6 +93,7 @@ never a second implementation.
 | 22 | News waterfall, media, interest profile, proactive agent | local · web | ✅ built + live-tested (needs migration 0026; API-Sports account suspended at time of test) |
 | 28 | Habits: binary today-only tracking, cadence-aware streaks, coach line, isolated nudges | all | ✅ built (needs migrations 0027–0029; signed-in views verified against a mocked API only) |
 | 29 | Health wizard + severity cards (10-day edit lock, no uploads), calendar month swipe, Habits in the bottom bar, tab swiping | web · render | ✅ built (needs migration 0030; verified on a mocked API) |
+| 30 | Notifications that look like MyPro (glyph, header label, action buttons) | web/app | 🟡 30.1 built (needs a new APK); 30.2–30.4 open |
 | 23 | Context-aware proactivity (briefings, feedback loop, profile UI) | local · web | ⬜ next |
 | 24 | Recall: semantic memory over everything | all | ⬜ |
 | 25 | Voice and vision | web/app · local | ⬜ |
@@ -983,6 +984,25 @@ the phone app with your thumb.**
   scrollers, text fields or dialogs; off on a habit's page and non-tab pages.
 - **Android native fallback** (`HealthScreen.tsx`) kept working against the
   new API (start date defaulted, medicines in the body, severity normalised).
+
+### 🟡 Phase 30 — Notifications that look like MyPro *(30.1 built 2026-12-03; needs a new APK)*
+**Goal: a notification you recognise at a glance and can act on without
+opening the app.** Android draws the card itself, so design happens through
+what the template exposes — glyph, accent, header, text, buttons — not a
+custom layout.
+- **30.1 (built)** Status-bar glyph `android/assets/notification-icon.png`
+  (the logo's scribble, white on transparent — the old full-colour icon
+  rendered as a blank square), violet accent for pushes too, a header label
+  per kind ("MyPro · Calendar"/"Brief"/"Reminder", shared
+  `notificationLabel`), and action buttons by category (shared
+  `notificationCategoryFor`): reminders get **Snooze 10 min · Open**, briefs
+  **Read brief**. Snoozes survive a re-arm and are cleared on sign-out.
+- **30.2** The laptop's Expo pushes carry the same `categoryId` + label, and a
+  habit nudge gets **Done** that logs the habit (needs `expo-task-manager` so
+  the button works with the app killed).
+- **30.3** Rich content: a picture on the brief (weather / cover art) via
+  expo-notifications rich content — needs the Expo SDK upgrade.
+- **30.4** Grouping: several reminders at once collapse under one summary.
 
 ### ⬜ Phase 23 — Context-aware proactivity · *next*
 **Goal: the right message at the right moment, and it learns which ones you

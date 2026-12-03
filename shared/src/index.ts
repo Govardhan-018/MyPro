@@ -76,9 +76,14 @@ export { createPdfTextRemote, type PdfTextApi } from './pdfRemote';
 export {
   notificationChannelFor,
   notificationHash,
+  notificationLabel,
+  notificationCategoryFor,
   hashFromDeeplink,
   NOTIFICATION_VIEWS,
+  NOTIFICATION_ACTIONS,
+  SNOOZE_MINUTES,
   type NotificationChannel,
+  type NotificationCategory,
   type NotificationView,
 } from './notify';
 export {

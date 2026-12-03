@@ -87,3 +87,34 @@ export function notificationHash(o: OccurrenceLike): string {
   // Today is the app's home — the empty hash, not the string "today".
   return section === 'today' ? '' : section;
 }
+
+/**
+ * The action-button sets the phone registers (Android notification
+ * categories). Kept here so the arming code and the push sender agree on ids.
+ *
+ *  - `event`: a calendar or standing reminder — "Snooze 10 min" and "Open".
+ *  - `brief`: a generated brief — a single "Read" that opens the assistant.
+ */
+export type NotificationCategory = 'event' | 'brief';
+
+/** Ids of the buttons inside the categories above. */
+export const NOTIFICATION_ACTIONS = { snooze: 'snooze', open: 'open' } as const;
+
+/** How long "Snooze" pushes a reminder back. */
+export const SNOOZE_MINUTES = 10;
+
+/**
+ * The small header line Android shows beside the app name
+ * ("MyPro · Calendar · now"), so a glance says what kind of thing arrived
+ * before the title is read.
+ */
+export function notificationLabel(o: Pick<OccurrenceLike, 'action_type' | 'kind'>): string {
+  if (o.action_type === 'report') return 'Brief';
+  if (o.kind === 'calendar') return 'Calendar';
+  return 'Reminder';
+}
+
+/** Which button set a moment gets. */
+export function notificationCategoryFor(o: Pick<OccurrenceLike, 'action_type'>): NotificationCategory {
+  return o.action_type === 'report' ? 'brief' : 'event';
+}

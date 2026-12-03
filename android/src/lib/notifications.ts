@@ -26,8 +26,13 @@ import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import {
+  notificationCategoryFor,
   notificationChannelFor,
   notificationHash,
+  notificationLabel,
+  NOTIFICATION_ACTIONS,
+  SNOOZE_MINUTES,
+  type NotificationCategory,
   type ScheduleOccurrence,
 } from '@mypro/shared';
 import { client } from './client';
@@ -43,6 +48,12 @@ export const ARM_WINDOW_HOURS = 168;
 
 /** Marks our own scheduled notifications so we never cancel someone else's. */
 const OWNED = 'mypro:schedule';
+/**
+ * A snoozed copy. Kept apart from {@link OWNED} so a re-arm (which cancels and
+ * re-schedules everything OWNED) does not silently drop a snooze the user
+ * just asked for; sign-out still clears it.
+ */
+const SNOOZED = 'mypro:snooze';
 
 /**
  * The brand accent, so the status-bar icon and app name are tinted rather than
@@ -88,6 +99,7 @@ Notifications.setNotificationHandler({
  */
 export async function ensureChannel(): Promise<void> {
   if (Platform.OS !== 'android') return;
+  await ensureCategories();
   await Promise.all(
     Object.entries(CHANNELS).map(([id, meta]) =>
       Notifications.setNotificationChannelAsync(id, {
@@ -110,6 +122,82 @@ export async function ensureChannel(): Promise<void> {
       }),
     ),
   );
+}
+
+/**
+ * The action buttons under a notification, by category (shared
+ * `notificationCategoryFor`). Android draws them in the system's own style —
+ * these are the only "buttons" a notification can have.
+ *
+ * Every action opens the app: expo-notifications only delivers a button press
+ * to JS while the app process is alive, so a background-only "Snooze" would be
+ * a dead button whenever Android has killed the app. Opening is the reliable
+ * choice; the handler snoozes and leaves the screen where it was.
+ */
+const CATEGORIES: Record<NotificationCategory, Notifications.NotificationAction[]> = {
+  event: [
+    {
+      identifier: NOTIFICATION_ACTIONS.snooze,
+      buttonTitle: `Snooze ${SNOOZE_MINUTES} min`,
+      options: { opensAppToForeground: true },
+    },
+    { identifier: NOTIFICATION_ACTIONS.open, buttonTitle: 'Open', options: { opensAppToForeground: true } },
+  ],
+  brief: [
+    { identifier: NOTIFICATION_ACTIONS.open, buttonTitle: 'Read brief', options: { opensAppToForeground: true } },
+  ],
+};
+
+let categoriesReady: Promise<void> | null = null;
+function ensureCategories(): Promise<void> {
+  categoriesReady ??= Promise.all(
+    Object.entries(CATEGORIES).map(([id, actions]) =>
+      Notifications.setNotificationCategoryAsync(id, actions),
+    ),
+  )
+    .then(() => undefined)
+    // A failure must not block posting; the notification just has no buttons.
+    .catch(() => {
+      categoriesReady = null;
+    });
+  return categoriesReady;
+}
+
+/**
+ * Handle an action-button press. Returns true when the press was consumed
+ * here (Snooze), so the caller does not also navigate. A body tap or "Open"
+ * returns false and routes as usual.
+ */
+export async function handleNotificationAction(
+  response: Notifications.NotificationResponse,
+): Promise<boolean> {
+  if (response.actionIdentifier !== NOTIFICATION_ACTIONS.snooze) return false;
+  const { request } = response.notification;
+  const { content } = request;
+  await Notifications.dismissNotificationAsync(request.identifier).catch(() => undefined);
+  try {
+    await Notifications.scheduleNotificationAsync({
+      identifier: `${request.identifier}:snooze:${Date.now()}`,
+      content: {
+        title: content.title ?? 'MyPro',
+        body: content.body ?? '',
+        subtitle: 'Snoozed',
+        color: ACCENT,
+        priority: Notifications.AndroidNotificationPriority.HIGH,
+        sound: 'default',
+        categoryIdentifier: 'event',
+        data: { ...(content.data ?? {}), owner: SNOOZED },
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+        seconds: SNOOZE_MINUTES * 60,
+        channelId: 'reminders',
+      },
+    });
+  } catch {
+    // Nothing useful to show from here; the reminder was at least seen.
+  }
+  return true;
 }
 
 /**
@@ -238,6 +326,9 @@ export async function armOccurrences(
         content: {
           title: occurrence.title || 'MyPro',
           body: occurrence.body ?? bodyFor(occurrence),
+          // Android's header sub-text: "MyPro · Calendar · now".
+          subtitle: notificationLabel(occurrence),
+          categoryIdentifier: notificationCategoryFor(occurrence),
           color: ACCENT,
           // Heads-up on Android 7 and below (8+ takes it from the channel).
           priority: Notifications.AndroidNotificationPriority.HIGH,
@@ -289,11 +380,14 @@ function bodyFor(occurrence: ScheduleOccurrence): string {
 }
 
 /** Cancel only what we scheduled, identified by the data we put on it. */
-async function cancelOwned(): Promise<void> {
+async function cancelOwned(includeSnoozed = false): Promise<void> {
   const scheduled = await Notifications.getAllScheduledNotificationsAsync();
   await Promise.all(
     scheduled
-      .filter((n) => (n.content.data as { owner?: string } | null)?.owner === OWNED)
+      .filter((n) => {
+        const owner = (n.content.data as { owner?: string } | null)?.owner;
+        return owner === OWNED || (includeSnoozed && owner === SNOOZED);
+      })
       .map((n) =>
         Notifications.cancelScheduledNotificationAsync(n.identifier).catch(() => undefined),
       ),
@@ -314,8 +408,10 @@ export async function fireTestNotification(): Promise<{ ok: boolean; reason?: st
     await Notifications.scheduleNotificationAsync({
       identifier: `mypro-test-${Date.now()}`,
       content: {
-        title: 'MyPro notifications are on',
-        body: 'This is a test. Event reminders and your brief will arrive like this.',
+        title: 'You’re all set',
+        body: 'Reminders, your morning brief and nudges land here. Try Snooze — this one comes back in 10 minutes.',
+        subtitle: 'Notifications on',
+        categoryIdentifier: 'event',
         color: ACCENT,
         priority: Notifications.AndroidNotificationPriority.HIGH,
         sound: 'default',
@@ -432,7 +528,7 @@ export function syncFromWeb(occurrences: unknown[]): Promise<void> {
  * account's reminders on its lock screen for the next 48 hours.
  */
 export async function clearDeviceForSignOut(): Promise<void> {
-  await cancelOwned().catch(() => undefined);
+  await cancelOwned(true).catch(() => undefined);
   await Notifications.dismissAllNotificationsAsync().catch(() => undefined);
   const token = pushToken;
   pushToken = null;

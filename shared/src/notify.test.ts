@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { notificationChannelFor, notificationHash, hashFromDeeplink } from './notify';
+import {
+  notificationChannelFor,
+  notificationHash,
+  hashFromDeeplink,
+  notificationLabel,
+  notificationCategoryFor,
+} from './notify';
 import type { ScheduleOccurrence } from './types';
 
 /**
@@ -80,5 +86,20 @@ describe('hashFromDeeplink (server push paths → router hash)', () => {
 
   it('rejects an unknown target rather than guessing', () => {
     expect(hashFromDeeplink('/evil')).toBe('');
+  });
+});
+
+describe('notificationLabel / notificationCategoryFor (how it looks)', () => {
+  it('labels a brief and gives it the Read button', () => {
+    expect(notificationLabel(occ({ action_type: 'report' }))).toBe('Brief');
+    expect(notificationCategoryFor(occ({ action_type: 'report' }))).toBe('brief');
+  });
+  it('labels a calendar reminder and lets it snooze', () => {
+    expect(notificationLabel(occ({ kind: 'calendar' }))).toBe('Calendar');
+    expect(notificationCategoryFor(occ({ kind: 'calendar' }))).toBe('event');
+  });
+  it('labels a standing schedule as a reminder', () => {
+    expect(notificationLabel(occ({ kind: 'schedule' }))).toBe('Reminder');
+    expect(notificationLabel(occ({}))).toBe('Reminder');
   });
 });
