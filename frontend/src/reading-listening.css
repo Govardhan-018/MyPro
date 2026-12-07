@@ -6081,3 +6081,410 @@ button.learning-thumbnail {
     grid-column: 1 / -1;
   }
 }
+
+/* =====================================================================
+   READER ON A LAPTOP
+   The phone reader feels good because the page *is* the screen. On a
+   laptop the same column floated in a field of black, at phone type
+   sizes, with the panel thrown over the text. Everything here is for
+   pointer-and-keyboard widths (≥1024px) unless it says otherwise; the
+   phone layout above is untouched.
+   ===================================================================== */
+
+/* Shared bits, every width. */
+.mypro-dark-reader .reader-progress-line {
+  position: fixed;
+  top: var(--reader-bar);
+  left: 0;
+  right: 0;
+  z-index: 31;
+  height: 2px;
+  pointer-events: none;
+  transition: top 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mypro-dark-reader .reader-progress-line span {
+  display: block;
+  height: 100%;
+  transform-origin: left center;
+  background: rgba(255, 255, 255, 0.55);
+  transition: transform 0.35s ease;
+}
+.mypro-dark-reader.color-mode .reader-progress-line span {
+  background: linear-gradient(90deg, #b69af5, #71b7f5);
+}
+
+.mypro-dark-reader .dock-time-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding-left: 12px;
+  border-left: 1px solid var(--reader-edge);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.5);
+  white-space: nowrap;
+}
+
+.mypro-dark-reader .toolbar-kbd {
+  min-width: 18px;
+  padding: 1px 5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.45);
+  text-align: center;
+}
+
+.mypro-dark-reader .reader-spread-toggle {
+  margin-top: 10px;
+}
+
+/* ---- Keyboard shortcuts sheet ---- */
+.mypro-dark-reader .reader-shortcuts-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+.mypro-dark-reader .reader-shortcuts {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 81;
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  transform: translate(-50%, -50%);
+  padding: 20px 22px 14px;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(14, 14, 16, 0.96);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.7);
+  animation: modalFadeIn 150ms ease;
+}
+.mypro-dark-reader .reader-shortcuts-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.mypro-dark-reader .reader-shortcuts-head h4 {
+  margin: 4px 0 0;
+  font-family: var(--font-heading);
+  font-size: 18px;
+  font-weight: 600;
+  color: #fff;
+}
+.mypro-dark-reader .reader-shortcuts-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mypro-dark-reader .reader-shortcuts-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 9px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  font-family: var(--font-body);
+  font-size: 13.5px;
+  color: rgba(255, 255, 255, 0.78);
+}
+.mypro-dark-reader .reader-shortcut-keys {
+  display: inline-flex;
+  gap: 5px;
+}
+.mypro-dark-reader .reader-shortcut-keys kbd {
+  min-width: 26px;
+  padding: 3px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-bottom-width: 2px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.05);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: #fff;
+  text-align: center;
+}
+
+@media (max-width: 1023px) {
+  .mypro-dark-reader .reader-desktop-only,
+  .mypro-dark-reader .dock-time-left {
+    display: none;
+  }
+}
+
+@media (min-width: 1024px) {
+  /* ---- The stage: tinted to the page, so the page sits in a room, not a void ---- */
+  .mypro-dark-reader .reader-main-canvas {
+    padding: 56px 56px 170px;
+    transition: left 0.32s cubic-bezier(0.22, 1, 0.36, 1), top 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    background:
+      radial-gradient(70% 55% at 50% 0%, rgba(255, 255, 255, 0.06), transparent 70%),
+      #000;
+  }
+  .mypro-dark-reader.color-mode.dark-theme .reader-main-canvas {
+    background:
+      radial-gradient(70% 55% at 50% 0%, rgba(182, 154, 245, 0.09), transparent 70%),
+      #000;
+  }
+  .mypro-dark-reader.sepia-theme .reader-main-canvas {
+    background:
+      radial-gradient(70% 60% at 50% 0%, rgba(226, 192, 140, 0.12), transparent 72%),
+      #0d0a06;
+  }
+  .mypro-dark-reader.original-theme .reader-main-canvas {
+    background:
+      radial-gradient(70% 60% at 50% 0%, rgba(255, 255, 255, 0.1), transparent 72%),
+      #0b0b0c;
+  }
+
+  /* ---- The page: book proportions and a real lift off the stage ---- */
+  .mypro-dark-reader .reader-page-sheet {
+    padding: 64px clamp(48px, 5vw, 84px) 52px;
+    border-radius: 22px;
+  }
+  .mypro-dark-reader.mode-continuous .reader-page-sheet {
+    padding-top: 34px;
+  }
+  .mypro-dark-reader.mode-continuous .reader-page-sheet:has(.sheet-heading) {
+    padding-top: 64px;
+  }
+  .mypro-dark-reader.dark-theme .reader-page-sheet {
+    border-color: rgba(255, 255, 255, 0.08);
+    box-shadow: 0 40px 100px -40px rgba(0, 0, 0, 0.9);
+  }
+  .mypro-dark-reader .reader-page-sheet.sepia,
+  .mypro-dark-reader .reader-page-sheet.original {
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.5) inset,
+      0 44px 110px -30px rgba(0, 0, 0, 0.85),
+      0 14px 34px rgba(0, 0, 0, 0.35);
+  }
+  .mypro-dark-reader .sheet-heading h2 {
+    font-size: clamp(26px, 2.2vw, 32px);
+    line-height: 1.2;
+  }
+  .mypro-dark-reader .sheet-divider {
+    width: 56px;
+    margin: 20px 0 30px;
+  }
+  .mypro-dark-reader .sheet-top-meta {
+    margin-bottom: 34px;
+  }
+
+  /* ---- The panel docks beside the page instead of covering it ---- */
+  .mypro-dark-reader .reader-sidebar {
+    width: 360px;
+  }
+  .mypro-dark-reader .reader-sidebar-backdrop {
+    display: none;
+  }
+  .mypro-dark-reader.panel-open .reader-main-canvas {
+    left: 360px;
+  }
+  .mypro-dark-reader.panel-open .canvas-nav-arrow.left {
+    left: 380px;
+  }
+  .mypro-dark-reader .reader-bottom-dock {
+    transition:
+      left 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+      transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 200ms ease;
+  }
+  .mypro-dark-reader.panel-open .reader-bottom-dock {
+    left: calc(50% + 180px);
+  }
+
+  /* ---- Focus mode: just the page; the bars wait at the edges ---- */
+  .mypro-dark-reader .reader-top-toolbar {
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .mypro-dark-reader.focus-mode .reader-top-toolbar {
+    transform: translateY(-100%);
+  }
+  .mypro-dark-reader.focus-mode.reveal-top .reader-top-toolbar {
+    transform: none;
+  }
+  .mypro-dark-reader.focus-mode .reader-progress-line {
+    top: 0;
+  }
+  .mypro-dark-reader.focus-mode.reveal-top .reader-progress-line {
+    top: var(--reader-bar);
+  }
+  .mypro-dark-reader.focus-mode .reader-body {
+    top: 0;
+  }
+  .mypro-dark-reader.focus-mode .reader-sidebar {
+    transform: translateX(-100%);
+  }
+  .mypro-dark-reader.focus-mode.panel-open .reader-main-canvas {
+    left: 0;
+  }
+  .mypro-dark-reader.focus-mode.panel-open .canvas-nav-arrow.left {
+    left: 20px;
+  }
+  .mypro-dark-reader.focus-mode.panel-open .reader-bottom-dock {
+    left: 50%;
+  }
+  .mypro-dark-reader.focus-mode .reader-bottom-dock {
+    transform: translate(-50%, calc(100% + 32px));
+    opacity: 0;
+    pointer-events: none;
+  }
+  .mypro-dark-reader.focus-mode.reveal-bottom .reader-bottom-dock {
+    transform: translateX(-50%);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .mypro-dark-reader.focus-mode .canvas-nav-arrow {
+    opacity: 0.35;
+    transition: opacity 0.2s ease;
+  }
+  .mypro-dark-reader.focus-mode .canvas-nav-arrow:hover:not(:disabled) {
+    opacity: 1;
+  }
+}
+
+/* ---- Two pages side by side, like an open book ---- */
+@media (min-width: 1180px) {
+  .mypro-dark-reader .reader-page-wrapper.spread {
+    flex-direction: row;
+    align-items: stretch;
+    gap: 2px;
+  }
+  .mypro-dark-reader .reader-page-wrapper.spread .reader-page-sheet {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 56px clamp(36px, 3.4vw, 60px) 44px;
+  }
+  .mypro-dark-reader .reader-page-sheet.spread-left {
+    border-radius: 22px 6px 6px 22px;
+  }
+  .mypro-dark-reader .reader-page-sheet.spread-right {
+    border-radius: 6px 22px 22px 6px;
+  }
+  /* The gutter: a soft shade into the spine on each inner edge. */
+  .mypro-dark-reader .reader-page-sheet.spread-left::after,
+  .mypro-dark-reader .reader-page-sheet.spread-right::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 44px;
+    pointer-events: none;
+  }
+  .mypro-dark-reader .reader-page-sheet.spread-left::after {
+    right: 0;
+    border-radius: 0 6px 6px 0;
+    background: linear-gradient(to left, rgba(0, 0, 0, 0.16), transparent);
+  }
+  .mypro-dark-reader .reader-page-sheet.spread-right::after {
+    left: 0;
+    border-radius: 6px 0 0 6px;
+    background: linear-gradient(to right, rgba(0, 0, 0, 0.16), transparent);
+  }
+  .mypro-dark-reader.dark-theme .reader-page-sheet.spread-left::after {
+    background: linear-gradient(to left, rgba(0, 0, 0, 0.45), transparent);
+  }
+  .mypro-dark-reader.dark-theme .reader-page-sheet.spread-right::after {
+    background: linear-gradient(to right, rgba(0, 0, 0, 0.45), transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mypro-dark-reader .reader-top-toolbar,
+  .mypro-dark-reader .reader-main-canvas,
+  .mypro-dark-reader .reader-progress-line,
+  .mypro-dark-reader .reader-progress-line span {
+    transition: none;
+  }
+}
+
+@media (min-width: 1024px) {
+  /* Paged mode keeps clear of the turn arrows at the window's edges. */
+  .mypro-dark-reader.mode-paginated .reader-main-canvas {
+    padding-left: 92px;
+    padding-right: 92px;
+  }
+}
+
+/* A right-hand page continues the left one mid-sentence, so it gets no drop cap. */
+.mypro-dark-reader .reader-page-sheet.spread-right .drop-cap,
+.mypro-dark-reader.color-mode .reader-page-sheet.spread-right .drop-cap {
+  float: none;
+  padding: 0;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: inherit;
+  color: inherit;
+}
+
+/* Reading settings on a tablet or laptop.
+   The sheet is portalled to <body> (see the comment in MyProDarkReader), but
+   its desktop rule was still the old `position: absolute; z-index: 50`
+   popover from when it lived inside the toolbar — so on <body> it sat at
+   the top of the document *behind* the reader (z-index 60), and the
+   settings button appeared to do nothing. Fixed to the viewport, above the
+   reader, under the bar's right-hand buttons. */
+@media (min-width: 768px) {
+  .mypro-dark-reader .reader-settings-backdrop {
+    z-index: 129;
+    background: transparent;
+  }
+  .mypro-dark-reader .reading-settings-menu {
+    position: fixed;
+    top: calc(var(--reader-bar, 58px) + 10px);
+    right: 14px;
+    z-index: 130;
+    width: 340px;
+    max-height: calc(100dvh - var(--reader-bar, 58px) - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+@media (min-width: 1024px) {
+  /* The dock is a fixed bar on a laptop: sized to its content it gave the
+     scrubber whatever was left over, which with the time estimate was nothing. */
+  .mypro-dark-reader .reader-bottom-dock {
+    width: min(820px, calc(100vw - 32px));
+  }
+  .mypro-dark-reader.panel-open:not(.focus-mode) .reader-bottom-dock {
+    width: min(820px, calc(100vw - 360px - 32px));
+  }
+  .mypro-dark-reader .reader-bottom-dock .scrubber-track-wrap {
+    min-width: 110px;
+  }
+}
+/* With the panel docked on a smaller laptop the dock is too short for the
+   estimate; the scrubber and page box matter more. */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .mypro-dark-reader.panel-open:not(.focus-mode) .dock-time-left {
+    display: none;
+  }
+}
+
+/* The panel's tab icons were squeezed to a 4.5px sliver by the tab's flex
+   column (an svg is shrinkable by default), so they read as dots. */
+.mypro-dark-reader .sidebar-tab-btn svg {
+  flex: none;
+}
+
+@media (min-width: 1024px) {
+  /* The width rules above own the dock's size; the older caps would cut it short. */
+  .mypro-dark-reader .reader-bottom-dock,
+  .mypro-dark-reader.panel-open .reader-bottom-dock {
+    max-width: none;
+  }
+  .mypro-dark-reader .reader-bottom-dock .dock-center {
+    min-width: 0;
+  }
+}

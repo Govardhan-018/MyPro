@@ -630,6 +630,33 @@ the native screens.
   framer-motion drag); Settings → Notifications holds the full history with
   Mark all read and Clear read (`DELETE /notifications`, read rows only — no
   migration).
+- ✅ **13.14** The reader on a laptop (Dec 2026). The phone reader felt right
+  because the page *is* the screen; on a laptop the same column floated in
+  black at phone type sizes with the panel thrown over the text. Everything
+  is gated to ≥1024px (`MyProDarkReader.tsx` + the "Reader on a laptop" block
+  at the end of `reading-listening.css`), so the phone is unchanged.
+  **Look:** the stage is tinted to the theme (warm for Sepia, graphite for
+  Paper), the page gets book proportions and a real shadow, and a laptop's
+  first-run type size is 19px (17 on a phone; a saved size always wins).
+  **Panel docks** beside the page instead of covering it, and the laptop
+  remembers whether you left it open (`panelPinned`; never restored on a
+  phone). **Two pages side by side** in paged mode at ≥1180px (`spread`, a
+  toggle under Reading mode): pages turn a spread at a time, the right page
+  only announces a chapter that starts on it and gets no drop cap.
+  **Focus mode** (`F` or the toolbar): the bar, dock and panel leave; the
+  pointer at the top or bottom edge brings its bar back. **Time left in the
+  chapter** in the dock, from the words on the next pages at 230 wpm (book
+  total in its tooltip; no estimate until text exists), and a progress
+  hairline under the bar at every width. **Keyboard:** ←/→ PgUp/PgDn, `/` and
+  Ctrl/⌘+F search the whole book, `T` contents, `N` notes, `B` bookmark,
+  `S` settings, `F` focus, `+`/`−` type size, `?` the list, `Esc` — read
+  through a ref so `B` no longer toggles against an earlier render's
+  bookmarks. **Bugs fixed on the way:** Reading settings never appeared on a
+  laptop (the sheet is portalled to `<body>` for phones, but its desktop rule
+  was still the in-toolbar `absolute; z-index: 50` popover, so it sat behind
+  the reader); the panel's tab icons were squeezed to 4.5px dots by their
+  flex column (all widths); the fullscreen icon went stale when Esc left
+  fullscreen.
 
 ### ⬜ Phase 14 — Everything you read, searchable
 **Goal: ask "what have I read about attention?" and get an answer out of your

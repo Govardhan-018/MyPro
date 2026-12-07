@@ -11,10 +11,14 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  Columns2,
   Copy,
   FileText,
+  Focus,
   HelpCircle,
   Highlighter,
+  Keyboard,
   Layers,
   List,
   Maximize2,
@@ -105,6 +109,55 @@ const LINE_MAX = 2.4;
 const FONT_MIN = 14;
 const FONT_MAX = 26;
 
+/** A laptop: the panel can sit beside the page instead of over it. */
+const DESKTOP_QUERY = "(min-width: 1024px)";
+/** Wide enough for two pages side by side at a readable measure. */
+const SPREAD_QUERY = "(min-width: 1180px)";
+
+/** Average adult reading speed for prose, words per minute. */
+const READING_WPM = 230;
+
+const matchesMedia = (query: string) =>
+  typeof window !== "undefined" && window.matchMedia(query).matches;
+
+/** Live `matchMedia`, so resizing the window re-lays the reader. */
+function useMedia(query: string): boolean {
+  const [matches, setMatches] = useState(() => matchesMedia(query));
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const update = () => setMatches(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, [query]);
+  return matches;
+}
+
+/** "12 min", "1 h 5 min". */
+function formatMinutes(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} h ${rest} min` : `${hours} h`;
+}
+
+const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
+
+/** Every shortcut, for the `?` sheet. One list, so the sheet cannot drift from the handler. */
+const SHORTCUTS: { keys: string[]; label: string }[] = [
+  { keys: ["←", "→"], label: "Previous / next page" },
+  { keys: ["/"], label: "Search the book" },
+  { keys: ["Ctrl", "F"], label: "Search the book" },
+  { keys: ["T"], label: "Contents" },
+  { keys: ["N"], label: "Notes & highlights" },
+  { keys: ["B"], label: "Bookmark this page" },
+  { keys: ["S"], label: "Reading settings" },
+  { keys: ["F"], label: "Focus mode" },
+  { keys: ["+", "−"], label: "Larger / smaller text" },
+  { keys: ["?"], label: "This list" },
+  { keys: ["Esc"], label: "Close / leave focus mode" },
+];
+
 /**
  * Column width presets, stored as their desktop measure. On a desktop they set
  * the column's max width; on a phone — where every one of them is wider than
@@ -134,7 +187,17 @@ interface ReaderPrefs {
   readingMode: ReadingMode;
   /** The typeface the page is set in (lib/fonts READER_FONTS). */
   readerFont: ReaderFontId;
+  /** Paginated mode on a wide screen shows two pages, like an open book. */
+  spread: boolean;
+  /** On a laptop, whether the Contents/Notes panel was left open beside the page. */
+  panelPinned: boolean;
 }
+
+/**
+ * A laptop is read from further away than a phone, so it starts a size up.
+ * Only the default: anything you have set yourself is kept.
+ */
+const defaultFontSize = () => (matchesMedia(DESKTOP_QUERY) ? 19 : 17);
 
 const DEFAULT_PREFS: ReaderPrefs = {
   theme: 'dark',
@@ -144,12 +207,14 @@ const DEFAULT_PREFS: ReaderPrefs = {
   ruledPage: false,
   readingMode: 'continuous',
   readerFont: DEFAULT_READER_FONT,
+  spread: true,
+  panelPinned: false,
 };
 
 function readPrefs(): ReaderPrefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return DEFAULT_PREFS;
+    if (!raw) return { ...DEFAULT_PREFS, fontSize: defaultFontSize() };
     const saved = JSON.parse(raw) as Partial<ReaderPrefs>;
     // Validate rather than trust: a stale or hand-edited value must not be
     // able to render the page unreadable.
@@ -159,7 +224,7 @@ function readPrefs(): ReaderPrefs {
       typeof value === 'number' && value >= min && value <= max ? value : fallback;
     return {
       theme: oneOf(saved.theme, ['dark', 'sepia', 'original'] as const, DEFAULT_PREFS.theme),
-      fontSize: clamp(saved.fontSize, FONT_MIN, FONT_MAX, DEFAULT_PREFS.fontSize),
+      fontSize: clamp(saved.fontSize, FONT_MIN, FONT_MAX, defaultFontSize()),
       // A free range now, not three fixed steps — the slider can land anywhere.
       lineSpacing: clamp(saved.lineSpacing, LINE_MIN, LINE_MAX, DEFAULT_PREFS.lineSpacing),
       readingWidth: oneOf(saved.readingWidth, [640, 720, 800] as const, DEFAULT_PREFS.readingWidth),
@@ -174,9 +239,11 @@ function readPrefs(): ReaderPrefs {
         READER_FONTS.map((f) => f.id),
         DEFAULT_PREFS.readerFont,
       ),
+      spread: saved.spread !== false,
+      panelPinned: saved.panelPinned === true,
     };
   } catch {
-    return DEFAULT_PREFS;
+    return { ...DEFAULT_PREFS, fontSize: defaultFontSize() };
   }
 }
 
@@ -294,9 +361,16 @@ export function MyProDarkReader({
   const [prefs] = useState<ReaderPrefs>(readPrefs);
   const [theme, setTheme] = useState<ReaderTheme>(prefs.theme);
   const [zoomLevel, setZoomLevel] = useState<number>(100);
-  // The panel slides over the page at every width now, so it starts closed —
-  // reading is the default state of a reader.
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  /** A laptop-width window: the panel docks beside the page, focus mode, shortcuts. */
+  const isDesktop = useMedia(DESKTOP_QUERY);
+  const spreadFits = useMedia(SPREAD_QUERY);
+  // On a phone the panel slides over the page, so it starts closed — reading
+  // is the default state of a reader. On a laptop it sits beside the page
+  // without covering anything, so it comes back however you left it.
+  const [isSidebarOpen, setIsSidebarOpen] = useState(
+    () => prefs.panelPinned && matchesMedia(DESKTOP_QUERY),
+  );
+  const [panelPinned, setPanelPinned] = useState<boolean>(prefs.panelPinned);
   const [sidebarTab, setSidebarTab] = useState<
     "toc" | "thumbnails" | "bookmarks" | "annotations"
   >("toc");
@@ -316,7 +390,16 @@ export function MyProDarkReader({
   // Continuous is the default: one column you scroll top to bottom, pages
   // loading in as you reach them. Paged mode is still a setting.
   const [readingMode, setReadingMode] = useState<ReadingMode>(prefs.readingMode);
+  const [spread, setSpread] = useState<boolean>(prefs.spread);
+  /** Two pages side by side: paged mode, the setting on, and room for both. */
+  const spreadActive = readingMode === "paginated" && spread && spreadFits;
+  /** How far one page turn goes. */
+  const pageStep = spreadActive ? 2 : 1;
   const [isFullscreen, setIsFullscreen] = useState(false);
+  /** Laptop focus mode: the bars leave until the pointer reaches an edge. */
+  const [focusMode, setFocusMode] = useState(false);
+  const [reveal, setReveal] = useState<"top" | "bottom" | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   /** What is being typed in the page box, until Enter or blur commits it. */
   const [pageDraft, setPageDraft] = useState<string | null>(null);
   /** First page shown in the thumbnails panel (24 at a time). */
@@ -564,11 +647,13 @@ export function MyProDarkReader({
 
   // Pages in the canvas: one when paged, the loaded flow when continuous.
   const visiblePages = useMemo(() => {
-    if (readingMode === "paginated") return [currentPage];
+    if (readingMode === "paginated") {
+      return spreadActive && currentPage < totalPages ? [currentPage, currentPage + 1] : [currentPage];
+    }
     const pages: number[] = [];
     for (let p = Math.max(1, flowStart); p <= Math.min(totalPages, flowEnd); p++) pages.push(p);
     return pages.length ? pages : [1];
-  }, [readingMode, currentPage, flowStart, flowEnd, totalPages]);
+  }, [readingMode, spreadActive, currentPage, flowStart, flowEnd, totalPages]);
 
   /** Restart the continuous column at `page` (a jump, not a scroll). */
   const flowTo = useCallback(
@@ -589,53 +674,6 @@ export function MyProDarkReader({
     },
     [readingMode, totalPages],
   );
-
-  // Keyboard navigation (disabled while typing or editing an annotation).
-  // Declared after `flowTo` because it depends on it.
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        editor
-      ) {
-        if (e.key === "Escape" && editor) setEditor(null);
-        return;
-      }
-      // `setCurrentPage` alone only moved the label in continuous mode — and
-      // the scroll observer then put it straight back. `flowTo` actually
-      // turns the page in both modes.
-      if (e.key === "ArrowRight" || e.key === "PageDown") {
-        e.preventDefault();
-        flowTo(Math.min(totalPages, currentPage + 1));
-      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
-        e.preventDefault();
-        flowTo(Math.max(1, currentPage - 1));
-      } else if (e.key === "Escape") {
-        if (moreOpen) setMoreOpen(false);
-        else if (isSettingsOpen) setIsSettingsOpen(false);
-        else if (isSearching) setIsSearching(false);
-        else if (activeMarker) setActiveMarker(null);
-        else if (selection) setSelection(null);
-        else if (isNarrow() && isSidebarOpen) setIsSidebarOpen(false);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [
-    isOpen,
-    totalPages,
-    currentPage,
-    flowTo,
-    isSettingsOpen,
-    isSearching,
-    activeMarker,
-    selection,
-    editor,
-    moreOpen,
-    isSidebarOpen,
-  ]);
 
   /** Prepend a few pages, holding your place: growing upward moves the
    *  content under you, so the scroll position is compensated by hand. */
@@ -677,8 +715,38 @@ export function MyProDarkReader({
   // Remember how this device likes to read, for the next book and the next
   // session.
   useEffect(() => {
-    writePrefs({ theme, fontSize, lineSpacing, readingWidth, ruledPage, readingMode, readerFont });
-  }, [theme, fontSize, lineSpacing, readingWidth, ruledPage, readingMode, readerFont]);
+    writePrefs({
+      theme,
+      fontSize,
+      lineSpacing,
+      readingWidth,
+      ruledPage,
+      readingMode,
+      readerFont,
+      spread,
+      panelPinned,
+    });
+  }, [theme, fontSize, lineSpacing, readingWidth, ruledPage, readingMode, readerFont, spread, panelPinned]);
+
+  // Only a laptop remembers the panel: on a phone it covers the page, so it
+  // must never come back open on its own.
+  useEffect(() => {
+    if (isDesktop) setPanelPinned(isSidebarOpen);
+  }, [isDesktop, isSidebarOpen]);
+
+  // Esc (or the browser's own control) can leave fullscreen without our
+  // button knowing, which left it showing the wrong icon.
+  useEffect(() => {
+    const sync = () => setIsFullscreen(!!document.fullscreenElement);
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+
+  // Focus mode is a laptop affordance; a narrowed window drops it rather
+  // than stranding you without bars.
+  useEffect(() => {
+    if (!isDesktop) setFocusMode(false);
+  }, [isDesktop]);
 
   // A half-typed page number must not outlive the page it was typed against:
   // jumping by the scrubber or the contents left the box showing a number
@@ -953,6 +1021,159 @@ export function MyProDarkReader({
     setPendingScroll(`${hit.page}|${hit.paragraph}|`);
   };
 
+  /** Turn by one page, or by a whole spread when two are showing. */
+  const turnPage = (direction: 1 | -1) =>
+    flowTo(Math.min(totalPages, Math.max(1, currentPage + direction * pageStep)));
+  const atFirstPage = currentPage <= 1;
+  const atLastPage = currentPage + pageStep > totalPages;
+
+  /** Open the panel on `tab`, or close it if that is what it already shows. */
+  const togglePanel = (tab: typeof sidebarTab) => {
+    if (isSidebarOpen && sidebarTab === tab) {
+      setIsSidebarOpen(false);
+      return;
+    }
+    setSidebarTab(tab);
+    setIsSidebarOpen(true);
+  };
+
+  /* ----- Time left ---------------------------------------------------------
+   * Measured from the words actually on the next few pages, not a guess per
+   * page, so a dense textbook and a sparse novel both come out honest. Pages
+   * not extracted yet count for nothing, and with no words at all there is
+   * no estimate rather than a wrong one.
+   * ---------------------------------------------------------------------- */
+  const timeLeft = useMemo(() => {
+    const sample: number[] = [];
+    for (let p = currentPage; p <= Math.min(totalPages, currentPage + 2); p++) {
+      const words = getPageContent(p).paragraphs.reduce((n, text) => n + wordCount(text), 0);
+      if (words > 0) sample.push(words);
+    }
+    if (!sample.length) return null;
+    const perPage = sample.reduce((a, b) => a + b, 0) / sample.length;
+    const nextChapter = tocEntries
+      .map((entry) => entry.page)
+      .filter((page) => page > currentPage)
+      .sort((a, b) => a - b)[0];
+    const chapterPages = (nextChapter ? nextChapter - 1 : totalPages) - currentPage + 1;
+    const bookPages = totalPages - currentPage + 1;
+    const minutes = (pages: number) => Math.max(1, Math.round((pages * perPage) / READING_WPM));
+    return { chapter: minutes(chapterPages), book: minutes(bookPages) };
+  }, [currentPage, totalPages, getPageContent, tocEntries]);
+
+  /* ----- Keyboard ----------------------------------------------------------
+   * Read through a ref, so every key sees this render's bookmarks, panel and
+   * page — an effect closing over them went stale between its re-runs (the
+   * bookmark key toggled against the bookmarks of an earlier render).
+   * ---------------------------------------------------------------------- */
+  const keyHandler = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyHandler.current = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    const typing =
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement ||
+      !!target?.isContentEditable;
+    if (typing || editor) {
+      if (e.key === "Escape" && editor) setEditor(null);
+      return;
+    }
+    // The browser's own find only sees the few pages in the page; this
+    // searches the whole book.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      setIsSearching(true);
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    // `setCurrentPage` alone only moved the label in continuous mode — and
+    // the scroll observer then put it straight back. `flowTo` (via
+    // `turnPage`) actually turns the page in both modes.
+    switch (e.key) {
+      case "ArrowRight":
+      case "PageDown":
+        e.preventDefault();
+        turnPage(1);
+        return;
+      case "ArrowLeft":
+      case "PageUp":
+        e.preventDefault();
+        turnPage(-1);
+        return;
+      case "/":
+        e.preventDefault();
+        setIsSearching(true);
+        return;
+      case "?":
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      case "b":
+      case "B":
+        toggleBookmark();
+        return;
+      case "t":
+      case "T":
+        togglePanel("toc");
+        return;
+      case "n":
+      case "N":
+        togglePanel("annotations");
+        return;
+      case "s":
+      case "S":
+        setIsSettingsOpen((v) => !v);
+        return;
+      case "f":
+      case "F":
+        if (isDesktop) setFocusMode((v) => !v);
+        return;
+      case "+":
+      case "=":
+        setFontSize((s) => Math.min(FONT_MAX, s + 1));
+        return;
+      case "-":
+      case "_":
+        setFontSize((s) => Math.max(FONT_MIN, s - 1));
+        return;
+      case "Escape":
+        if (shortcutsOpen) setShortcutsOpen(false);
+        else if (moreOpen) setMoreOpen(false);
+        else if (isSettingsOpen) setIsSettingsOpen(false);
+        else if (isSearching) setIsSearching(false);
+        else if (activeMarker) setActiveMarker(null);
+        else if (selection) setSelection(null);
+        else if (focusMode) setFocusMode(false);
+        else if (isNarrow() && isSidebarOpen) setIsSidebarOpen(false);
+        return;
+    }
+  };
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => keyHandler.current(e);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen]);
+
+  // Entering focus mode says how to get out of it, once.
+  useEffect(() => {
+    if (focusMode) triggerToast("Focus mode · move to an edge for controls, F or Esc to leave");
+    else setReveal(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusMode]);
+
+  /** In focus mode the bars come back when the pointer reaches their edge. */
+  const onReaderPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!focusMode || event.pointerType !== "mouse") return;
+    const next =
+      event.clientY < 72 ? "top" : event.clientY > window.innerHeight - 110 ? "bottom" : null;
+    // Keep the bar while the pointer is on it, even past the trigger band.
+    const onBar = (event.target as HTMLElement).closest(".reader-top-toolbar, .reader-bottom-dock");
+    if (onBar) return;
+    if (next !== reveal) setReveal(next);
+  };
+
   if (!isOpen) return null;
 
   // Highlight the matching run of a paragraph's text with any highlight annotations.
@@ -1106,8 +1327,11 @@ const key = `${page}-${idx}`;
     // a wall of paragraphs with nothing saying what you were reading.
     const previous = page > 1 ? getPageContent(page - 1) : null;
     const isFirstLoaded = page === visiblePages[0];
+    // In a spread the right-hand page continues the left one, so it only
+    // announces a chapter that actually starts on it.
+    const continuesSpread = spreadActive && page !== visiblePages[0];
     const showHeading =
-      readingMode === "paginated" ||
+      (readingMode === "paginated" && !continuesSpread) ||
       isFirstLoaded ||
       !previous ||
       previous.chapterTitle !== content.chapterTitle;
@@ -1115,7 +1339,9 @@ const key = `${page}-${idx}`;
       <article
         key={page}
         data-sheet-page={page}
-        className={`reader-page-sheet ${theme}`}
+        className={`reader-page-sheet ${theme} ${
+          spreadActive ? (continuesSpread ? "spread-right" : "spread-left") : ""
+        }`}
         style={
           {
             fontSize: `${sheetFontSize.toFixed(2)}px`,
@@ -1216,8 +1442,19 @@ const key = `${page}-${idx}`;
   return (
     <div
       ref={readerContainerRef}
-      className={`mypro-dark-reader ${theme}-theme ${colorMode ? "color-mode" : ""} mode-${readingMode} ${ruledPage ? "ruled" : ""} width-${widthPreset(readingWidth).id}`}
+      className={`mypro-dark-reader ${theme}-theme ${colorMode ? "color-mode" : ""} mode-${readingMode} ${ruledPage ? "ruled" : ""} width-${widthPreset(readingWidth).id} ${
+        isSidebarOpen ? "panel-open" : ""
+      } ${spreadActive ? "spread-on" : ""} ${focusMode ? "focus-mode" : ""} ${
+        reveal ? `reveal-${reveal}` : ""
+      }`}
+      onPointerMove={onReaderPointerMove}
     >
+      {/* How far through the book, as a hairline under the bar — readable
+          at a glance without the dock. */}
+      <div className="reader-progress-line" aria-hidden="true">
+        <span style={{ transform: `scaleX(${progressPercent / 100})` }} />
+      </div>
+
       {/* ================= TOP TOOLBAR ================= */}
       <header className="reader-top-toolbar">
         <div className="toolbar-left">
@@ -1309,9 +1546,10 @@ const key = `${page}-${idx}`;
               </button>
             </div>
           ) : (
-            <button type="button" className="toolbar-pill-button" onClick={() => setIsSearching(true)} title="Search Document">
+            <button type="button" className="toolbar-pill-button" onClick={() => setIsSearching(true)} title="Search the book ( / )">
               <Search size={14} />
               <span>Search</span>
+              <kbd className="toolbar-kbd reader-desktop-only">/</kbd>
             </button>
           )}
         </div>
@@ -1321,7 +1559,9 @@ const key = `${page}-${idx}`;
             type="button"
             className={`toolbar-icon-button ${isSidebarOpen ? "active" : ""}`}
             onClick={() => setIsSidebarOpen((v) => !v)}
-            title="Toggle Sidebar"
+            title="Contents & notes ( T )"
+            aria-label="Contents and notes"
+            aria-pressed={isSidebarOpen}
           >
             <List size={17} />
           </button>
@@ -1329,7 +1569,7 @@ const key = `${page}-${idx}`;
             type="button"
             className={`toolbar-icon-button reader-hide-mobile ${isCurrentPageBookmarked ? "bookmarked" : ""}`}
             onClick={toggleBookmark}
-            title={isCurrentPageBookmarked ? "Remove Bookmark" : "Bookmark this page"}
+            title={isCurrentPageBookmarked ? "Remove bookmark ( B )" : "Bookmark this page ( B )"}
           >
             {isCurrentPageBookmarked ? <BookmarkCheck size={17} /> : <Bookmark size={17} />}
           </button>
@@ -1339,7 +1579,7 @@ const key = `${page}-${idx}`;
               type="button"
               className={`toolbar-icon-button reader-hide-mobile ${isSettingsOpen ? "active" : ""}`}
               onClick={() => setIsSettingsOpen((v) => !v)}
-              title="Reading Settings"
+              title="Reading settings ( S )"
             >
               <SlidersHorizontal size={17} />
             </button>
@@ -1389,6 +1629,30 @@ const key = `${page}-${idx}`;
                       <AlignLeft size={13} /> Continuous
                     </button>
                   </div>
+                  {/* A laptop-only layout: on anything narrower two pages
+                      would each be too thin to read. */}
+                  {spreadFits && (
+                    <button
+                      type="button"
+                      className={`reader-toggle-row reader-spread-toggle ${spreadActive ? "on" : ""}`}
+                      role="switch"
+                      aria-checked={spreadActive}
+                      onClick={() => {
+                        if (spreadActive) {
+                          setSpread(false);
+                        } else {
+                          setSpread(true);
+                          setReadingMode("paginated");
+                        }
+                      }}
+                    >
+                      <span className="reader-toggle-text">
+                        <Columns2 size={14} />
+                        Two pages side by side
+                      </span>
+                      <span className="reader-toggle-switch" aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
 
                 <div className="setting-section">
@@ -1512,9 +1776,29 @@ const key = `${page}-${idx}`;
             type="button"
             className="toolbar-icon-button reader-hide-mobile"
             onClick={toggleFullscreen}
-            title="Toggle Fullscreen"
+            title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
           >
             {isFullscreen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+          </button>
+
+          <button
+            type="button"
+            className={`toolbar-icon-button reader-desktop-only ${focusMode ? "active" : ""}`}
+            onClick={() => setFocusMode((v) => !v)}
+            title="Focus mode ( F )"
+            aria-label="Focus mode"
+            aria-pressed={focusMode}
+          >
+            <Focus size={17} />
+          </button>
+          <button
+            type="button"
+            className={`toolbar-icon-button reader-desktop-only ${shortcutsOpen ? "active" : ""}`}
+            onClick={() => setShortcutsOpen((v) => !v)}
+            title="Keyboard shortcuts ( ? )"
+            aria-label="Keyboard shortcuts"
+          >
+            <Keyboard size={17} />
           </button>
 
           {/* Mobile overflow: secondary controls move here so the header never overflows */}
@@ -1800,8 +2084,8 @@ const key = `${page}-${idx}`;
             <button
               type="button"
               className="canvas-nav-arrow left"
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              disabled={currentPage <= 1}
+              onClick={() => turnPage(-1)}
+              disabled={atFirstPage}
               aria-label="Previous Page"
             >
               <ChevronLeft size={28} />
@@ -1809,8 +2093,13 @@ const key = `${page}-${idx}`;
           )}
 
           <div
-            className={`reader-page-wrapper ${readingMode}`}
-            style={{ maxWidth: widthPreset(readingWidth).measure }}
+            className={`reader-page-wrapper ${readingMode} ${spreadActive ? "spread" : ""}`}
+            style={{
+              // A spread is two columns of the chosen measure and the spine.
+              maxWidth: spreadActive
+                ? widthPreset(readingWidth).measure * 2 + 4
+                : widthPreset(readingWidth).measure,
+            }}
           >
             {readingMode === "continuous" && flowStart > 1 && (
               <button type="button" className="reader-load-earlier" onClick={loadEarlier}>
@@ -1839,8 +2128,8 @@ const key = `${page}-${idx}`;
             <button
               type="button"
               className="canvas-nav-arrow right"
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              disabled={currentPage >= totalPages}
+              onClick={() => turnPage(1)}
+              disabled={atLastPage}
               aria-label="Next Page"
             >
               <ChevronRight size={28} />
@@ -1852,7 +2141,7 @@ const key = `${page}-${idx}`;
       {/* ================= BOTTOM DOCK ================= */}
       <footer className={`reader-bottom-dock glass-card ${dockHidden ? "dock-hidden" : ""}`}>
         <div className="dock-left">
-          <button type="button" className="dock-icon-btn" onClick={() => flowTo(currentPage - 1)} disabled={currentPage <= 1} title="Previous Page">
+          <button type="button" className="dock-icon-btn" onClick={() => turnPage(-1)} disabled={atFirstPage} title="Previous page ( ← )">
             <ChevronLeft size={18} />
           </button>
           <div className="page-indicator-pill">
@@ -1878,9 +2167,12 @@ const key = `${page}-${idx}`;
                 if (!Number.isNaN(val)) flowTo(Math.min(Math.max(1, val), totalPages));
               }}
             />
-            <span className="total-of">of {totalPages}</span>
+            <span className="total-of">
+              {visiblePages.length === 2 && readingMode === "paginated" ? `–${currentPage + 1} ` : ""}
+              of {totalPages}
+            </span>
           </div>
-          <button type="button" className="dock-icon-btn" onClick={() => flowTo(currentPage + 1)} disabled={currentPage >= totalPages} title="Next Page">
+          <button type="button" className="dock-icon-btn" onClick={() => turnPage(1)} disabled={atLastPage} title="Next page ( → )">
             <ChevronRight size={18} />
           </button>
         </div>
@@ -1898,6 +2190,15 @@ const key = `${page}-${idx}`;
             <div className="scrubber-fill" style={{ width: `${progressPercent}%` }} />
           </div>
           <span className="scrubber-percent">{progressPercent}%</span>
+          {timeLeft && (
+            <span
+              className="dock-time-left"
+              title={`About ${formatMinutes(timeLeft.book)} left in the book, at ${READING_WPM} words a minute`}
+            >
+              <Clock size={13} aria-hidden="true" />
+              {formatMinutes(timeLeft.chapter)} left in chapter
+            </span>
+          )}
         </div>
 
         <div className="dock-right">
@@ -2103,6 +2404,46 @@ const key = `${page}-${idx}`;
                 <Trash2 size={13} /> Delete
               </button>
             </div>
+          </div>
+        </>
+      )}
+
+      {/* ================= KEYBOARD SHORTCUTS ================= */}
+      {shortcutsOpen && (
+        <>
+          <div className="reader-shortcuts-backdrop" onClick={() => setShortcutsOpen(false)} />
+          <div
+            className="reader-shortcuts glass-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Keyboard shortcuts"
+          >
+            <div className="reader-shortcuts-head">
+              <div>
+                <span className="section-kicker">READER</span>
+                <h4>Keyboard shortcuts</h4>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => setShortcutsOpen(false)}
+                aria-label="Close"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <ul className="reader-shortcuts-list">
+              {SHORTCUTS.map(({ keys, label }) => (
+                <li key={`${keys.join("+")}-${label}`}>
+                  <span>{label}</span>
+                  <span className="reader-shortcut-keys">
+                    {keys.map((k) => (
+                      <kbd key={k}>{k}</kbd>
+                    ))}
+                  </span>
+                </li>
+              ))}
+            </ul>
           </div>
         </>
       )}
