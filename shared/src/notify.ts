@@ -94,11 +94,12 @@ export function notificationHash(o: OccurrenceLike): string {
  *
  *  - `event`: a calendar or standing reminder — "Snooze 10 min" and "Open".
  *  - `brief`: a generated brief — a single "Read" that opens the assistant.
+ *  - `habit`: a habit nudge (pushed by the laptop) — "Done" and "Open".
  */
-export type NotificationCategory = 'event' | 'brief';
+export type NotificationCategory = 'event' | 'brief' | 'habit';
 
 /** Ids of the buttons inside the categories above. */
-export const NOTIFICATION_ACTIONS = { snooze: 'snooze', open: 'open' } as const;
+export const NOTIFICATION_ACTIONS = { snooze: 'snooze', open: 'open', done: 'done' } as const;
 
 /** How long "Snooze" pushes a reminder back. */
 export const SNOOZE_MINUTES = 10;
@@ -117,4 +118,47 @@ export function notificationLabel(o: Pick<OccurrenceLike, 'action_type' | 'kind'
 /** Which button set a moment gets. */
 export function notificationCategoryFor(o: Pick<OccurrenceLike, 'action_type'>): NotificationCategory {
   return o.action_type === 'report' ? 'brief' : 'event';
+}
+
+/**
+ * How a notification *pushed* by the laptop is presented, by its `kind`: the
+ * same button set and header label the phone gives its own armed copy, so a
+ * reminder looks and acts the same however it arrived (Phase 30.2).
+ *
+ * Deliberately narrow: only kinds whose buttons are known to work get any.
+ * Everything else arrives exactly as before, with no buttons.
+ *
+ * backend-local cannot import this package; `push.service.ts` carries the
+ * same table (`pushPresentation`) and its test pins the two together.
+ */
+export function pushPresentation(
+  kind: string | null | undefined,
+): { categoryId?: NotificationCategory; label?: string } {
+  if (kind === 'habit_nudge') return { categoryId: 'habit', label: 'Habit' };
+  if (kind === 'reminder') return { categoryId: 'event', label: 'Reminder' };
+  return {};
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The route a habit nudge's "Done" opens: `habits?done=<id>&date=<day>`. The
+ * web app marks that habit done for that day and drops the query. Both values
+ * come from a push payload, so anything malformed just opens Habits — never a
+ * route built from unchecked text.
+ */
+export function habitDoneHash(habitId: unknown, date: unknown): string {
+  if (typeof habitId !== 'string' || !UUID_RE.test(habitId)) return 'habits';
+  if (typeof date !== 'string' || !DATE_RE.test(date)) return 'habits';
+  return `habits?${new URLSearchParams({ done: habitId, date }).toString()}`;
+}
+
+/** The web side of {@link habitDoneHash}: the request in a hash query, if valid. */
+export function parseHabitDone(query: string): { habitId: string; date: string } | null {
+  const params = new URLSearchParams(query);
+  const habitId = params.get('done');
+  const date = params.get('date');
+  if (!habitId || !UUID_RE.test(habitId) || !date || !DATE_RE.test(date)) return null;
+  return { habitId, date };
 }

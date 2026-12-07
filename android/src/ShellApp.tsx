@@ -22,6 +22,7 @@ import { client } from './lib/client';
 import {
   clearDeviceForSignOut,
   fireTestNotification,
+  habitDoneRoute,
   handleNotificationAction,
   notificationStatus,
   requestPermissionOrOpenSettings,
@@ -213,11 +214,13 @@ function Shell() {
   // `notificationHash`) and stored on it, so here we just open it.
   const handledLaunch = useRef<string | null>(null);
   useEffect(() => {
-    // "Snooze" is handled on the spot and stays on the current screen; a body
-    // tap, "Open" or "Read brief" goes to the notification's route.
+    // "Snooze" is handled on the spot and stays on the current screen; a habit
+    // nudge's "Done" opens Habits with the day to log; a body tap, "Open" or
+    // "Read brief" goes to the notification's route.
     const routeResponse = async (response: Notifications.NotificationResponse) => {
       if (await handleNotificationAction(response)) return;
-      openHash(hashOf(response));
+      const done = await habitDoneRoute(response);
+      openHash(done ?? hashOf(response));
     };
     void Notifications.getLastNotificationResponseAsync().then((response) => {
       const id = response?.notification.request.identifier ?? null;

@@ -111,6 +111,106 @@
   cursor: pointer;
 }
 
+/* The note after a notification's "Done" (Phase 30.2). Shaped like the
+   orbs: a ringed mark that takes the habit's colour when the day counted,
+   and a hairline underneath that runs down while the note is up. */
+.habit-done-note {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 18px;
+  padding: 12px 6px 12px 12px;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--h-line-strong);
+  background: var(--h-surface);
+  animation: h-pop 220ms ease-out;
+  transition:
+    border-color 1000ms ease,
+    background-color 1000ms ease;
+}
+.habit-done-note.positive {
+  border-color: var(--hc-line);
+  background: color-mix(in srgb, var(--hc) 5%, var(--h-surface));
+}
+.habit-done-note::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--hc) 45%, transparent);
+  transform-origin: left;
+  animation: h-note-run 8000ms linear forwards;
+}
+.habit-done-note:not(.positive)::after {
+  background: rgba(255, 255, 255, 0.16);
+}
+@keyframes h-note-run {
+  to { transform: scaleX(0); }
+}
+.habit-done-note-mark {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.13);
+  background: var(--h-surface-2);
+  color: rgba(255, 255, 255, 0.7);
+  transition:
+    border-color 1000ms ease,
+    color 1000ms ease,
+    background-color 1000ms ease;
+}
+.habit-done-note.positive .habit-done-note-mark {
+  border-color: color-mix(in srgb, var(--hc) 70%, transparent);
+  background: color-mix(in srgb, var(--hc) 8%, var(--h-surface));
+  color: var(--hc);
+}
+.habit-done-note-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.habit-done-note-text strong {
+  font-family: var(--font-heading);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #ffffff;
+  overflow-wrap: anywhere;
+}
+.habit-done-note-text span {
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--h-muted);
+}
+.habit-done-note-close {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--h-muted);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.habit-done-note-close:hover,
+.habit-done-note-close:focus-visible {
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
 /* ---- Orb strip ------------------------------------------------------ */
 
 .habit-strip {
@@ -1539,7 +1639,11 @@
   .hsheet,
   .hsheet-backdrop,
   .habits-skeleton i,
-  .hcoach-skeleton i {
+  .hcoach-skeleton i,
+  .habit-done-note {
     animation: none;
+  }
+  .habit-done-note::after {
+    display: none;
   }
 }

@@ -193,6 +193,9 @@ export class HabitReminderService {
         body: text.body,
         deeplink: '/habits',
         kind: 'habit_nudge',
+        // For the phone's "Done" button: which habit, and the day it is for
+        // (the server refuses any day but today, so a stale tap is harmless).
+        data: { habit_id: nudge.habit.id, date: nudge.today },
       });
       sent++;
     }

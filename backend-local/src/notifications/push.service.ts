@@ -19,6 +19,12 @@ export interface NotifyPayload {
    * is not pushed a second copy. Absent → push everywhere.
    */
   localCopy?: { dueAt: Date; scheduleUpdatedAt: Date };
+  /**
+   * Extra string fields carried to the phone with the push, for its buttons
+   * (a habit nudge's "Done" needs the habit and the day). Not stored on the
+   * notifications row, and never overrides `id`, `deeplink` or `kind`.
+   */
+  data?: Record<string, string>;
 }
 
 interface DeviceRow {
@@ -63,6 +69,20 @@ const PUSH_TIMEOUT_MS = 10_000;
  */
 function channelForKind(kind?: string): 'reminders' | 'briefs' {
   return kind && kind.startsWith('brief') ? 'briefs' : 'reminders';
+}
+
+/**
+ * The buttons (`categoryId`, registered on the phone in
+ * android/src/lib/notifications.ts) and header label (`subtitle`) a push gets,
+ * by kind — the same as the phone gives its own armed copy (Phase 30.2).
+ * Mirrors shared `pushPresentation` (this package cannot import
+ * `@mypro/shared`); `test/push-presentation.test.ts` pins the table. Only kinds
+ * whose buttons work are listed: everything else arrives with none, as before.
+ */
+export function pushPresentation(kind?: string | null): { categoryId?: string; subtitle?: string } {
+  if (kind === 'habit_nudge') return { categoryId: 'habit', subtitle: 'Habit' };
+  if (kind === 'reminder') return { categoryId: 'event', subtitle: 'Reminder' };
+  return {};
 }
 
 /**
@@ -302,7 +322,9 @@ export class PushService {
           // A reminder that cannot be delivered within a day is stale.
           ttl: 60 * 60 * 24,
           channelId: channelForKind(payload.kind),
+          ...pushPresentation(payload.kind),
           data: {
+            ...(payload.data ?? {}),
             id: notificationId,
             deeplink: payload.deeplink ?? null,
             kind: payload.kind ?? null,

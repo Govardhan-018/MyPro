@@ -5,6 +5,10 @@ import {
   hashFromDeeplink,
   notificationLabel,
   notificationCategoryFor,
+  pushPresentation,
+  habitDoneHash,
+  parseHabitDone,
+  NOTIFICATION_ACTIONS,
 } from './notify';
 import type { ScheduleOccurrence } from './types';
 
@@ -101,5 +105,40 @@ describe('notificationLabel / notificationCategoryFor (how it looks)', () => {
   it('labels a standing schedule as a reminder', () => {
     expect(notificationLabel(occ({ kind: 'schedule' }))).toBe('Reminder');
     expect(notificationLabel(occ({}))).toBe('Reminder');
+  });
+});
+
+describe('Phase 30.2 — pushed notifications and the habit "Done" button', () => {
+  const ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+
+  it('gives pushes the same buttons and label as the phone’s own copy, and nothing else any', () => {
+    expect(pushPresentation('habit_nudge')).toEqual({ categoryId: 'habit', label: 'Habit' });
+    expect(pushPresentation('reminder')).toEqual({ categoryId: 'event', label: 'Reminder' });
+    for (const kind of ['schedule', 'schedule_result', 'pulse:email', 'assistant', '', null, undefined]) {
+      expect(pushPresentation(kind)).toEqual({});
+    }
+    expect(NOTIFICATION_ACTIONS.done).toBe('done');
+  });
+
+  it('builds the Done route only from a well-formed id and date', () => {
+    expect(habitDoneHash(ID, '2026-12-07')).toBe(`habits?done=${ID}&date=2026-12-07`);
+    expect(habitDoneHash('not-an-id', '2026-12-07')).toBe('habits');
+    expect(habitDoneHash(`${ID}&evil=1`, '2026-12-07')).toBe('habits');
+    expect(habitDoneHash(ID, '7 Dec')).toBe('habits');
+    expect(habitDoneHash(undefined, undefined)).toBe('habits');
+    expect(habitDoneHash(42, '2026-12-07')).toBe('habits');
+  });
+
+  it('reads the request back on the web, rejecting anything malformed', () => {
+    const query = habitDoneHash(ID, '2026-12-07').split('?')[1];
+    expect(parseHabitDone(query)).toEqual({ habitId: ID, date: '2026-12-07' });
+    expect(parseHabitDone(`habit=${ID}`)).toBeNull();
+    expect(parseHabitDone(`done=${ID}`)).toBeNull();
+    expect(parseHabitDone(`done=x&date=2026-12-07`)).toBeNull();
+    expect(parseHabitDone('')).toBeNull();
+  });
+
+  it('a habit push tapped on its body still opens Habits', () => {
+    expect(hashFromDeeplink('/habits')).toBe('habits');
   });
 });

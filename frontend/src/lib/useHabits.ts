@@ -24,11 +24,25 @@ export interface HabitsState {
   reload: () => Promise<void>;
   /** The new done-state, or null when it failed (and was rolled back). */
   toggleToday: (id: string) => Promise<boolean | null>;
+  /**
+   * Log a habit done for `date` — the notification "Done" button. Never
+   * un-logs: an already-done day is left alone. Call it once the list has
+   * loaded, so `today` is the server's.
+   */
+  markDone: (id: string, date: string) => Promise<MarkDoneResult>;
   create: (input: HabitInput) => Promise<HabitRow>;
   update: (id: string, patch: Partial<HabitInput>) => Promise<HabitRow>;
   remove: (id: string) => Promise<void>;
   clearError: () => void;
 }
+
+/**
+ * What `markDone` did: `done` (logged now), `already` (it was), `stale` (the
+ * day it was for is not today — past days are locked), `missing` (no such
+ * habit, e.g. archived since), or `failed` (the request failed; `error` says
+ * why).
+ */
+export type MarkDoneResult = 'done' | 'already' | 'stale' | 'missing' | 'failed';
 
 const message = (err: unknown) =>
   err instanceof ApiError || err instanceof Error ? err.message : 'Something went wrong';
@@ -102,15 +116,14 @@ export function useHabits(): HabitsState {
   }, []);
 
   /**
-   * Optimistic: the ring, streak and bar move the instant the swipe lands,
-   * and settle to the server's answer (or roll back) when it replies.
+   * Write one day's state for a habit. Optimistic: the ring, streak and bar
+   * move the instant the swipe lands, and settle to the server's answer (or
+   * roll back) when it replies. `stale` when the server refused the day (it
+   * rolled over), `failed` for any other error.
    */
-  const toggleToday = useCallback(
-    async (id: string): Promise<boolean | null> => {
-      const day = todayRef.current;
-      const before = habits.find((h) => h.id === id);
-      if (!before) return null;
-      const done = !before.logs.includes(day);
+  const setDayDone = useCallback(
+    async (before: HabitRow, day: string, done: boolean): Promise<'ok' | 'stale' | 'failed'> => {
+      const id = before.id;
       const optimistic: HabitRow = {
         ...before,
         logs: done ? [...before.logs, day].sort() : before.logs.filter((d) => d !== day),
@@ -120,16 +133,16 @@ export function useHabits(): HabitsState {
       try {
         const res = await api.habits.toggleToday(id, { date: day, done });
         put(res.habit, res.today);
-        return done;
+        return 'ok';
       } catch (err) {
         put(before);
         if (err instanceof ApiError && err.status === 403) {
           setError('A new day has started — your habits are refreshed for today.');
           void reload();
-        } else {
-          setError(message(err));
+          return 'stale';
         }
-        return null;
+        setError(message(err));
+        return 'failed';
       } finally {
         setBusy((s) => {
           const next = new Set(s);
@@ -138,7 +151,32 @@ export function useHabits(): HabitsState {
         });
       }
     },
-    [habits, put, reload],
+    [put, reload],
+  );
+
+  const toggleToday = useCallback(
+    async (id: string): Promise<boolean | null> => {
+      const day = todayRef.current;
+      const before = habits.find((h) => h.id === id);
+      if (!before) return null;
+      const done = !before.logs.includes(day);
+      return (await setDayDone(before, day, done)) === 'ok' ? done : null;
+    },
+    [habits, setDayDone],
+  );
+
+  const markDone = useCallback(
+    async (id: string, date: string): Promise<MarkDoneResult> => {
+      const before = habits.find((h) => h.id === id);
+      if (!before) return 'missing';
+      // Only today can be written; the server would refuse anything else.
+      if (date !== todayRef.current) return 'stale';
+      if (before.logs.includes(date)) return 'already';
+      // An explicit `done: true`, so a repeat can never flip it back off.
+      const result = await setDayDone(before, date, true);
+      return result === 'ok' ? 'done' : result;
+    },
+    [habits, setDayDone],
   );
 
   const create = useCallback(
@@ -174,6 +212,7 @@ export function useHabits(): HabitsState {
     busy,
     reload,
     toggleToday,
+    markDone,
     create,
     update,
     remove,

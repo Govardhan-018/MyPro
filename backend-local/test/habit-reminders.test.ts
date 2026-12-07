@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
-import { pickNudges, nudgeText, type ReminderHabit } from '../src/habits/habit-reminder.service';
+import { HabitReminderService, pickNudges, nudgeText, type ReminderHabit } from '../src/habits/habit-reminder.service';
 
 /**
  * Habit reminders (migration 0027). Once a day, at the user's local time,
@@ -79,5 +79,46 @@ describe('pickNudges', () => {
     const text = nudgeText(n);
     expect(text.title).toBe('Habit nudge: Time for Morning Walk');
     expect(text.body).toMatch(/streak ends tonight/);
+  });
+});
+
+describe('the sweep — what a nudge sends (Phase 30.2)', () => {
+  /** A database holding one ripe habit, and a push that records what it is given. */
+  function harness() {
+    const ok = (data: unknown) => ({ data, error: null });
+    const chain = (final: unknown) => {
+      const c: Record<string, unknown> = {};
+      for (const m of ['select', 'eq', 'not', 'in', 'gte', 'or', 'update']) c[m] = () => c;
+      c.limit = async () => final;
+      c.then = (resolve: (v: unknown) => void) => resolve(final);
+      return c;
+    };
+    const admin = {
+      from(table: string) {
+        if (table === 'habits') {
+          // The read, then the claim (update … select) — both answer "this one".
+          return chain(ok([{ ...base, reminder_enabled: true, archived: false }]));
+        }
+        if (table === 'profiles') return chain(ok([{ user_id: 'u1', timezone: 'Asia/Kolkata' }]));
+        if (table === 'habit_logs') return chain(ok([]));
+        throw new Error(`unexpected table ${table}`);
+      },
+    };
+    const sent: { userId: string; payload: Record<string, unknown> }[] = [];
+    const push = { send: async (userId: string, payload: Record<string, unknown>) => (sent.push({ userId, payload }), 'n1') };
+    const service = new HabitReminderService({ admin } as never, push as never);
+    return { service, sent };
+  }
+
+  it('carries the habit and the local day for the phone’s "Done" button', async () => {
+    const { service, sent } = harness();
+    const count = await (service as unknown as { sweep(now: Date): Promise<number> }).sweep(at0715);
+    expect(count).toBe(1);
+    expect(sent[0].userId).toBe('u1');
+    expect(sent[0].payload).toMatchObject({
+      kind: 'habit_nudge',
+      deeplink: '/habits',
+      data: { habit_id: 'h1', date: '2026-11-30' },
+    });
   });
 });

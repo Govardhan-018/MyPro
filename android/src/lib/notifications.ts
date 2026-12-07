@@ -26,6 +26,7 @@ import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import {
+  habitDoneHash,
   notificationCategoryFor,
   notificationChannelFor,
   notificationHash,
@@ -146,6 +147,13 @@ const CATEGORIES: Record<NotificationCategory, Notifications.NotificationAction[
   brief: [
     { identifier: NOTIFICATION_ACTIONS.open, buttonTitle: 'Read brief', options: { opensAppToForeground: true } },
   ],
+  // A habit nudge, pushed by the laptop. "Done" opens the app on Habits and
+  // the web logs it — the server is the one that decides it counts, and it
+  // refuses any day but today, so a tap on yesterday's nudge changes nothing.
+  habit: [
+    { identifier: NOTIFICATION_ACTIONS.done, buttonTitle: 'Done', options: { opensAppToForeground: true } },
+    { identifier: NOTIFICATION_ACTIONS.open, buttonTitle: 'Open', options: { opensAppToForeground: true } },
+  ],
 };
 
 let categoriesReady: Promise<void> | null = null;
@@ -198,6 +206,22 @@ export async function handleNotificationAction(
     // Nothing useful to show from here; the reminder was at least seen.
   }
   return true;
+}
+
+/**
+ * The route a habit nudge's "Done" should open, or null for any other press.
+ * Clears the notification first — it has been answered — then hands back
+ * `habits?done=<id>&date=<day>` (shared `habitDoneHash`), which the web turns
+ * into a logged day. A payload without a valid habit id just opens Habits.
+ */
+export async function habitDoneRoute(
+  response: Notifications.NotificationResponse,
+): Promise<string | null> {
+  if (response.actionIdentifier !== NOTIFICATION_ACTIONS.done) return null;
+  const { request } = response.notification;
+  await Notifications.dismissNotificationAsync(request.identifier).catch(() => undefined);
+  const data = (request.content.data ?? {}) as { habit_id?: unknown; date?: unknown };
+  return habitDoneHash(data.habit_id, data.date);
 }
 
 /**

@@ -1,5 +1,7 @@
 /**
- * Habits — `#habits` is the list, `#habits?habit=<id>` a habit's page.
+ * Habits — `#habits` is the list, `#habits?habit=<id>` a habit's page, and
+ * `#habits?done=<id>&date=<day>` a notification's "Done" (Phase 30.2): the
+ * list, with that day logged and a short note saying so.
  *
  * Opening a habit *pushes* a history entry (the rest of the app replaces), so
  * the phone's back gesture returns to the list rather than leaving Habits.
@@ -12,9 +14,10 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
-import { Plus } from "lucide-react";
+import { CalendarX2, Check, CheckCheck, CircleSlash, CloudOff, Plus, X } from "lucide-react";
 import { summarizeHabit, type HabitInput, type HabitRow, type HabitSummary } from "@mypro/shared";
-import { useHabits } from "../../lib/useHabits";
+import { useHabits, type MarkDoneResult } from "../../lib/useHabits";
+import { doneNoticeText } from "./doneNotice";
 import { HabitSwipeBar } from "./HabitSwipeBar";
 import { HabitSheet } from "./HabitSheet";
 import { HabitDetail } from "./HabitDetail";
@@ -48,7 +51,20 @@ function scrollToTop(el: HTMLElement | null) {
   window.scrollTo(0, 0);
 }
 
-export function HabitsView({ focusHabit }: { focusHabit?: string }) {
+/** How long the note after a notification's "Done" stays up. */
+const NOTICE_MS = 8000;
+
+export function HabitsView({
+  focusHabit,
+  markDone,
+  focusToken,
+}: {
+  focusHabit?: string;
+  /** A notification's "Done": log this habit for this day. */
+  markDone?: { habitId: string; date: string };
+  /** Changes with every hash parse, so the same link twice is two requests. */
+  focusToken?: number;
+}) {
   const habits = useHabits();
   const rootRef = useRef<HTMLDivElement>(null);
   const [sheet, setSheet] = useState<{ open: boolean; habit: HabitRow | null }>({ open: false, habit: null });
@@ -101,6 +117,39 @@ export function HabitsView({ focusHabit }: { focusHabit?: string }) {
   useEffect(() => {
     scrollToTop(rootRef.current);
   }, [focusHabit]);
+
+  // ---- A notification's "Done" -------------------------------------
+  // Once the list has loaded (so "today" is the server's), log the day — at
+  // most once per link: the guard is keyed on the parse, and the query is
+  // dropped from the address straight away so a reload cannot repeat it.
+  const [notice, setNotice] = useState<{ kind: MarkDoneResult; habitId: string; date: string } | null>(
+    null,
+  );
+  const handledDone = useRef<string | null>(null);
+  const { loading, configured, error: loadError, markDone: logDone, clearError } = habits;
+  const loadFailed = Boolean(loadError) && habits.habits.length === 0;
+  useEffect(() => {
+    if (!markDone || loading || !configured) return;
+    const key = `${markDone.habitId}|${markDone.date}|${focusToken ?? 0}`;
+    if (handledDone.current === key) return;
+    handledDone.current = key;
+    setHabitHash(null);
+    const { habitId, date } = markDone;
+    if (loadFailed) {
+      setNotice({ kind: "failed", habitId, date });
+      return;
+    }
+    void logDone(habitId, date).then((kind) => {
+      // The note says it better than the raw error would.
+      if (kind === "failed" || kind === "stale") clearError();
+      setNotice({ kind, habitId, date });
+    });
+  }, [markDone, focusToken, loading, configured, loadFailed, logDone, clearError]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   const open = useCallback((id: string) => setHabitHash(id), []);
   const back = useCallback(() => {
@@ -201,6 +250,15 @@ export function HabitsView({ focusHabit }: { focusHabit?: string }) {
             ×
           </button>
         </div>
+      )}
+      {notice && (
+        <DoneNote
+          notice={notice}
+          habit={byId.get(notice.habitId)}
+          summary={summaries.get(notice.habitId)}
+          today={habits.today}
+          onDismiss={() => setNotice(null)}
+        />
       )}
       {focusHabit && !selected && !habits.loading && (
         <div className="data-banner" role="status">
@@ -305,6 +363,51 @@ export function HabitsView({ focusHabit }: { focusHabit?: string }) {
       )}
 
       {sheetEl}
+    </div>
+  );
+}
+
+const NOTE_ICON: Record<MarkDoneResult, typeof Check> = {
+  done: Check,
+  already: CheckCheck,
+  stale: CalendarX2,
+  missing: CircleSlash,
+  failed: CloudOff,
+};
+
+/** The note after a notification's "Done": in the habit's colour when it counted. */
+function DoneNote({
+  notice,
+  habit,
+  summary,
+  today,
+  onDismiss,
+}: {
+  notice: { kind: MarkDoneResult; date: string };
+  habit: HabitRow | undefined;
+  summary: HabitSummary | undefined;
+  today: string;
+  onDismiss: () => void;
+}) {
+  const text = doneNoticeText(notice.kind, habit?.title, summary, notice.date, today);
+  const Icon = NOTE_ICON[notice.kind];
+  return (
+    <div
+      className={`habit-done-note${text.positive ? " positive" : ""}`}
+      data-accent={habit?.accent_color ?? "none"}
+      role="status"
+      aria-live="polite"
+    >
+      <span className="habit-done-note-mark" aria-hidden="true">
+        <Icon size={18} strokeWidth={text.positive ? 2.6 : 2} />
+      </span>
+      <span className="habit-done-note-text">
+        <strong>{text.title}</strong>
+        <span>{text.detail}</span>
+      </span>
+      <button type="button" className="habit-done-note-close" onClick={onDismiss} aria-label="Dismiss">
+        <X size={16} strokeWidth={2.2} />
+      </button>
     </div>
   );
 }

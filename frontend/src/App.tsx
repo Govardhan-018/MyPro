@@ -73,6 +73,7 @@ import { BookOptionsModal } from "./components/library/BookOptionsModal";
 import { StorageSyncView } from "./components/settings/StorageSyncView";
 import { SchedulesView } from "./components/schedules/SchedulesView";
 import { HabitsView } from "./components/habits/HabitsView";
+import { parseHabitDone } from "@mypro/shared";
 import { NotificationToasts } from "./components/NotificationToasts";
 import { characterInitial } from "./components/assistant/CharacterPanel";
 import { Markdown } from "./components/assistant/Markdown";
@@ -214,6 +215,8 @@ export interface DeepLinkFocus {
   at?: string;
   /** `#habits?habit=<id>` — a habit's own page. */
   habit?: string;
+  /** `#habits?done=<id>&date=<day>` — a habit nudge's "Done" (Phase 30.2). */
+  done?: { habitId: string; date: string };
   token: number;
 }
 
@@ -225,6 +228,7 @@ function focusFromHash(token: number): DeepLinkFocus {
     event: params.get("event") ?? undefined,
     at: params.get("at") ?? undefined,
     habit: params.get("habit") ?? undefined,
+    done: parseHabitDone(query) ?? undefined,
     token,
   };
 }
@@ -4095,7 +4099,7 @@ function AppShell({
       // deep link (the hashchange below) has just set its focus — keep it.
       if (!options?.keepFocus) {
         setDeepLinkFocus((prev) =>
-          prev.event || prev.at || prev.habit ? { token: prev.token + 1 } : prev,
+          prev.event || prev.at || prev.habit || prev.done ? { token: prev.token + 1 } : prev,
         );
       }
     }
@@ -4440,7 +4444,13 @@ function AppShell({
     if (displayedView === "today")
       return <TodayView navigate={navigate} items={libraryItems} onOpenMedia={openMedia} />;
     if (displayedView === "calendar") return <CalendarView focus={deepLinkFocus} />;
-    if (displayedView === "habits") return <HabitsView focusHabit={deepLinkFocus.habit} />;
+    if (displayedView === "habits") return (
+        <HabitsView
+          focusHabit={deepLinkFocus.habit}
+          markDone={deepLinkFocus.done}
+          focusToken={deepLinkFocus.token}
+        />
+      );
     if (displayedView === "library")
       return (
         <LibraryView
