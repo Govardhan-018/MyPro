@@ -14,6 +14,7 @@ import { ResearchService } from '../research/research.service';
 import { budgetFor, EFFORT_MODES, resolveEffort, type EffortBudget } from '../agent/effort';
 import { env } from '../config/env';
 import { InterestProfileService } from '../profile/interest-profile.service';
+import { buildReaderAskPrompt, type ReaderAskInput } from './reader-ask';
 
 interface CompanionMemory {
   facts: { key: string; value: string }[];
@@ -510,6 +511,28 @@ export class AssistantService {
       targetId: conversation.id,
     });
     return { ok: true, mode };
+  }
+
+  /**
+   * "Ask AI" from the reader: one tool-free answer about a passage, outside
+   * the conversation (see reader-ask.ts for why). Your chat model and
+   * temperature setting apply; thinking is kept low so the budget goes to the
+   * answer, and a dead primary still falls back down LLM_FALLBACK_MODEL.
+   */
+  async readerAsk(user: AuthUser, input: ReaderAskInput): Promise<{ answer: string }> {
+    const settings = (await this.settings(user)) as { model?: string | null };
+    const { system, user: question } = buildReaderAskPrompt(input);
+    const res = await this.llm.generate({
+      model: settings.model || env().ASSISTANT_MODEL,
+      temperature: 0.4,
+      maxTokens: 1400,
+      reasoningEffort: 'low',
+      system,
+      messages: [{ role: 'user', text: question }],
+    });
+    const answer = res.text.trim();
+    if (!answer) throw new BadRequestException('The model returned no answer. Try again.');
+    return { answer };
   }
 
   /** Plain generation with no tools — used by render for briefs/reports. */

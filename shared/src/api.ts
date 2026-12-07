@@ -1,5 +1,6 @@
 import type { EnvConfig } from './platform';
 import type { RealtimeConfig } from './realtime';
+import type { ReadingSessionRow } from './readingStats';
 import type { Auth } from './auth';
 import { assertAgentConfigured, assertApiConfigured } from './env';
 import type {
@@ -51,6 +52,19 @@ export class AgentOfflineError extends Error {
 }
 
 type Query = Record<string, string | number | boolean | undefined>;
+
+/** What the reader sends with "Ask AI" (backend-local `reader-ask.ts`). */
+export interface ReaderAskRequest {
+  action: 'explain' | 'summarize' | 'define' | 'ask';
+  passage: string;
+  /** Required for `ask`. */
+  question?: string;
+  book: { title: string; creator?: string };
+  chapter?: string;
+  page?: number;
+  /** The paragraph around the selection. */
+  context?: string;
+}
 
 /** What `/gmail/status` reports. */
 export interface GmailOAuthStatus {
@@ -285,6 +299,9 @@ export function createApi(
 
       readingSession: (itemId: string, body: Record<string, unknown>) =>
         post(`/library/${itemId}/reading-sessions`, body),
+      /** Your reading sessions over the last `days` (1–400), oldest first (Phase 14.4). */
+      recentSessions: (days = 120) =>
+        get<ReadingSessionRow[]>('/reading/sessions', { days }),
       listeningSession: (itemId: string, body: Record<string, unknown>) =>
         post(`/library/${itemId}/listening-sessions`, body),
     },
@@ -471,6 +488,12 @@ export function createApi(
         agentPatch<AssistantSettingsRow>('/assistant/settings', body),
       persona: () => agentGet<Record<string, unknown>>('/assistant/persona'),
       updatePersona: (body: Record<string, unknown>) => agentPatch('/assistant/persona', body),
+      /**
+       * "Ask AI" on a passage in the reader: one answer, outside the chat, so
+       * reading questions do not fill the conversation (Phase 14.5).
+       */
+      readerAsk: (body: ReaderAskRequest) =>
+        agentPost<{ answer: string }>('/assistant/reader/ask', body),
     },
 
     /** Things the companion watches for you (Phase 20.6). Render-owned, so

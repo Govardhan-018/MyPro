@@ -12,6 +12,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
   Columns2,
   Copy,
   FileText,
@@ -28,6 +29,7 @@ import {
   Plus,
   Quote,
   Search,
+  Send,
   SlidersHorizontal,
   StickyNote,
   Tag,
@@ -55,8 +57,12 @@ import {
   creativeActToc,
   type BookPageContent,
 } from "../../data/sampleReadingData";
-import { chapterAt } from "@mypro/shared";
+import { chapterAt, type ReaderAskRequest } from "@mypro/shared";
 import { usePdfText } from "../../lib/usePdfText";
+import { api, AgentOfflineError, forgetAgentBase } from "../../lib/api";
+import { Markdown } from "../assistant/Markdown";
+import { annotationsToMarkdown, exportFileName } from "../../lib/annotationExport";
+import { inShell } from "../../lib/shell";
 
 interface MyProDarkReaderProps {
   book: LibraryItem;
@@ -72,6 +78,12 @@ interface MyProDarkReaderProps {
     annotations: Annotation[],
   ) => void;
   colorMode?: boolean;
+  /**
+   * Open on this paragraph rather than the remembered page — a library-wide
+   * search result (Phase 14.1). The query carries over into the in-book
+   * search so the next match is one key away.
+   */
+  openAt?: { page: number; paragraph: number; query?: string } | null;
 }
 
 type AnnFilter = "All" | AnnotationKind | "bookmark";
@@ -142,6 +154,37 @@ function formatMinutes(minutes: number): string {
 }
 
 const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
+
+/** The quick questions "Ask AI" offers before you type your own. */
+const ASK_ACTIONS: { id: Exclude<ReaderAskRequest["action"], "ask">; label: string }[] = [
+  { id: "explain", label: "Explain" },
+  { id: "summarize", label: "Summarize" },
+  { id: "define", label: "Define" },
+];
+const ASK_LABEL: Record<ReaderAskRequest["action"], string> = {
+  explain: "Explanation",
+  summarize: "Summary",
+  define: "Definition",
+  ask: "Answer",
+};
+
+/** One "Ask AI" exchange about a selected passage. */
+interface AskState {
+  passage: string;
+  page: number;
+  paragraph: number;
+  /** The paragraph the selection sits in. */
+  context?: string;
+  chapter?: string;
+  question: string;
+  /** What the shown answer (or the pending request) was for. */
+  action?: ReaderAskRequest["action"];
+  loading: boolean;
+  answer?: string;
+  error?: string;
+  /** Set once the answer is filed as a note, so it is not filed twice. */
+  saved?: boolean;
+}
 
 /** Every shortcut, for the `?` sheet. One list, so the sheet cannot drift from the handler. */
 const SHORTCUTS: { keys: string[]; label: string }[] = [
@@ -345,6 +388,7 @@ export function MyProDarkReader({
   onClose,
   onSaveProgress,
   colorMode = false,
+  openAt = null,
 }: MyProDarkReaderProps) {
   // Real PDF text (Roadmap Phase 10). Extraction runs on whichever device
   // holds the file; every other device reads the JSON it produced. The sample
@@ -420,6 +464,10 @@ export function MyProDarkReader({
     y: number;
   } | null>(null);
   const [highlightPicker, setHighlightPicker] = useState(false);
+  /** The "Ask AI" panel, when open. */
+  const [ask, setAsk] = useState<AskState | null>(null);
+  /** Ignores an answer that arrives after its panel was closed or re-asked. */
+  const askSeq = useRef(0);
 
   // Open annotation editor (compact popover / mobile bottom-sheet).
   const [editor, setEditor] = useState<{
@@ -910,6 +958,124 @@ export function MyProDarkReader({
     window.getSelection()?.removeAllRanges();
   };
 
+  /* ----- Ask AI ------------------------------------------------------------
+   * The selected passage, the paragraph around it and where it sits in the
+   * book go to the agent's reader endpoint — one answer, not a chat turn.
+   * -------------------------------------------------------------------- */
+  const openAsk = () => {
+    if (!selection) return;
+    const context = getPageContent(selection.page).paragraphs[selection.paragraph];
+    askSeq.current += 1;
+    setAsk({
+      passage: selection.text,
+      page: selection.page,
+      paragraph: selection.paragraph,
+      context,
+      chapter: chapterForPage(selection.page),
+      question: "",
+      loading: false,
+    });
+    setSelection(null);
+    window.getSelection()?.removeAllRanges();
+  };
+
+  const runAsk = async (action: ReaderAskRequest["action"]) => {
+    if (!ask || ask.loading) return;
+    const question = ask.question.trim();
+    if (action === "ask" && !question) return;
+    const seq = ++askSeq.current;
+    setAsk({ ...ask, action, loading: true, answer: undefined, error: undefined, saved: false });
+    try {
+      const { answer } = await api.assistant.readerAsk({
+        action,
+        passage: ask.passage.slice(0, 4000),
+        ...(action === "ask" ? { question: question.slice(0, 1000) } : {}),
+        book: {
+          title: book.title.slice(0, 300),
+          ...(book.creator ? { creator: book.creator.slice(0, 200) } : {}),
+        },
+        ...(ask.chapter ? { chapter: ask.chapter.slice(0, 300) } : {}),
+        page: ask.page,
+        ...(ask.context ? { context: ask.context.slice(0, 6000) } : {}),
+      });
+      if (seq !== askSeq.current) return;
+      setAsk((cur) => (cur ? { ...cur, loading: false, answer } : cur));
+    } catch (caught) {
+      if (seq !== askSeq.current) return;
+      let error = caught instanceof Error ? caught.message : "Something went wrong.";
+      if (caught instanceof AgentOfflineError) {
+        // Look the agent up afresh next time, as the chat does.
+        forgetAgentBase();
+        error = "Your assistant is offline right now, so it can’t answer. Try again in a minute.";
+      } else if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        error = "You’re offline. Ask AI needs a connection.";
+      }
+      setAsk((cur) => (cur ? { ...cur, loading: false, error } : cur));
+    }
+  };
+
+  const closeAsk = () => {
+    askSeq.current += 1;
+    setAsk(null);
+  };
+
+  /** File the answer as a note on the passage, where the sidebar can find it. */
+  const saveAskAsNote = () => {
+    if (!ask?.answer || ask.saved) return;
+    createAnnotation({
+      kind: "note",
+      page: ask.page,
+      paragraph: ask.paragraph,
+      anchorText: ask.passage,
+      title: `AI · ${ASK_LABEL[ask.action ?? "explain"]}${
+        ask.action === "ask" && ask.question.trim() ? `: ${ask.question.trim().slice(0, 80)}` : ""
+      }`,
+      body: ask.answer,
+      tags: ["ai"],
+    });
+    setAsk({ ...ask, saved: true });
+    triggerToast(`Saved as a note on page ${ask.page}`);
+  };
+
+  const copyAskAnswer = () => {
+    if (!ask?.answer) return;
+    navigator.clipboard?.writeText(ask.answer).catch(() => {});
+    triggerToast("Answer copied");
+  };
+
+  /* ----- Export ------------------------------------------------------- */
+  const exportMarkdown = () =>
+    annotationsToMarkdown(
+      { title: book.title, creator: book.creator || undefined },
+      annotations,
+      bookmarks,
+      { chapterFor: chapterForPage },
+    );
+
+  const copyExport = () => {
+    if (!navigator.clipboard) {
+      triggerToast("Copying isn’t available here");
+      return;
+    }
+    navigator.clipboard
+      .writeText(exportMarkdown())
+      .then(() => triggerToast("Notes copied as Markdown"))
+      .catch(() => triggerToast("Couldn’t copy — try Download"));
+  };
+
+  /** A browser download; the Android shell's WebView cannot save blobs. */
+  const downloadExport = () => {
+    const url = URL.createObjectURL(new Blob([exportMarkdown()], { type: "text/markdown;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = exportFileName(book.title);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    triggerToast("Notes downloaded");
+  };
+
   const copyQuote = (a: Annotation) => {
     navigator.clipboard?.writeText(`“${a.anchorText}” — ${book.title}, p.${a.page}`).catch(() => {});
     triggerToast("Quote copied");
@@ -1011,6 +1177,43 @@ export function MyProDarkReader({
     return hits;
   }, [searchQuery, totalPages, getPageContent]);
 
+  /* ----- Opened from a library search result -----------------------------
+   * Waits for that page's text (cached, so it is quick), then scrolls to the
+   * paragraph and leaves the query in the in-book search. */
+  const openAtDone = useRef(false);
+  useEffect(() => {
+    if (!openAt || openAtDone.current || !isOpen || !pdfText) return;
+    const extracted = pdfText.page(openAt.page);
+    if (!extracted) {
+      void pdfText.ensure(openAt.page);
+      return;
+    }
+    openAtDone.current = true;
+    const loaded =
+      readingMode === "continuous" && openAt.page >= flowStart && openAt.page <= flowEnd;
+    if (openAt.page !== currentPage || !loaded) flowTo(openAt.page);
+    setPendingScroll(`${openAt.page}|${openAt.paragraph}|`);
+    if (openAt.query) {
+      setSearchQuery(openAt.query);
+      // The input takes focus when shown; on a phone that would throw up the
+      // keyboard over the very passage you came to read.
+      if (!isNarrow()) setIsSearching(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openAt, isOpen, pdfText, pdfRevision]);
+
+  // Line the match counter up with the hit you arrived at.
+  const alignedSearch = useRef(false);
+  useEffect(() => {
+    if (!openAt || alignedSearch.current || !openAtDone.current || !searchHits.length) return;
+    const at = searchHits.findIndex(
+      (hit) => hit.page === openAt.page && hit.paragraph === openAt.paragraph,
+    );
+    if (at === -1) return;
+    alignedSearch.current = true;
+    setSearchIndex(at);
+  }, [openAt, searchHits]);
+
   const goToHit = (index: number) => {
     const hit = searchHits[index];
     if (!hit) return;
@@ -1076,6 +1279,7 @@ export function MyProDarkReader({
       !!target?.isContentEditable;
     if (typing || editor) {
       if (e.key === "Escape" && editor) setEditor(null);
+      else if (e.key === "Escape" && ask) closeAsk();
       return;
     }
     // The browser's own find only sees the few pages in the page; this
@@ -1139,6 +1343,7 @@ export function MyProDarkReader({
         return;
       case "Escape":
         if (shortcutsOpen) setShortcutsOpen(false);
+        else if (ask) closeAsk();
         else if (moreOpen) setMoreOpen(false);
         else if (isSettingsOpen) setIsSettingsOpen(false);
         else if (isSearching) setIsSearching(false);
@@ -2014,6 +2219,19 @@ const key = `${page}-${idx}`;
                     );
                   })}
                 </div>
+                {(annotations.length > 0 || bookmarks.length > 0) && (
+                  <div className="annotations-export-row">
+                    <span>Export all as Markdown</span>
+                    <button type="button" onClick={copyExport} title="Copy every highlight, note and bookmark">
+                      <Copy size={12} /> Copy
+                    </button>
+                    {!inShell && (
+                      <button type="button" onClick={downloadExport} title="Save as a .md file">
+                        <Download size={12} /> .md
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div className="annotations-sort-row">
                   <span>Sort</span>
                   <select value={annSort} onChange={(e) => setAnnSort(e.target.value as AnnSort)}>
@@ -2255,7 +2473,7 @@ const key = `${page}-${idx}`;
                 <HelpCircle size={15} />
                 <span>Question</span>
               </button>
-              <button onClick={() => triggerToast("Ask AI is a design prototype in this build")} title="Ask AI">
+              <button onClick={openAsk} title="Ask AI about this passage">
                 <Sparkles size={15} />
                 <span>Ask AI</span>
               </button>
@@ -2405,6 +2623,100 @@ const key = `${page}-${idx}`;
               </button>
             </div>
           </div>
+        </>
+      )}
+
+      {/* ================= ASK AI ================= */}
+      {ask && (
+        <>
+          <div className="reader-ask-backdrop" onClick={closeAsk} />
+          <section className="reader-ask glass-card" role="dialog" aria-label="Ask AI about this passage">
+            <div className="reader-ask-head">
+              <span className="reader-ask-badge" aria-hidden="true">
+                <Sparkles size={13} />
+              </span>
+              <div className="reader-ask-title">
+                <strong>Ask AI</strong>
+                <span>
+                  Page {ask.page}
+                  {ask.chapter ? ` · ${ask.chapter}` : ""}
+                </span>
+              </div>
+              <button type="button" className="icon-button" onClick={closeAsk} aria-label="Close">
+                <X size={15} />
+              </button>
+            </div>
+
+            <blockquote className="reader-ask-passage">“{ask.passage}”</blockquote>
+
+            <div className="reader-ask-actions" role="group" aria-label="Quick questions">
+              {ASK_ACTIONS.map(({ id, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={ask.action === id ? "active" : ""}
+                  onClick={() => runAsk(id)}
+                  disabled={ask.loading}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <form
+              className="reader-ask-input"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runAsk("ask");
+              }}
+            >
+              <input
+                value={ask.question}
+                maxLength={1000}
+                placeholder="Ask your own question…"
+                aria-label="Your question about this passage"
+                onChange={(e) => setAsk({ ...ask, question: e.target.value })}
+              />
+              <button
+                type="submit"
+                aria-label="Ask"
+                disabled={ask.loading || !ask.question.trim()}
+              >
+                <Send size={14} />
+              </button>
+            </form>
+
+            {(ask.loading || ask.answer || ask.error) && (
+              <div className="reader-ask-result" aria-live="polite">
+                {ask.loading ? (
+                  <span className="reader-ask-thinking">
+                    <Loading variant="inline" size={14} />
+                    Thinking about this passage…
+                  </span>
+                ) : ask.error ? (
+                  <p className="reader-ask-error" role="alert">
+                    {ask.error}
+                  </p>
+                ) : (
+                  <>
+                    <span className="reader-ask-kicker">{ASK_LABEL[ask.action ?? "explain"]}</span>
+                    <div className="reader-ask-answer">
+                      <Markdown text={ask.answer ?? ""} />
+                    </div>
+                    <div className="reader-ask-footer">
+                      <button type="button" onClick={copyAskAnswer}>
+                        <Copy size={13} /> Copy
+                      </button>
+                      <button type="button" onClick={saveAskAsNote} disabled={ask.saved}>
+                        {ask.saved ? <Check size={13} /> : <StickyNote size={13} />}
+                        {ask.saved ? "Saved" : "Save as note"}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
         </>
       )}
 

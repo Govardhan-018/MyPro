@@ -221,7 +221,7 @@ function Shell() {
     };
     void Notifications.getLastNotificationResponseAsync().then((response) => {
       const id = response?.notification.request.identifier ?? null;
-      if (!id || handledLaunch.current === id) return;
+      if (!response || !id || handledLaunch.current === id) return;
       handledLaunch.current = id;
       void routeResponse(response);
     });

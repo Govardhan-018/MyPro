@@ -223,6 +223,7 @@ client.
 | POST | `/assistant/clear` | `{ mode: 'wipe' \| 'archive' }` |
 | GET/PATCH | `/assistant/settings` | context window, model, temperature, auto-send flag |
 | GET/PATCH | `/assistant/persona` | name, tone, charter, check-in time, proactivity |
+| POST | `/assistant/reader/ask` | `readerAsk` — the reader's **Ask AI** on a selected passage: `action: explain\|summarize\|define\|ask`, the passage (≤4000), the paragraph around it, book/chapter/page. One stateless call (no conversation, no memory, no tools); zod `safeParse` → 400 with the first issue (`reader-ask.ts`) |
 
 Client calls are in `shared/src/api.ts` under `api.assistant.*` (`agentGet` /
 `agentPost` / `agentPatch` — these resolve the agent base from `node_status`;
@@ -709,6 +710,7 @@ The LLM is invoked from **nine** places. Only the first offers tools.
 | 5 | `SchedulerService.refreshEpisode` | no | 6-hourly cron, ≥16 new messages | logs, skips |
 | 6 | `PulseService.compose` | no | a candidate clears the gates | hardcoded `plain()` sentence |
 | 7 | `EmailInsightsService.summarise` | no | 10-min cron, 8 messages/pass | row stays unsummarised, retried next pass |
+| 8 | `AssistantService.readerAsk` | no | `POST /assistant/reader/ask` (the reader's Ask AI) | throws to the client; the reader shows the error, and "your assistant is offline" when the agent is unreachable |
 
 Every non-chat call site degrades to something useful rather than failing,
 which is the house rule: Groq's free tier is rate-limited and a 429 must never

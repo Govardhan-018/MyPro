@@ -1,5 +1,6 @@
 import {
-  Body, Controller, Delete, Get, Injectable, Module, Param, Patch, Post, UseGuards,
+  BadRequestException, Body, Controller, Delete, Get, Injectable, Module, Param, Patch, Post,
+  Query, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
 import { patchOf } from '../common/zod-patch';
@@ -46,6 +47,16 @@ const sessionInput = z.object({
   end_seconds: z.number().int().optional(),
   notes: z.string().max(5000).optional(),
 });
+
+/**
+ * How far back `GET /reading/sessions` looks (Phase 14.4). Bounded both
+ * ways: the stats need a few weeks, and an unbounded window is a full-table
+ * read on every Library visit. Exported for tests.
+ */
+export const sessionsWindow = z.coerce.number().int().min(1).max(400).default(120);
+
+/** The most rows one stats read returns — years of daily reading. */
+export const SESSIONS_LIMIT = 5000;
 
 /**
  * Insert a row; if it carries an id that already exists (a retried offline
@@ -169,6 +180,25 @@ export class ReaderService {
     return insertOnce(db, table, { ...input, user_id: user.id, library_item_id: itemId });
   }
 
+  /**
+   * Your reading sessions over the last `days`, oldest first — the raw
+   * material for the Library's reading stats. Aggregated on the client
+   * (shared `computeReadingStats`), which knows the device's time zone and
+   * already holds the book titles, so nothing is duplicated here.
+   */
+  async recentSessions(user: AuthUser, days: number, now = new Date()) {
+    const db = this.supabase.forUser(user.token);
+    const since = new Date(now.getTime() - days * 86_400_000).toISOString();
+    return many(
+      await db
+        .from('reading_sessions')
+        .select('id, library_item_id, started_at, ended_at, start_page, end_page')
+        .gte('started_at', since)
+        .order('started_at', { ascending: true })
+        .limit(SESSIONS_LIMIT),
+    );
+  }
+
   // ---- knowledge (derived, never duplicated) ----
   async knowledge(user: AuthUser) {
     const db = this.supabase.forUser(user.token);
@@ -265,6 +295,13 @@ export class ReaderController {
   @Get('knowledge')
   knowledge(@CurrentUser() user: AuthUser) {
     return this.reader.knowledge(user);
+  }
+
+  @Get('reading/sessions')
+  readingSessions(@CurrentUser() user: AuthUser, @Query('days') days?: string) {
+    const parsed = sessionsWindow.safeParse(days === undefined || days === '' ? undefined : days);
+    if (!parsed.success) throw new BadRequestException('days must be a whole number from 1 to 400');
+    return this.reader.recentSessions(user, parsed.data);
   }
 }
 

@@ -754,6 +754,8 @@ channels: `push | telegram | email | in_app`. Full field table in `backend/READM
     PATCH accepts `position_at` (when the device recorded the position): an older one than
     `*_details.position_updated_at` (0023) is ignored — newest position wins across devices
     /:id/annotations  /:id/bookmarks  /:id/reading-sessions  /:id/listening-sessions
+/api/v1/reading/sessions?days=           GET           (every book's sittings in the last `days` (1–400, default 120),
+                                                       oldest first, capped at 5000 — the web's reading stats, Phase 14.4)
     (creates accept a client `id` uuid; a retried create returns the existing row — offline outbox)
     /:id/pdf-text/upload-url|url|confirm POST/GET/POST (signed URLs, brokered)
 /api/v1/collections                      GET/POST/PATCH/DELETE  (+ /items/:id)

@@ -87,6 +87,8 @@ import {
   SwipeNotificationCard,
 } from "./components/notifications/NotificationCard";
 import { BookCover } from "./components/library/BookCover";
+import { ReadingStats } from "./components/library/ReadingStats";
+import { BookTextSearch, type ReaderJump } from "./components/library/BookTextSearch";
 import { ConcentricRings } from "./components/ui/ConcentricRings";
 import {
   ActiveFilterChips,
@@ -1731,6 +1733,7 @@ const emptyAddForm = {
 function LibraryView({
   items: libraryItems,
   onOpenMedia,
+  onOpenBookAt,
   onCreateItem,
   onRemoveItem,
   loading,
@@ -1739,6 +1742,8 @@ function LibraryView({
 }: {
   items: LibraryItem[];
   onOpenMedia: (item: LibraryItem) => void;
+  /** Open a book's reader on a paragraph — a search-inside-books result. */
+  onOpenBookAt?: (item: LibraryItem, jump: ReaderJump) => void;
   onCreateItem: (item: LibraryItem) => Promise<LibraryItem>;
   onRemoveItem: (item: LibraryItem) => Promise<void>;
   loading: boolean;
@@ -2034,6 +2039,9 @@ function LibraryView({
         </div>
         <ActiveFilterChips facets={libraryFacets} value={filters} defaults={LIBRARY_DEFAULTS} onChange={setFilters} />
       </div>
+      {showSearch && onOpenBookAt && (!(filters.format ?? []).length || (filters.format ?? []).includes("Books")) && (
+        <BookTextSearch items={libraryItems} query={query} onOpenAt={onOpenBookAt} />
+      )}
       <FilterSheet
         open={filterOpen}
         title="Filter library"
@@ -2197,6 +2205,8 @@ function LibraryView({
       </div>
 
       <LibraryRings items={libraryItems} />
+      {/* Web only: the Android app (the same web app in a shell) leaves it out. */}
+      {!inShell && <ReadingStats items={libraryItems} />}
 
       {showAdd && (
         <div className="modal-backdrop" onMouseDown={closeAdd}>
@@ -4045,6 +4055,8 @@ function AppShell({
   const readerSync = useReaderSync(libraryConfigured);
   const enrichedReaderId = useRef<string | null>(null);
   const [reader, setReader] = useState<LibraryItem | null>(null);
+  /** Where the open reader starts, when it came from a search result. */
+  const [readerJump, setReaderJump] = useState<ReaderJump | null>(null);
   const [player, setPlayer] = useState<LibraryItem | null>(null);
   // Whether the podcast player shows full-screen or as the persistent mini bar.
   const [playerExpanded, setPlayerExpanded] = useState(true);
@@ -4293,6 +4305,14 @@ function AppShell({
     [navigate, openReader, openPodcast],
   );
 
+  const openBookAt = useCallback(
+    (item: LibraryItem, jump: ReaderJump) => {
+      setReaderJump(jump);
+      void openReader({ ...item, currentPage: jump.page });
+    },
+    [openReader],
+  );
+
   const jumpToSource = useCallback(
     (title: string, page: number) => {
       const item = libraryItems.find((entry) => entry.title === title);
@@ -4492,6 +4512,7 @@ function AppShell({
         <LibraryView
           items={libraryItems}
           onOpenMedia={openMedia}
+          onOpenBookAt={openBookAt}
           onCreateItem={createLibraryItem}
           onRemoveItem={removeLibraryItem}
           loading={libraryLoading}
@@ -4769,7 +4790,11 @@ function AppShell({
           book={reader}
           isOpen
           colorMode={colorMode}
-          onClose={() => setReader(null)}
+          openAt={readerJump}
+          onClose={() => {
+            setReader(null);
+            setReaderJump(null);
+          }}
           onSaveProgress={saveReaderProgress}
         />
       )}

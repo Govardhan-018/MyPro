@@ -1,4 +1,13 @@
-import { Body, Controller, Get, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Patch,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
 import {
   AssistantService,
@@ -7,6 +16,7 @@ import {
   sendMessageInput,
   settingsInput,
 } from './assistant.service';
+import { readerAskInput } from './reader-ask';
 
 /**
  * The whole assistant lives here on the laptop: the continuous chat
@@ -33,6 +43,17 @@ export class AssistantController {
   send(@CurrentUser() user: AuthUser, @Body() body: unknown) {
     const { content, mode } = sendMessageInput.parse(body);
     return this.assistant.send(user, content, mode);
+  }
+
+  /** "Ask AI" on a passage in the reader — an answer, not a chat turn. */
+  @Post('reader/ask')
+  readerAsk(@CurrentUser() user: AuthUser, @Body() body: unknown) {
+    // A bad body is the client's mistake: 400 with the reason, not a 500.
+    const parsed = readerAskInput.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.issues[0]?.message ?? 'Invalid request');
+    }
+    return this.assistant.readerAsk(user, parsed.data);
   }
 
   /**

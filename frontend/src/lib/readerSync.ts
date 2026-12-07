@@ -111,9 +111,12 @@ export function useReaderSync(configured: boolean): ReaderSync {
   const server = useRef<ServerState | null>(null);
   const snap = useRef<ReaderSnapshot | null>(null);
   const startedAt = useRef<string>('');
+  /** The page the session opened on — the first snapshot after `begin`. */
+  const startPage = useRef<number | null>(null);
 
   const begin = useCallback((itemId: string) => {
     startedAt.current = new Date().toISOString();
+    startPage.current = null;
     server.current = { itemId, annotationIds: new Set(), bookmarkIdByPage: new Map() };
     snap.current = null;
   }, []);
@@ -130,6 +133,9 @@ export function useReaderSync(configured: boolean): ReaderSync {
   );
 
   const snapshot = useCallback((next: ReaderSnapshot) => {
+    // Pages read in a sitting is end − start; without the start, the stats
+    // had to guess from the previous session (Phase 14.4).
+    if (startPage.current === null && next.currentPage > 0) startPage.current = next.currentPage;
     snap.current = next;
   }, []);
 
@@ -199,6 +205,7 @@ export function useReaderSync(configured: boolean): ReaderSync {
           id: uuid(),
           started_at: started || new Date().toISOString(),
           ended_at: new Date().toISOString(),
+          ...(startPage.current !== null ? { start_page: startPage.current } : {}),
           ...(latest ? { end_page: latest.currentPage } : {}),
         },
       });

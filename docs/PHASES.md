@@ -85,7 +85,7 @@ never a second implementation.
 | 11 | The clock | web/app · local | ✅ done |
 | 12 | Ground under the agent | local | ✅ 12.1–12.4 done (12.2 live-model scoring still manual) |
 | 13 | The phone as main surface | web/app | 🟡 shell cutover built; 13.2 offline reading built (library + books + reading sync); 13.11 mobile UI overhaul built; device-proof + delete (ANDROID_UPGRADE §3) left |
-| 14 | Everything you read, searchable | all | ⬜ |
+| 14 | Everything you read, searchable | all | 🟡 14.1 search inside books + 14.4 reading stats (web) built; 14.2 transcripts, 14.3 agent tools, listening stats left |
 | 15 | One operational picture | render · local | 🟡 15.1 done with Phase 7 |
 | 16 | A companion that initiates | local | ✅ built (16.1–16.4); live behaviour unproven |
 | 17 | The seam | all | ⬜ |
@@ -657,20 +657,53 @@ the native screens.
   the reader); the panel's tab icons were squeezed to 4.5px dots by their
   flex column (all widths); the fullscreen icon went stale when Esc left
   fullscreen.
+- ✅ **13.15** The reader's Ask AI and notes export (Dec 2026). **Ask AI**
+  was a toast that said "coming soon". Select text → Ask AI opens a panel
+  (a bottom sheet on a phone, a card beside the page from 768px) with
+  Explain · Summarize · Define · Ask a question; it calls the agent's
+  `POST /assistant/reader/ask` with the passage, its paragraph, the book,
+  chapter and page (`backend-local/src/assistant/reader-ask.ts`, stateless,
+  the user's model setting). The answer renders as Markdown, can be copied or
+  **saved as a note** on that passage (`AI · Explanation`, tagged `ai`), and a
+  stale answer never lands on a newer question. Agent offline → it says so.
+  **Export** in the Notes panel: every highlight, note and bookmark as
+  Markdown, grouped by chapter in page order (`lib/annotationExport.ts`) —
+  Copy, or a `.md` download on the web (hidden in the Android shell, where a
+  download has nowhere to go).
 
-### ⬜ Phase 14 — Everything you read, searchable
+### 🟡 Phase 14 — Everything you read, searchable
 **Goal: ask "what have I read about attention?" and get an answer out of your
 own books and episodes.** The extraction is done and the data sits unused.
 
-- **14.1** Full-text search across extracted pages, using the structure
-  already captured so results are readable
+- ✅ **14.1** Full-text search across extracted pages (Dec 2026). The
+  library's search box now also searches **inside every book**: an "Inside
+  your books" panel under the toolbar, results grouped by book (most matches
+  first) with the chapter from the captured outline (or the page's own
+  heading), the page, and a two-line excerpt in the reading face with the
+  match marked. A result opens the reader **on that paragraph** (`openAt`)
+  with the query left in the in-book search, its counter on the hit you
+  chose. Runs on the device over the extracted text the reader already
+  caches (`lib/librarySearch.ts`, pure: case, accents and curly quotes fold;
+  one hit per paragraph; the folded text keeps the original's indices so the
+  excerpt is the real text). A book never opened here is fetched once from
+  the cloud copy another device extracted; one never opened anywhere, or only
+  partly read in, is named under the results rather than silently missed.
 - **14.2** Podcast transcripts, generated on **LOCAL** with a local Whisper
   build — free, no API, and only needs the laptop awake, which is exactly what
   Phase 11's drain loop is for
 - **14.3** Give the agent eyes here: `search_library_text`, `summarize_book`,
   `what_did_i_learn`
-- **14.4** Reading and listening stats from the session tables already
-  collecting them
+- ✅ **14.4** Reading stats (Dec 2026; listening stats left). A "Your
+  reading" card under the library's progress rings — **web only** (the
+  Android shell leaves it out): the streak (alive through yesterday, "read a
+  little today" when it is at risk) and the longest, minutes today and this
+  week, pages this week, a 14-day bar chart with a per-day tooltip and a
+  screen-reader table, and per book a pace with a finish date. Pure maths in
+  `shared/src/readingStats.ts` (a sitting left open is capped at 180 min, one
+  under 20s ignored; pages need a start, so older sittings borrow the previous
+  one's end in the same book; no pace without two reading days in the last
+  14). Data from the new `GET /reading/sessions?days=`; the web reader now
+  records `start_page` too, as the native reader always did.
 
 ### ⬜ Phase 15 — One operational picture
 **Goal: the assistant can answer "what do I owe people this week" from real
