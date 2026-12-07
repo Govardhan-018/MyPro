@@ -1,6 +1,7 @@
 import type { EnvConfig } from './platform';
 import type { RealtimeConfig } from './realtime';
 import type { ReadingSessionRow } from './readingStats';
+import type { ListeningSessionRow } from './periodStats';
 import type { Auth } from './auth';
 import { assertAgentConfigured, assertApiConfigured } from './env';
 import type {
@@ -304,6 +305,9 @@ export function createApi(
         get<ReadingSessionRow[]>('/reading/sessions', { days }),
       listeningSession: (itemId: string, body: Record<string, unknown>) =>
         post(`/library/${itemId}/listening-sessions`, body),
+      /** Your listening sessions over the last `days` (1–400), oldest first. */
+      recentListening: (days = 120) =>
+        get<ListeningSessionRow[]>('/listening/sessions', { days }),
     },
 
     /**

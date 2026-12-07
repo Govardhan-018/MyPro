@@ -1,17 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Flame } from "lucide-react";
-import {
-  computeReadingStats,
-  type ReadingSessionRow,
-  type StatsBook,
-} from "@mypro/shared";
-import { api } from "../../lib/api";
-import { isApiConfigured } from "../../lib/env";
-import { outbox } from "../../lib/outbox";
+import { computeReadingStats, type StatsBook } from "@mypro/shared";
+import { useLibrarySessions } from "../../lib/useLibrarySessions";
 import type { LibraryItem } from "../../types/library";
-
-/** How far back the stats read sessions — enough for the longest streak to mean something. */
-const WINDOW_DAYS = 120;
 
 function minutesLabel(minutes: number): string {
   const m = Math.round(minutes);
@@ -39,30 +30,8 @@ function timeZone(): string | undefined {
  * no backend or the sessions can't be fetched.
  */
 export function ReadingStats({ items }: { items: LibraryItem[] }) {
-  const [sessions, setSessions] = useState<ReadingSessionRow[] | null>(null);
-  const [version, setVersion] = useState(0);
-
-  // A finished sitting reaches the server through the outbox — refresh then.
-  useEffect(() => {
-    if (!isApiConfigured) return;
-    return outbox.onApplied((op) => {
-      if (op.kind === "session" && op.table === "reading") setVersion((v) => v + 1);
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!isApiConfigured) return;
-    let live = true;
-    api.reader
-      .recentSessions(WINDOW_DAYS)
-      .then((rows) => live && setSessions(rows))
-      .catch(() => {
-        // Offline or the server is down: keep whatever was shown, add nothing.
-      });
-    return () => {
-      live = false;
-    };
-  }, [version]);
+  // Shared with the progress card; offline keeps whatever was last shown.
+  const { reading: sessions } = useLibrarySessions();
 
   const books = useMemo<StatsBook[]>(
     () =>

@@ -85,7 +85,7 @@ never a second implementation.
 | 11 | The clock | web/app · local | ✅ done |
 | 12 | Ground under the agent | local | ✅ 12.1–12.4 done (12.2 live-model scoring still manual) |
 | 13 | The phone as main surface | web/app | 🟡 shell cutover built; 13.2 offline reading built (library + books + reading sync); 13.11 mobile UI overhaul built; device-proof + delete (ANDROID_UPGRADE §3) left |
-| 14 | Everything you read, searchable | all | 🟡 14.1 search inside books + 14.4 reading stats (web) built; 14.2 transcripts, 14.3 agent tools, listening stats left |
+| 14 | Everything you read, searchable | all | 🟡 14.1 search inside books + 14.4 stats (web reading card; week/month/overall progress, listening sessions recorded) built; 14.2 transcripts, 14.3 agent tools left |
 | 15 | One operational picture | render · local | 🟡 15.1 done with Phase 7 |
 | 16 | A companion that initiates | local | ✅ built (16.1–16.4); live behaviour unproven |
 | 17 | The seam | all | ⬜ |
@@ -693,7 +693,7 @@ own books and episodes.** The extraction is done and the data sits unused.
   Phase 11's drain loop is for
 - **14.3** Give the agent eyes here: `search_library_text`, `summarize_book`,
   `what_did_i_learn`
-- ✅ **14.4** Reading stats (Dec 2026; listening stats left). A "Your
+- ✅ **14.4** Reading and listening stats (Dec 2026). A "Your
   reading" card under the library's progress rings — **web only** (the
   Android shell leaves it out): the streak (alive through yesterday, "read a
   little today" when it is at risk) and the longest, minutes today and this
@@ -704,6 +704,19 @@ own books and episodes.** The extraction is done and the data sits unused.
   one's end in the same book; no pace without two reading days in the last
   14). Data from the new `GET /reading/sessions?days=`; the web reader now
   records `start_page` too, as the native reader always did.
+  **Week · Month · Overall** on the progress card (Dec 2026, app and web):
+  Overall is the card as it was (and the default); Week (Monday–Sunday) and
+  Month (calendar) show the same four rings for that period — opened,
+  finished (a sitting that reached the last page / an episode's end: the
+  library keeps no finish date), pages read, time listened — each ring
+  filling as you catch up with the last period, "last week N" under each
+  number, active days in the middle. Pure maths in `shared/src/periodStats.ts`
+  on the same sitting rules as the streak (`readingSittings`). **Listening
+  sessions are now recorded:** `listening_sessions` existed from the first
+  schema but nothing wrote it; the web player now logs each play → pause
+  stretch through the outbox (`lib/listeningLog.ts`), read back by the new
+  `GET /listening/sessions?days=`. Both stats cards share one fetch
+  (`lib/useLibrarySessions.ts`).
 
 ### ⬜ Phase 15 — One operational picture
 **Goal: the assistant can answer "what do I owe people this week" from real

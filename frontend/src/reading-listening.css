@@ -7284,3 +7284,65 @@ button.learning-thumbnail {
 .mypro-dark-reader .reader-inline-search:focus-within {
   border-color: rgba(255, 255, 255, 0.22);
 }
+
+/* ── Progress card: Week · Month · Overall ──────────────────────────────── */
+.library-rings-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+.library-rings-switch {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.library-rings-switch button {
+  min-width: 62px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 200ms ease, color 200ms ease;
+}
+.library-rings-switch button:hover:not(.selected) {
+  color: rgba(255, 255, 255, 0.85);
+}
+.library-rings-switch button.selected {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+.color-mode .library-rings-switch button.selected {
+  background: rgba(182, 154, 245, 0.2);
+  box-shadow: inset 0 0 0 1px rgba(182, 154, 245, 0.35);
+}
+.library-rings-switch button:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.7);
+  outline-offset: 1px;
+}
+.library-rings-top + h2 {
+  margin-top: 10px;
+}
+@media (max-width: 760px) {
+  .library-rings-switch button {
+    min-width: 0;
+    height: 34px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+}
+/* "last month 1h 30m" is longer than a phone tile; wrap it rather than cut it. */
+.library-rings-legend .library-rings-detail {
+  white-space: normal;
+}

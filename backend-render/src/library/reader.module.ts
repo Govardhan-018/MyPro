@@ -199,6 +199,21 @@ export class ReaderService {
     );
   }
 
+  /** Your listening sessions over the last `days`, oldest first — the
+   *  Library's week/month "Listened" ring. Same bounds as reading. */
+  async recentListening(user: AuthUser, days: number, now = new Date()) {
+    const db = this.supabase.forUser(user.token);
+    const since = new Date(now.getTime() - days * 86_400_000).toISOString();
+    return many(
+      await db
+        .from('listening_sessions')
+        .select('id, library_item_id, started_at, ended_at, start_seconds, end_seconds')
+        .gte('started_at', since)
+        .order('started_at', { ascending: true })
+        .limit(SESSIONS_LIMIT),
+    );
+  }
+
   // ---- knowledge (derived, never duplicated) ----
   async knowledge(user: AuthUser) {
     const db = this.supabase.forUser(user.token);
@@ -302,6 +317,13 @@ export class ReaderController {
     const parsed = sessionsWindow.safeParse(days === undefined || days === '' ? undefined : days);
     if (!parsed.success) throw new BadRequestException('days must be a whole number from 1 to 400');
     return this.reader.recentSessions(user, parsed.data);
+  }
+
+  @Get('listening/sessions')
+  listeningSessions(@CurrentUser() user: AuthUser, @Query('days') days?: string) {
+    const parsed = sessionsWindow.safeParse(days === undefined || days === '' ? undefined : days);
+    if (!parsed.success) throw new BadRequestException('days must be a whole number from 1 to 400');
+    return this.reader.recentListening(user, parsed.data);
   }
 }
 

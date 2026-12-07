@@ -27,6 +27,7 @@ import type { LibraryItem, NoteItem } from "../../types/library";
 import { extractVideoId } from "../../lib/youtube";
 import { useYouTubePlayer } from "../../lib/useYouTubePlayer";
 import { useMediaSession } from "../../lib/useMediaSession";
+import { useListeningLog } from "../../lib/listeningLog";
 import { api } from "../../lib/api";
 import { isApiConfigured } from "../../lib/env";
 
@@ -154,6 +155,8 @@ export function MyProPodcastPlayer({
   const currentTime = totalDuration
     ? Math.min(playback.currentTime, totalDuration)
     : playback.currentTime;
+  // Each stretch of playback becomes a listening session (week/month stats).
+  useListeningLog(podcast.id, isPlaying, currentTime);
 
   // Depend on the callbacks, not on `playback`: that object changes identity
   // every time the position ticks, which re-applied the rate and re-ran

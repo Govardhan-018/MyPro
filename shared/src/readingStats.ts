@@ -97,6 +97,57 @@ export function addDays(key: string, n: number): string {
 const daysBetween = (from: string, to: string) =>
   Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS);
 
+/** One reading session, as the stats count it. */
+export interface Sitting {
+  itemId: string;
+  /** The day it started, in the stats' time zone. */
+  day: string;
+  /** Pages read in it (0 when unknown or a skip back). */
+  pages: number;
+  /** Minutes, capped; 0 for one too short (or too broken) to count. */
+  minutes: number;
+  endPage: number | null;
+}
+
+/**
+ * Every session as a sitting, oldest first — the single place the page and
+ * minute rules live, shared by the streak/pace stats and the week/month view.
+ */
+export function readingSittings(sessions: readonly ReadingSessionRow[], timeZone?: string): Sitting[] {
+  const lastEnd = new Map<string, number>();
+  const ordered = [...sessions]
+    .filter((s) => !Number.isNaN(Date.parse(s.started_at)))
+    .sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
+
+  return ordered.map((s) => {
+    const start = Date.parse(s.started_at);
+    const end = s.ended_at ? Date.parse(s.ended_at) : NaN;
+    const day = dayKey(new Date(start), timeZone);
+
+    // Pages first: even a short visit moves the place you are at.
+    let pages = 0;
+    const endPage = typeof s.end_page === 'number' ? s.end_page : null;
+    const startPage =
+      typeof s.start_page === 'number' ? s.start_page : (lastEnd.get(s.library_item_id) ?? null);
+    if (endPage !== null) {
+      if (startPage !== null && endPage > startPage) {
+        // A jump of hundreds of pages in one sitting is a skip ahead, not reading.
+        const seconds = Number.isNaN(end) ? 0 : (end - start) / 1000;
+        const plausible = Math.max(5, Math.ceil(seconds / 20));
+        pages = Math.min(endPage - startPage, plausible);
+      }
+      lastEnd.set(s.library_item_id, endPage);
+    }
+
+    let minutes = 0;
+    if (!Number.isNaN(end) && end > start) {
+      const seconds = (end - start) / 1000;
+      if (seconds >= SESSION_MIN_SECONDS) minutes = Math.min(seconds / 60, SESSION_CAP_MIN);
+    }
+    return { itemId: s.library_item_id, day, pages, minutes, endPage };
+  });
+}
+
 export function computeReadingStats(
   sessions: readonly ReadingSessionRow[],
   books: readonly StatsBook[],
@@ -111,40 +162,15 @@ export function computeReadingStats(
   const pagesByDay = new Map<string, number>();
   /** Per book: pages read per day, for the pace. */
   const bookPagesByDay = new Map<string, Map<string, number>>();
-  const lastEnd = new Map<string, number>();
 
-  const ordered = [...sessions]
-    .filter((s) => !Number.isNaN(Date.parse(s.started_at)))
-    .sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
-
-  for (const s of ordered) {
-    const start = Date.parse(s.started_at);
-    const end = s.ended_at ? Date.parse(s.ended_at) : NaN;
-    const day = dayKey(new Date(start), tz);
-
-    // Pages first: even a short visit moves the place you are at.
-    const endPage = typeof s.end_page === 'number' ? s.end_page : null;
-    const startPage =
-      typeof s.start_page === 'number' ? s.start_page : (lastEnd.get(s.library_item_id) ?? null);
-    if (endPage !== null) {
-      if (startPage !== null && endPage > startPage) {
-        // A jump of hundreds of pages in one sitting is a skip ahead, not reading.
-        const seconds = Number.isNaN(end) ? 0 : (end - start) / 1000;
-        const plausible = Math.max(5, Math.ceil(seconds / 20));
-        const read = Math.min(endPage - startPage, plausible);
-        pagesByDay.set(day, (pagesByDay.get(day) ?? 0) + read);
-        const perBook = bookPagesByDay.get(s.library_item_id) ?? new Map<string, number>();
-        perBook.set(day, (perBook.get(day) ?? 0) + read);
-        bookPagesByDay.set(s.library_item_id, perBook);
-      }
-      lastEnd.set(s.library_item_id, endPage);
+  for (const { itemId, day, pages, minutes } of readingSittings(sessions, tz)) {
+    if (pages > 0) {
+      pagesByDay.set(day, (pagesByDay.get(day) ?? 0) + pages);
+      const perBook = bookPagesByDay.get(itemId) ?? new Map<string, number>();
+      perBook.set(day, (perBook.get(day) ?? 0) + pages);
+      bookPagesByDay.set(itemId, perBook);
     }
-
-    if (Number.isNaN(end) || end <= start) continue;
-    const seconds = (end - start) / 1000;
-    if (seconds < SESSION_MIN_SECONDS) continue;
-    const minutes = Math.min(seconds / 60, SESSION_CAP_MIN);
-    minutesByDay.set(day, (minutesByDay.get(day) ?? 0) + minutes);
+    if (minutes > 0) minutesByDay.set(day, (minutesByDay.get(day) ?? 0) + minutes);
   }
 
   const read = (day: string) => (minutesByDay.get(day) ?? 0) >= 1 || (pagesByDay.get(day) ?? 0) > 0;

@@ -756,6 +756,8 @@ channels: `push | telegram | email | in_app`. Full field table in `backend/READM
     /:id/annotations  /:id/bookmarks  /:id/reading-sessions  /:id/listening-sessions
 /api/v1/reading/sessions?days=           GET           (every book's sittings in the last `days` (1–400, default 120),
                                                        oldest first, capped at 5000 — the web's reading stats, Phase 14.4)
+/api/v1/listening/sessions?days=         GET           (the same for listening sessions — the progress card's week/month
+                                                       "Listened"; rows are written by the web player since Dec 2026)
     (creates accept a client `id` uuid; a retried create returns the existing row — offline outbox)
     /:id/pdf-text/upload-url|url|confirm POST/GET/POST (signed URLs, brokered)
 /api/v1/collections                      GET/POST/PATCH/DELETE  (+ /items/:id)

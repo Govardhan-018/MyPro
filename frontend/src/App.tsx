@@ -88,8 +88,8 @@ import {
 } from "./components/notifications/NotificationCard";
 import { BookCover } from "./components/library/BookCover";
 import { ReadingStats } from "./components/library/ReadingStats";
+import { LibraryProgress } from "./components/library/LibraryProgress";
 import { BookTextSearch, type ReaderJump } from "./components/library/BookTextSearch";
-import { ConcentricRings } from "./components/ui/ConcentricRings";
 import {
   ActiveFilterChips,
   FilterButton,
@@ -2204,7 +2204,7 @@ function LibraryView({
         )}
       </div>
 
-      <LibraryRings items={libraryItems} />
+      <LibraryProgress items={libraryItems} />
       {/* Web only: the Android app (the same web app in a shell) leaves it out. */}
       {!inShell && <ReadingStats items={libraryItems} />}
 
@@ -2945,72 +2945,6 @@ function KnowledgeView({
 }
 
 /** A book row's offline state: saved, downloading (with %), or failed. */
-/**
- * The Library's four numbers as one gauge: concentric rings for what is in
- * progress, what is finished, the pages read and the time listened, each as a
- * share of what there is to read or hear.
- */
-function LibraryRings({ items }: { items: LibraryItem[] }) {
-  const books = items.filter((item) => item.type === "Books");
-  const podcasts = items.filter((item) => item.type === "Podcasts");
-  const total = items.length;
-  const inProgress = items.filter(
-    (item) => item.status === "In Progress" || (item.progress > 0 && item.progress < 100),
-  ).length;
-  const completed = items.filter((item) => item.progress === 100 || item.status === "Completed").length;
-  const pagesRead = books.reduce((sum, item) => sum + (item.currentPage || 0), 0);
-  const pagesTotal = books.reduce((sum, item) => sum + Math.max(item.totalPages || 0, item.currentPage || 0), 0);
-  const secondsListened = podcasts.reduce((sum, item) => sum + (item.currentTimeSeconds || 0), 0);
-  const secondsTotal = podcasts.reduce(
-    (sum, item) => sum + Math.max(item.durationSeconds || 0, item.currentTimeSeconds || 0),
-    0,
-  );
-  const share = (part: number, whole: number) => (whole > 0 ? part / whole : 0);
-  const minutes = Math.round(secondsListened / 60);
-  const listened = minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
-  const stats = [
-    { tone: 1, icon: BookOpen, value: String(inProgress), label: "In progress", detail: `of ${total} items`, ring: share(inProgress, total) },
-    { tone: 2, icon: CheckCircle2, value: String(completed), label: "Completed", detail: `of ${total} items`, ring: share(completed, total) },
-    { tone: 3, icon: FileText, value: pagesRead.toLocaleString(), label: "Pages read", detail: pagesTotal ? `of ${pagesTotal.toLocaleString()}` : "no page counts yet", ring: share(pagesRead, pagesTotal) },
-    { tone: 4, icon: Headphones, value: listened, label: "Listened", detail: secondsTotal ? `of ${Math.round(secondsTotal / 60)}m` : "nothing played yet", ring: share(secondsListened, secondsTotal) },
-  ];
-  const overall = Math.round(
-    (stats.reduce((sum, stat) => sum + stat.ring, 0) / stats.length) * 100,
-  );
-  return (
-    <section className="glass-card library-rings" aria-label="Library progress">
-      <div className="library-rings-copy">
-        <span className="section-kicker">YOUR PROGRESS</span>
-        <h2>{total ? `${completed} of ${total} finished` : "Nothing here yet"}</h2>
-        <p>
-          {total
-            ? `${pagesRead.toLocaleString()} pages read and ${listened} listened so far.`
-            : "Add a book or a podcast and your progress shows up here."}
-        </p>
-      </div>
-      <ConcentricRings
-        rings={stats.map((stat) => ({ value: stat.ring, tone: stat.tone, label: stat.label }))}
-        centerValue={`${overall}%`}
-        centerLabel="OVERALL"
-      />
-      <ul className="library-rings-legend">
-        {stats.map(({ tone, icon: Icon, value, label, detail }) => (
-          <li key={label} className={`rings-tone-${tone}`}>
-            <span className="library-rings-icon">
-              <Icon size={16} />
-            </span>
-            <span>
-              <strong>{value}</strong>
-              <small>{label}</small>
-              <small className="library-rings-detail">{detail}</small>
-            </span>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
 function OfflineRowBadge({ item }: { item: LibraryItem }) {
   const offline = useOfflineBooks();
   const state = offline.state(item);

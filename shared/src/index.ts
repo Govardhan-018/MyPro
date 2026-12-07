@@ -92,6 +92,17 @@ export {
   type ReadingStats,
 } from './readingStats';
 export {
+  computePeriodStats,
+  periodRange,
+  ringAgainst,
+  FINISH_SLACK_SECONDS,
+  type StatsPeriod,
+  type ListeningSessionRow,
+  type PeriodItem,
+  type PeriodTotals,
+  type PeriodStats,
+} from './periodStats';
+export {
   notificationChannelFor,
   notificationHash,
   notificationLabel,
