@@ -2619,12 +2619,6 @@ function RevisionScreen({
         <button className="knowledge-back" onClick={onBack} aria-label={`Back to ${group.title}`}>
           <ChevronLeft size={17} /> {group.title}
         </button>
-        <span className="section-kicker">REVISION</span>
-        <h1>{group.title}</h1>
-        <p>
-          {group.creator || (group.sourceType === "book" ? "Your reading notes" : "Your listening notes")}
-        </p>
-        {updated && <time>Updated {updated}</time>}
       </header>
 
       {updating && state?.revision && (
@@ -2634,8 +2628,23 @@ function RevisionScreen({
       )}
 
       {state?.revision?.content ? (
-        <article className="revision-content">
-          <Markdown text={state.revision.content} />
+        <article className="revision-reading-card">
+          <header className="revision-card-head">
+            <span className="revision-accent-bar" aria-hidden="true" />
+            <span className="section-kicker">YOUR READING NOTE</span>
+            <h1>{group.title}</h1>
+            <p>{group.creator || "A reflection shaped by your reading"}</p>
+            <div className="revision-meta">
+              <span><BookOpen size={13} /> Up to your latest page</span>
+              {updated && <time>Updated {updated}</time>}
+            </div>
+          </header>
+          <div className="revision-scroll" tabIndex={0} aria-label={`Revision of ${group.title}`}>
+            <Markdown text={state.revision.content} />
+            <footer className="revision-story-end" aria-hidden="true">
+              <span>To be continued as you read</span>
+            </footer>
+          </div>
         </article>
       ) : loading || updating || state?.generating ? (
         <div className="revision-skeleton" aria-label="Creating your revision" aria-busy="true">

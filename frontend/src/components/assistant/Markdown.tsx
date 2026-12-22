@@ -16,6 +16,7 @@ import { Check, Copy } from "lucide-react";
 export type MdInline =
   | { t: "text"; v: string }
   | { t: "code"; v: string }
+  | { t: "math"; v: string }
   | { t: "strong"; c: MdInline[] }
   | { t: "em"; c: MdInline[] }
   | { t: "del"; c: MdInline[] }
@@ -71,6 +72,15 @@ export function parseInline(src: string): MdInline[] {
       if (m) {
         flush();
         out.push({ t: "code", v: m[2].replace(/^ (.*) $/, "$1") });
+        i += m[0].length;
+        continue;
+      }
+    }
+    if (ch === "$") {
+      const m = /^\$([^$\n]+)\$/.exec(rest);
+      if (m) {
+        flush();
+        out.push({ t: "math", v: m[1].trim() });
         i += m[0].length;
         continue;
       }
@@ -317,6 +327,25 @@ function renderInline(nodes: MdInline[], key = "i"): ReactNode[] {
         return <br key={k} />;
       case "code":
         return <code key={k}>{node.v}</code>;
+      case "math": {
+        const normalized = node.v
+          .replace(/\\times\b/g, "×")
+          .replace(/\\cdot\b/g, "·")
+          .replace(/\\approx\b/g, "≈");
+        const pieces: ReactNode[] = [];
+        let cursor = 0;
+        const pattern = /([_^])\{([^{}]+)\}/g;
+        for (const match of normalized.matchAll(pattern)) {
+          const index = match.index ?? 0;
+          if (index > cursor) pieces.push(normalized.slice(cursor, index));
+          pieces.push(match[1] === "^"
+            ? <sup key={`${k}.s${index}`}>{match[2]}</sup>
+            : <sub key={`${k}.s${index}`}>{match[2]}</sub>);
+          cursor = index + match[0].length;
+        }
+        if (cursor < normalized.length) pieces.push(normalized.slice(cursor));
+        return <span key={k} className="md-math" aria-label={normalized}>{pieces}</span>;
+      }
       case "strong":
         return <strong key={k}>{renderInline(node.c, k)}</strong>;
       case "em":

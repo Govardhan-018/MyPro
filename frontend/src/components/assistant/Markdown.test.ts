@@ -78,4 +78,13 @@ describe('parseInline', () => {
     expect(nodes[1]).toMatchObject({ t: 'link', href: 'https://example.com/a' });
     expect(nodes[2]).toEqual({ t: 'text', v: '.' });
   });
+
+  it('parses inline math instead of showing raw dollar-delimited markup', () => {
+    const nodes = parseInline('Compounding: $1.01^{365} = 37.78$ over a year.');
+    expect(nodes).toEqual([
+      { t: 'text', v: 'Compounding: ' },
+      { t: 'math', v: '1.01^{365} = 37.78' },
+      { t: 'text', v: ' over a year.' },
+    ]);
+  });
 });

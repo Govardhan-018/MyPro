@@ -140,6 +140,7 @@ export class GeminiProvider {
     return {
       text,
       toolCalls,
+      finishReason: parsed.candidates?.[0]?.finishReason?.toLowerCase(),
       // The whole content object, thoughtSignature and all. Replayed
       // verbatim on the next turn; see the warning at the top of this file.
       rawParts: content ?? null,

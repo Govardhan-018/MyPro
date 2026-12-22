@@ -35,6 +35,8 @@ export interface LlmTool {
 export interface LlmResult {
   text: string;
   toolCalls: LlmToolCall[];
+  /** Provider completion reason, normalized to lower-case when available. */
+  finishReason?: string;
   /** Pass back as `raw` on the model turn so history replays exactly. */
   rawParts: unknown;
 }
@@ -142,6 +144,8 @@ export class LlmService {
 
   async generate(params: {
     model?: string;
+    /** Per-call fallback chain. Omitted means the global fallback chain. */
+    fallbackModels?: string;
     temperature?: number;
     /**
      * Output ceiling for this call. Effort modes set it; default
@@ -177,7 +181,7 @@ export class LlmService {
       const message = err instanceof Error ? err.message : String(err);
       if (isTooLarge(message)) throw err; // no other model will take it either
 
-      for (const spec of parseFallbacks(env().LLM_FALLBACK_MODEL)) {
+      for (const spec of parseFallbacks(params.fallbackModels ?? env().LLM_FALLBACK_MODEL)) {
         if (spec.vendor === primary.vendor && spec.model === primary.model) continue;
         this.logger.warn(`falling back to ${spec.vendor}:${spec.model}`);
         try {
@@ -361,7 +365,8 @@ export class LlmService {
       res = await this.compatibleFetch(vendor, body);
     }
 
-    const message = (res as { choices?: { message?: ChatMessage }[] }).choices?.[0]?.message as
+    const choice = (res as { choices?: { message?: ChatMessage; finish_reason?: string | null }[] }).choices?.[0];
+    const message = choice?.message as
       | {
           content?: string | null;
           tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[];
@@ -382,7 +387,12 @@ export class LlmService {
       return [{ id: (call as { id: string }).id, name: fn.name, args }];
     });
 
-    return { text, toolCalls, rawParts: message };
+    return {
+      text,
+      toolCalls,
+      rawParts: message,
+      finishReason: choice?.finish_reason?.toLowerCase(),
+    };
   }
 
   /**

@@ -102,6 +102,9 @@ const schema = z.object({
    * An unprefixed value means Groq, so existing deployments are unaffected.
    */
   ASSISTANT_MODEL: z.string().default('openai/gpt-oss-120b'),
+  /** Optional revision-only primary and fallback chain. Blank inherits chat. */
+  REVISION_MODEL: optionalText(),
+  REVISION_FALLBACK_MODEL: optionalText(),
   /**
    * Optional cheaper models for the two classification-shaped calls in the
    * agent core: routing a request to capabilities, and turning it into a
