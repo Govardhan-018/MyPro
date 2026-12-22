@@ -35,6 +35,8 @@ A single intelligent personal space: **Calendar · Library/Reader · Knowledge �
 >   `interest_profile_sweeps`, `proactive_dispatch_log`; agent-written,
 >   owner read/delete only; own `prune_proactive_history()` cron)
 >
+> - 0031 library revisions (`library_revisions`, owner RLS, atomic generation claim)
+>
 > Staying awake: Supabase Cron + pg_net POST `/internal/keepalive` every 10
 > minutes (`0015`, repointed by `0016`). It is a ping, not a scheduler tick.
 > Once the agent runs on Render as `mypro-agent`, **it** is the service kept
@@ -378,6 +380,12 @@ listening_sessions(
 ```
 
 **My Knowledge** is a *view/query* over `annotations` (+ bookmarks), not a duplicated table — single source of truth.
+
+`library_revisions` is the durable, derived exception: one AI-authored revision
+per owner/source. It stores the last successful content and fingerprint,
+processed annotation map/coverage, version and generation state. A failed or
+interrupted update never overwrites the previous successful content. Migration
+0031 gives it owner-only RLS and an atomic, stale-recoverable generation claim.
 
 ### 4.9 Provenance (one link type for "X created this")
 
@@ -802,6 +810,7 @@ channels: `push | telegram | email | in_app`. Full field table in `backend/READM
 /api/v1/assistant/conversation|messages|settings|persona   GET/POST/PATCH
 /api/v1/assistant/clear                                    POST
 /api/v1/assistant/capabilities|plans                       GET
+/api/v1/assistant/revisions/:itemId                        GET/POST  (cached state / change-aware generation)
 /api/v1/assistant/proactive/run                            POST  (run the Pulse for me now, same
                                                                   gates as the cron; 1/min/user;
                                                                   {refresh_profile?: boolean})

@@ -225,6 +225,21 @@ client.
 | GET/PATCH | `/assistant/persona` | name, tone, charter, check-in time, proactivity |
 | POST | `/assistant/reader/ask` | `readerAsk` — the reader's **Ask AI** on a selected passage: `action: explain\|summarize\|define\|ask`, the passage (≤4000), the paragraph around it, book/chapter/page. One stateless call (no conversation, no memory, no tools); zod `safeParse` → 400 with the first issue (`reader-ask.ts`) |
 
+Revision endpoints share the same public guard:
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/assistant/revisions/:itemId` | Return the cached book/podcast revision and whether its deterministic source fingerprint is stale. Never calls the model. |
+| POST | `/assistant/revisions/:itemId` | Return cache when unchanged; otherwise claim generation atomically and create/update the revision. Book input stops at the last read page; podcast input is user notes only. |
+
+`assistant/revision.service.ts` reserves prompt and output overhead under the
+8K limit, packs complete headings/paragraphs/annotations into semantic chunks,
+summarizes each chunk, and recursively consolidates until one Markdown note
+remains. Safe incremental updates use the prior note plus changed annotations
+and newly covered pages. Deletions, coverage rewind, or a new extracted-book
+version trigger a full rebuild. Source text is untrusted data, and only a
+validated final result replaces the last successful revision.
+
 Client calls are in `shared/src/api.ts` under `api.assistant.*` (`agentGet` /
 `agentPost` / `agentPatch` — these resolve the agent base from `node_status`;
 the rest of the client targets render).

@@ -34,6 +34,8 @@ export type {
   AgentPlanStepSummary,
   AgentCapabilityReadout,
   AgentPlanRow,
+  RevisionNote,
+  RevisionResponse,
   ResearchProviderRow,
   InterestRow,
   InterestFindingRow,

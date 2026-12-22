@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  Param,
   Patch,
   Post,
   Query,
@@ -17,6 +18,7 @@ import {
   settingsInput,
 } from './assistant.service';
 import { readerAskInput } from './reader-ask';
+import { RevisionService } from './revision.service';
 
 /**
  * The whole assistant lives here on the laptop: the continuous chat
@@ -26,7 +28,10 @@ import { readerAskInput } from './reader-ask';
 @Controller('assistant')
 @UseGuards(AuthGuard)
 export class AssistantController {
-  constructor(private readonly assistant: AssistantService) {}
+  constructor(
+    private readonly assistant: AssistantService,
+    private readonly revisions: RevisionService,
+  ) {}
 
   @Get('conversation')
   conversation(@CurrentUser() user: AuthUser) {
@@ -54,6 +59,18 @@ export class AssistantController {
       throw new BadRequestException(parsed.error.issues[0]?.message ?? 'Invalid request');
     }
     return this.assistant.readerAsk(user, parsed.data);
+  }
+
+  /** Cached revision state. This never calls the model. */
+  @Get('revisions/:itemId')
+  revision(@CurrentUser() user: AuthUser, @Param('itemId') itemId: string) {
+    return this.revisions.status(user, itemId);
+  }
+
+  /** Generate only when the source fingerprint changed; otherwise return cache. */
+  @Post('revisions/:itemId')
+  generateRevision(@CurrentUser() user: AuthUser, @Param('itemId') itemId: string) {
+    return this.revisions.generate(user, itemId);
   }
 
   /**

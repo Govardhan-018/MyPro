@@ -7,11 +7,12 @@ import { InterestProfileModule } from '../profile/interest-profile.service';
 import { AssistantService } from './assistant.service';
 import { AssistantController } from './assistant.controller';
 import { InternalAiController } from './internal.controller';
+import { RevisionService } from './revision.service';
 
 @Module({
   imports: [SkillsModule, AgentModule, CapabilitiesModule, ResearchModule, InterestProfileModule],
   controllers: [AssistantController, InternalAiController],
-  providers: [AssistantService],
+  providers: [AssistantService, RevisionService],
   exports: [AssistantService],
 })
 export class AssistantModule {}

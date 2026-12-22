@@ -67,6 +67,30 @@ export interface ReaderAskRequest {
   context?: string;
 }
 
+export interface RevisionNote {
+  id: string;
+  source_id: string;
+  source_type: 'book' | 'podcast';
+  content: string;
+  version: number;
+  status: 'idle' | 'generating' | 'complete' | 'failed';
+  last_error: string | null;
+  updated_at: string | null;
+}
+
+export interface RevisionResponse {
+  revision: RevisionNote | null;
+  source?: {
+    id: string;
+    type: 'book' | 'podcast';
+    title: string;
+    creator: string | null;
+  };
+  stale: boolean;
+  generating: boolean;
+  empty_reason: string | null;
+}
+
 /** What `/gmail/status` reports. */
 export interface GmailOAuthStatus {
   configured: boolean;
@@ -498,6 +522,12 @@ export function createApi(
        */
       readerAsk: (body: ReaderAskRequest) =>
         agentPost<{ answer: string }>('/assistant/reader/ask', body),
+      /** Read cached state without spending an AI call. */
+      revision: (itemId: string) =>
+        agentGet<RevisionResponse>(`/assistant/revisions/${itemId}`),
+      /** Generates only when the server detects relevant source changes. */
+      generateRevision: (itemId: string) =>
+        agentPost<RevisionResponse>(`/assistant/revisions/${itemId}`, {}),
     },
 
     /** Things the companion watches for you (Phase 20.6). Render-owned, so

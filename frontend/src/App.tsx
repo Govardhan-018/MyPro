@@ -121,6 +121,7 @@ import {
   type GmailAccessLevel,
   type PendingActionRow,
   type ReceiptRow,
+  type RevisionResponse,
 } from "./lib/api";
 import { signInWithPassword, signOut, signUpWithPassword } from "./lib/supabase";
 import { useSession } from "./lib/useSession";
@@ -2544,6 +2545,119 @@ const knowledgeTabs: { id: "All" | KnowledgeKind; label: string; icon: typeof Bo
   { id: "Bookmark", label: "Bookmarks", icon: Bookmark },
 ];
 
+function RevisionScreen({
+  group,
+  onBack,
+}: {
+  group: KnowledgeGroup;
+  onBack: () => void;
+}) {
+  const sourceId = group.entries.find((entry) => entry.sourceId)?.sourceId;
+  const [state, setState] = useState<RevisionResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [updating, setUpdating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!sourceId) {
+      setError("This source is not synced yet, so a revision cannot be saved.");
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    let poll: number | undefined;
+    const load = async () => {
+      try {
+        const cached = await api.assistant.revision(sourceId);
+        if (!active) return;
+        setState(cached);
+        setLoading(false);
+        if (cached.generating) {
+          poll = window.setTimeout(load, 2000);
+          return;
+        }
+        if (!cached.revision || cached.stale) {
+          setUpdating(Boolean(cached.revision));
+          const generated = await api.assistant.generateRevision(sourceId);
+          if (!active) return;
+          setState(generated);
+          setUpdating(false);
+          if (generated.generating) poll = window.setTimeout(load, 2000);
+        }
+      } catch (caught) {
+        if (!active) return;
+        setError(
+          caught instanceof AgentOfflineError
+            ? "The agent is offline. Your saved revision will be available when it reconnects."
+            : caught instanceof Error
+              ? caught.message
+              : "The revision could not be loaded.",
+        );
+        setLoading(false);
+        setUpdating(false);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+      if (poll !== undefined) window.clearTimeout(poll);
+    };
+  }, [sourceId]);
+
+  const updated = state?.revision?.updated_at
+    ? new Date(state.revision.updated_at).toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      })
+    : null;
+
+  return (
+    <section className="revision-screen" data-no-tab-swipe>
+      <header className="revision-head">
+        <button className="knowledge-back" onClick={onBack} aria-label={`Back to ${group.title}`}>
+          <ChevronLeft size={17} /> {group.title}
+        </button>
+        <span className="section-kicker">REVISION</span>
+        <h1>{group.title}</h1>
+        <p>
+          {group.creator || (group.sourceType === "book" ? "Your reading notes" : "Your listening notes")}
+        </p>
+        {updated && <time>Updated {updated}</time>}
+      </header>
+
+      {updating && state?.revision && (
+        <div className="revision-updating" role="status">
+          <RefreshCw size={14} /> Adding what you learned since the last revision…
+        </div>
+      )}
+
+      {state?.revision?.content ? (
+        <article className="revision-content">
+          <Markdown text={state.revision.content} />
+        </article>
+      ) : loading || updating || state?.generating ? (
+        <div className="revision-skeleton" aria-label="Creating your revision" aria-busy="true">
+          <div />
+          <div />
+          <div />
+          <div />
+          <p>{updating ? "Updating your revision…" : "Building your first revision…"}</p>
+        </div>
+      ) : (
+        <div className="revision-empty">
+          <BookOpen size={24} />
+          <h2>Not enough to revise yet</h2>
+          <p>{state?.empty_reason || error || "Save a note or read a little more, then come back."}</p>
+        </div>
+      )}
+
+      {error && state?.revision && <div className="data-banner data-banner-error">{error}</div>}
+    </section>
+  );
+}
+
 function KnowledgeView({
   items,
   onJumpToSource,
@@ -2562,6 +2676,7 @@ function KnowledgeView({
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
+  const [revisionGroup, setRevisionGroup] = useState<KnowledgeGroup | null>(null);
   // Reads /knowledge (all annotations + bookmarks) when configured; otherwise
   // falls back to the locally-derived entries so the prototype still works.
   const knowledge = useKnowledge();
@@ -2720,6 +2835,15 @@ function KnowledgeView({
   const shownGroups = useMemo(() => groupsFor(filters), [groupsFor, filters]);
 
   const scope = openGroup ? openGroup.entries : live;
+  const openSourceId = openGroup?.entries.find((entry) => entry.sourceId)?.sourceId;
+  const openItem = openSourceId ? items.find((item) => item.id === openSourceId) : undefined;
+  const lastSourceEntry = openGroup?.entries[openGroup.entries.length - 1];
+  const continuePosition = openGroup?.sourceType === "podcast"
+    ? (openItem?.currentTimeSeconds ?? lastSourceEntry?.page ?? 0)
+    : (openItem?.currentPage ?? lastSourceEntry?.page ?? 0);
+  const continueLabel = openGroup?.sourceType === "podcast"
+    ? sourceLocation({ sourceType: "podcast", page: continuePosition } as KnowledgeEntry)
+    : `Page ${continuePosition}`;
   const entriesFor = useCallback(
     (value: FilterValue) => {
       const ks = value.kind ?? [];
@@ -2818,6 +2942,14 @@ function KnowledgeView({
     </article>
   );
 
+  if (revisionGroup) {
+    return (
+      <div className="page-content knowledge-view">
+        <RevisionScreen group={revisionGroup} onBack={() => setRevisionGroup(null)} />
+      </div>
+    );
+  }
+
   return (
     <div className="page-content knowledge-view">
       {openGroup ? (
@@ -2865,6 +2997,35 @@ function KnowledgeView({
           <Loading variant="inline" size={18} text="Loading your knowledge…" />
         </div>
       )}
+
+      {openGroup &&
+        (openGroup.sourceType === "book" || openGroup.sourceType === "podcast") &&
+        openSourceId && (
+          <section className="revise-continue-card">
+            <h2>
+              <BookOpen size={19} /> Revise &amp; Continue
+            </h2>
+            <div className="revise-continue-actions">
+              <button
+                className="revision-action revision-action-secondary"
+                onClick={() => setRevisionGroup(openGroup)}
+              >
+                <Sparkles size={17} /> Revise
+              </button>
+              <button
+                className="revision-action revision-action-primary"
+                onClick={() => {
+                  onJumpToSource(openGroup.title, continuePosition);
+                }}
+              >
+                <Play size={16} />
+                <span>Continue {openGroup.sourceType === "book" ? "reading" : "listening"}</span>
+                <small>{continueLabel}</small>
+                <ChevronRight size={17} />
+              </button>
+            </div>
+          </section>
+        )}
 
       <div className="library-toolbar filter-toolbar">
         <div className="filter-row">

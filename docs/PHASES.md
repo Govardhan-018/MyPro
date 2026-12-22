@@ -71,6 +71,7 @@ never a second implementation.
 
 | Phase | Goal | Corners | Status |
 |---|---|---|---|
+| 31 | Intelligent revisions for books and podcasts | web + local + Supabase | built (needs migration 0031; live AI verification pending) |
 | 0 | Lock in what exists | all | ✅ done |
 | 1 | Shared core | web/app | ✅ done |
 | 2 | Real auth | web/app · render | ✅ done |
@@ -989,7 +990,20 @@ suppressed.
 
 ---
 
-## 4b. The next level — Phases 23–27
+### Phase 31 - Intelligent revision *(built 2026-12-22; needs migration 0031)*
+
+Books and podcasts now expose **Revise** beside the existing continue action.
+The agent stores one owner-scoped revision per source, fingerprints annotations,
+bookmarks, reading/listening coverage and extracted-book version, and returns the
+stored note without an AI call when nothing changed. Updates reuse the previous
+revision plus changed annotations and newly covered pages; deletions or a changed
+book extraction force a correct rebuild. Book text stops at `current_page`, while
+podcasts use user notes only. Semantic chunking and recursive consolidation keep
+every request below the 8K context ceiling. In-flight work is single-flight in the
+agent and atomically claimed in Postgres, while the last successful note survives
+failed updates.
+
+## 4b. The next level - Phases 23-27
 
 What exists now is a capable agent with good manners. These phases are what
 turn it into the thing you open first: it prepares you for what is coming,

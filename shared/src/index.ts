@@ -47,6 +47,8 @@ export {
   type ApiClient,
   type GmailOAuthStatus,
   type ReaderAskRequest,
+  type RevisionNote,
+  type RevisionResponse,
   ApiError,
   AgentOfflineError,
 } from './api';
