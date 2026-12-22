@@ -92,6 +92,10 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Install dependencies
+        env:
+          # Metro expects a flat dependency tree, but using it workspace-wide
+          # breaks the React 19 web app's react-dom resolution on Vercel.
+          PNPM_CONFIG_NODE_LINKER: hoisted
         run: pnpm install --no-frozen-lockfile
 
       - name: Write google-services.json (push)

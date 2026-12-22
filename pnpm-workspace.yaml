@@ -5,11 +5,8 @@ packages:
 
 # The node linker is deliberately NOT set here.
 #
-# CI pins pnpm 9, which reads `node-linker=hoisted` from .npmrc and gives the
-# Android build the flat tree Metro and Gradle expect. Newer pnpm reads its
-# settings from this file instead, and forcing `hoisted` here breaks the web
-# app: React Native needs react 18.3.1 and the web app needs react 19, and a
-# flat tree can only hoist one of them — react-dom 19 then sits beside react
-# 18 and the browser build is broken. Leaving it unset keeps each package's
-# own closure correct locally; `metro.config.js` is written to resolve under
-# either layout.
+# The web app needs React 19 while React Native needs React 18.3.1, and a flat
+# tree can only hoist one compatible set. Leaving this unset keeps each
+# package's dependency closure correct locally and on Vercel. Android CI sets
+# PNPM_CONFIG_NODE_LINKER=hoisted only for its install because Metro expects a
+# flat tree there; `metro.config.js` can resolve under either layout.
