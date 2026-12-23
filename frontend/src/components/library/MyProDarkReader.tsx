@@ -63,13 +63,15 @@ import { api, AgentOfflineError, forgetAgentBase } from "../../lib/api";
 import { Markdown } from "../assistant/Markdown";
 import { annotationsToMarkdown, exportFileName } from "../../lib/annotationExport";
 import { inShell } from "../../lib/shell";
+import { pageAtReadingLine } from "./readerNavigation";
+import { usePageSwipe } from "./usePageSwipe";
 
 interface MyProDarkReaderProps {
   book: LibraryItem;
   isOpen: boolean;
   onClose: () => void;
   onSaveProgress: (
-    title: string,
+    itemKey: string,
     currentPage: number,
     totalPages: number,
     bookmarks: BookmarkItem[],
@@ -413,6 +415,12 @@ export function MyProDarkReader({
   // middle, while `flowStart` below still began at 1 — so the crumb and the
   // page you were looking at disagreed until the first scroll corrected it.
   const [currentPage, setCurrentPage] = useState<number>(book.currentPage || 1);
+  const currentPageRef = useRef(currentPage);
+  const updatePage = useCallback((page: number) => {
+    if (currentPageRef.current === page) return;
+    currentPageRef.current = page;
+    setCurrentPage(page);
+  }, []);
   /** This device's reading preferences, restored from the last session. */
   const [prefs] = useState<ReaderPrefs>(readPrefs);
   const [theme, setTheme] = useState<ReaderTheme>(prefs.theme);
@@ -420,6 +428,7 @@ export function MyProDarkReader({
   /** A laptop-width window: the panel docks beside the page, focus mode, shortcuts. */
   const isDesktop = useMedia(DESKTOP_QUERY);
   const spreadFits = useMedia(SPREAD_QUERY);
+  const reducedMotion = useMedia("(prefers-reduced-motion: reduce)");
   // On a phone the panel slides over the page, so it starts closed — reading
   // is the default state of a reader. On a laptop it sits beside the page
   // without covering anything, so it comes back however you left it.
@@ -525,8 +534,25 @@ export function MyProDarkReader({
   const [flowEnd, setFlowEnd] = useState<number>((book.currentPage || 1) + 3);
   const canvasRef = useRef<HTMLDivElement>(null);
   const bottomSentinel = useRef<HTMLDivElement>(null);
-  /** Set while we scroll the canvas ourselves, so the observer stays quiet. */
-  const programmaticScroll = useRef(false);
+  const sheets = useRef<HTMLElement[]>([]);
+  const readingFrame = useRef<number | null>(null);
+  const pendingJump = useRef(false);
+  const pendingPrepend = useRef<{ height: number; top: number } | null>(null);
+
+  const readVisiblePage = useCallback(() => {
+    if (readingMode !== "continuous" || pendingJump.current || pendingPrepend.current) return currentPageRef.current;
+    const root = canvasRef.current;
+    if (!root) return currentPageRef.current;
+    return pageAtReadingLine(root, sheets.current) ?? currentPageRef.current;
+  }, [readingMode]);
+
+  const scheduleReadingPage = useCallback(() => {
+    if (!pagePainted || readingMode !== "continuous" || readingFrame.current !== null) return;
+    readingFrame.current = requestAnimationFrame(() => {
+      readingFrame.current = null;
+      updatePage(readVisiblePage());
+    });
+  }, [pagePainted, readingMode, readVisiblePage, updatePage]);
 
   /**
    * The dock gets out of the way while you read.
@@ -546,6 +572,7 @@ export function MyProDarkReader({
    * mount found `canvasRef.current` empty and never listened to anything.
    */
   const onCanvasScroll = (event: React.UIEvent<HTMLElement>) => {
+    scheduleReadingPage();
     const top = event.currentTarget.scrollTop;
     const delta = top - lastScrollTop.current;
     lastScrollTop.current = top;
@@ -571,10 +598,6 @@ export function MyProDarkReader({
 
   const isNarrow = () =>
     typeof window !== "undefined" && window.matchMedia("(max-width: 1023px)").matches;
-
-  useEffect(() => {
-    if (book.currentPage) setCurrentPage(book.currentPage);
-  }, [book.currentPage]);
 
   // Robust selection detection — a selectionchange listener works for native
   // mobile long-press selection and handle-dragging, not just mouse-up.
@@ -619,29 +642,58 @@ export function MyProDarkReader({
     };
   }, [isOpen, editor]);
 
-  // Auto-save: derive legacy notes/highlights so existing views keep working,
-  // and persist the full annotation list alongside them.
+  // Save the initial position once to start the reading session, then batch
+  // page turns and scrolling. The final snapshot is flushed before the parent
+  // closes/reconciles the session, even when Back unmounts the reader.
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lastSaved = useRef<{ page: number; total: number; bookmarks: BookmarkItem[]; annotations: Annotation[] } | null>(null);
+  const flushProgress = useRef<() => void>(() => {});
+  useLayoutEffect(() => {
+    flushProgress.current = () => {
+      clearTimeout(saveTimer.current);
+      if (!isOpen || !pagePainted) return;
+      const page = readVisiblePage();
+      const last = lastSaved.current;
+      if (last?.page === page && last.total === totalPages &&
+          last.bookmarks === bookmarks && last.annotations === annotations) return;
+      lastSaved.current = { page, total: totalPages, bookmarks, annotations };
+      const derivedNotes: NoteItem[] = annotations
+        .filter((a) => a.kind === "note")
+        .map((a) => ({ id: a.id, page: a.page, text: a.body || a.anchorText, createdAt: a.createdAt }));
+      const derivedHighlights: HighlightItem[] = annotations
+        .filter((a) => a.kind === "highlight")
+        .map((a) => ({ id: a.id, page: a.page, text: a.anchorText, color: toHighlightColor(a.color) }));
+      onSaveProgress(book.id ?? book.title, page, totalPages, bookmarks, derivedNotes,
+        derivedHighlights, annotations, removedAnnotationIds.current, removedBookmarkPages.current);
+    };
+  });
   useEffect(() => {
     if (!isOpen || !pagePainted) return;
-    const derivedNotes: NoteItem[] = annotations
-      .filter((a) => a.kind === "note")
-      .map((a) => ({ id: a.id, page: a.page, text: a.body || a.anchorText, createdAt: a.createdAt }));
-    const derivedHighlights: HighlightItem[] = annotations
-      .filter((a) => a.kind === "highlight")
-      .map((a) => ({ id: a.id, page: a.page, text: a.anchorText, color: toHighlightColor(a.color) }));
-    onSaveProgress(
-      book.title,
-      currentPage,
-      totalPages,
-      bookmarks,
-      derivedNotes,
-      derivedHighlights,
-      annotations,
-      removedAnnotationIds.current,
-      removedBookmarkPages.current,
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!lastSaved.current) flushProgress.current();
+    else {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = setTimeout(() => flushProgress.current(), 400);
+    }
+    return () => clearTimeout(saveTimer.current);
   }, [currentPage, totalPages, bookmarks, annotations, isOpen, pagePainted]);
+  useLayoutEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") flushProgress.current();
+    };
+    const onHide = () => flushProgress.current();
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("pagehide", onHide);
+    return () => {
+      flushProgress.current();
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("pagehide", onHide);
+      clearTimeout(saveTimer.current);
+    };
+  }, []);
+  const close = () => {
+    flushProgress.current();
+    onClose();
+  };
 
   const toastTimer = useRef<number | undefined>(undefined);
   const triggerToast = (msg: string) => {
@@ -739,16 +791,19 @@ export function MyProDarkReader({
 
   // Extract the page being read (and the next couple) on demand.
   useEffect(() => {
-    if (!pdfText) return;
-    void pdfText.ensure(currentPage);
-  }, [pdfText, currentPage]);
+    if (!pdfText || pdfText.status === "ready") return;
+    if ([currentPage, currentPage + 1, currentPage + 2].some((page) => page <= totalPages && !pdfText.page(page))) {
+      void pdfText.ensure(currentPage);
+    }
+  }, [pdfText, currentPage, totalPages]);
 
   // A remembered page (or the sample default) can sit past the real last page
   // once the PDF tells us how long it actually is.
   useEffect(() => {
     const count = pdfText?.pageCount ?? 0;
     if (count && currentPage > count) {
-      setCurrentPage(count);
+      pendingJump.current = true;
+      updatePage(count);
       setFlowStart(count);
       setFlowEnd(count);
     }
@@ -786,72 +841,72 @@ export function MyProDarkReader({
    */
   const sheetFontSize = (fontSize * zoomLevel) / 100;
 
-  // Pages in the canvas: one when paged, the loaded flow when continuous.
-  const visiblePages = useMemo(() => {
-    if (readingMode === "paginated") {
-      return spreadActive && currentPage < totalPages ? [currentPage, currentPage + 1] : [currentPage];
-    }
+  // The continuous range is independent of the active page. Scrolling
+  // updates the chrome without rebuilding the entire column.
+  const continuousPages = useMemo(() => {
     const pages: number[] = [];
     for (let p = Math.max(1, flowStart); p <= Math.min(totalPages, flowEnd); p++) pages.push(p);
     return pages.length ? pages : [1];
-  }, [readingMode, spreadActive, currentPage, flowStart, flowEnd, totalPages]);
+  }, [flowStart, flowEnd, totalPages]);
+  const visiblePages = useMemo(() => readingMode === "continuous" ? continuousPages :
+    spreadActive && currentPage < totalPages ? [currentPage, currentPage + 1] : [currentPage],
+  [readingMode, continuousPages, spreadActive, currentPage, totalPages]);
 
-  /** Restart the continuous column at `page` (a jump, not a scroll). */
-  const flowTo = useCallback(
-    (page: number) => {
-      const target = Math.min(Math.max(1, page), totalPages);
-      setCurrentPage(target);
-      if (readingMode !== "continuous") return;
+  /** Explicit navigation starts the target sheet at its top, in either mode.
+   * Apply the scroll only after the new sheets have committed. */
+  const flowTo = useCallback((page: number) => {
+    const target = Math.min(Math.max(1, page), totalPages);
+    pendingJump.current = true;
+    pendingPrepend.current = null;
+    updatePage(target);
+    if (readingMode === "continuous") {
       setFlowStart(target);
       setFlowEnd(target + 3);
-      programmaticScroll.current = true;
-      requestAnimationFrame(() => {
-        canvasRef.current?.scrollTo({ top: 0 });
-        // Let the scroll settle before the observer is trusted again.
-        setTimeout(() => {
-          programmaticScroll.current = false;
-        }, 300);
-      });
-    },
-    [readingMode, totalPages],
-  );
+    }
+    // A jump to the same page/range still needs to return to its start.
+    if (target === currentPage && (readingMode === "paginated" || target === flowStart)) {
+      if (canvasRef.current) canvasRef.current.scrollTop = 0;
+      pendingJump.current = false;
+    }
+    setDockHidden(false);
+  }, [readingMode, totalPages, currentPage, flowStart, updatePage]);
 
-  /** Prepend a few pages, holding your place: growing upward moves the
-   *  content under you, so the scroll position is compensated by hand. */
+  const switchReadingMode = (mode: ReadingMode) => {
+    if (mode === readingMode) return;
+    const page = readVisiblePage();
+    updatePage(page);
+    pendingJump.current = true;
+    pendingPrepend.current = null;
+    setFlowStart(page);
+    setFlowEnd(page + 3);
+    setReadingMode(mode);
+    setDockHidden(false);
+  };
+
+  /** Prepend while holding the currently visible place. */
   const loadEarlier = useCallback(() => {
     const root = canvasRef.current;
-    const before = root?.scrollHeight ?? 0;
-    const scrollTop = root?.scrollTop ?? 0;
+    if (!root || flowStart <= 1) return;
+    pendingPrepend.current = { height: root.scrollHeight, top: root.scrollTop };
     setFlowStart((start) => Math.max(1, start - 4));
-    requestAnimationFrame(() => {
-      if (!root) return;
-      root.scrollTop = scrollTop + (root.scrollHeight - before);
-    });
-  }, []);
+  }, [flowStart]);
 
-  /**
-   * Switching into the scrolling column anchors it on the page you were
-   * reading.
-   *
-   * This used to keep the old `flowStart` whenever the current page happened
-   * to fall inside the loaded range — so paging forward to 208 in paged mode
-   * and switching back put you at the top of the column at 205, three pages
-   * behind where you actually were. The column now always begins at the page
-   * you are on.
-   */
-  useEffect(() => {
-    if (readingMode !== "continuous") return;
-    setFlowStart(currentPage);
-    setFlowEnd(currentPage + 3);
-    programmaticScroll.current = true;
-    requestAnimationFrame(() => {
-      canvasRef.current?.scrollTo({ top: 0 });
-      setTimeout(() => {
-        programmaticScroll.current = false;
-      }, 300);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readingMode]);
+  useLayoutEffect(() => {
+    const root = canvasRef.current;
+    if (!root) return;
+    sheets.current = Array.from(root.querySelectorAll<HTMLElement>("[data-sheet-page]"));
+    if (pendingJump.current) {
+      root.scrollTop = 0;
+      lastScrollTop.current = 0;
+      pendingJump.current = false;
+    } else if (pendingPrepend.current) {
+      const { height, top } = pendingPrepend.current;
+      root.scrollTop = top + (root.scrollHeight - height);
+      lastScrollTop.current = root.scrollTop;
+      pendingPrepend.current = null;
+    }
+    scheduleReadingPage();
+  }, [isOpen, visiblePages, readingMode, scheduleReadingPage]);
 
   // Remember how this device likes to read, for the next book and the next
   // session.
@@ -913,26 +968,23 @@ export function MyProDarkReader({
     return () => observer.disconnect();
   }, [isOpen, pagePainted, readingMode, totalPages, flowEnd]);
 
-  // Which page you are actually looking at, so the dock, chapter crumb and
-  // progress follow the scroll rather than lagging behind it.
+  // Scroll drives the current page; also sample when extraction, font
+  // changes or resizing change the geometry without a scroll event.
   useEffect(() => {
     if (!isOpen || !pagePainted || readingMode !== "continuous") return;
     const root = canvasRef.current;
-    if (!root) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (programmaticScroll.current) return;
-        const top = entries
-          .filter((entry) => entry.isIntersecting)
-          .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
-        const page = Number((top?.target as HTMLElement | undefined)?.dataset.sheetPage);
-        if (page) setCurrentPage(page);
-      },
-      { root, threshold: [0.1, 0.5], rootMargin: "-20% 0px -60% 0px" },
-    );
-    root.querySelectorAll<HTMLElement>("[data-sheet-page]").forEach((el) => observer.observe(el));
-    return () => observer.disconnect();
-  }, [isOpen, pagePainted, readingMode, flowStart, flowEnd, totalPages]);
+    const column = root?.querySelector(".reader-page-wrapper");
+    if (!root || !column) return;
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleReadingPage) : null;
+    observer?.observe(root);
+    observer?.observe(column);
+    scheduleReadingPage();
+    return () => {
+      observer?.disconnect();
+      if (readingFrame.current !== null) cancelAnimationFrame(readingFrame.current);
+      readingFrame.current = null;
+    };
+  }, [isOpen, pagePainted, readingMode, scheduleReadingPage]);
 
   // ----- Bookmarks -----
   const isCurrentPageBookmarked = bookmarks.some((b) => b.page === currentPage);
@@ -1205,7 +1257,7 @@ export function MyProDarkReader({
     const run = () => {
       const el = paraRefs.current.get(`${page}-${para}`);
       if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.scrollIntoView({ behavior: reducedMotion ? "instant" : "smooth", block: "center" });
         setEmphasis(`${page}-${para}`);
         setTimeout(() => setEmphasis(null), 1700);
       } else if (attempts < 8) {
@@ -1219,7 +1271,7 @@ export function MyProDarkReader({
     };
     timer = window.setTimeout(run, 120);
     return () => window.clearTimeout(timer);
-  }, [pendingScroll]);
+  }, [pendingScroll, reducedMotion]);
 
   const toggleFullscreen = () => {
     if (!readerContainerRef.current) return;
@@ -1329,8 +1381,18 @@ export function MyProDarkReader({
   };
 
   /** Turn by one page, or by a whole spread when two are showing. */
-  const turnPage = (direction: 1 | -1) =>
-    flowTo(Math.min(totalPages, Math.max(1, currentPage + direction * pageStep)));
+  const swipe = usePageSwipe(
+    readingMode === "paginated" && pagePainted && !isSidebarOpen && !selection &&
+      !editor && !highlightPicker && !isSettingsOpen && !moreOpen && !isSearching && !ask,
+    reducedMotion, currentPage, totalPages,
+    (direction) => flowTo(currentPageRef.current + direction),
+  );
+  const turnPage = (direction: 1 | -1) => {
+    swipe.cancel();
+    const page = readVisiblePage();
+    const target = Math.min(totalPages, Math.max(1, page + direction * pageStep));
+    if (target !== page) flowTo(target);
+  };
   const atFirstPage = currentPage <= 1;
   const atLastPage = currentPage + pageStep > totalPages;
 
@@ -1482,8 +1544,6 @@ export function MyProDarkReader({
     if (onBar) return;
     if (next !== reveal) setReveal(next);
   };
-
-  if (!isOpen) return null;
 
   // Highlight the matching run of a paragraph's text with any highlight annotations.
   const renderParagraphContent = (text: string, page: number, para: number, isFirst: boolean) => {
@@ -1748,9 +1808,18 @@ const key = `${page}-${idx}`;
     );
   };
 
+  // Keep the sheet subtree stable when only the page label, dock or a menu
+  // changes. In a long continuous column its paragraphs can number thousands.
+  const renderedSheets = useMemo(() => visiblePages.map(renderSheet),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visiblePages, getPageContent, theme, spreadActive, readingMode, sheetFontSize,
+      lineSpacing, readerFont, annotations, activeMarker, emphasis, pdfStatus, totalPages, book.title]);
+  if (!isOpen) return null;
+
   return (
     <div
       ref={readerContainerRef}
+      data-no-tab-swipe
       className={`mypro-dark-reader ${theme}-theme ${colorMode ? "color-mode" : ""} mode-${readingMode} ${ruledPage ? "ruled" : ""} width-${widthPreset(readingWidth).id} ${
         isSidebarOpen ? "panel-open" : ""
       } ${spreadActive ? "spread-on" : ""} ${focusMode ? "focus-mode" : ""} ${
@@ -1767,7 +1836,7 @@ const key = `${page}-${idx}`;
       {/* ================= TOP TOOLBAR ================= */}
       <header className="reader-top-toolbar">
         <div className="toolbar-left">
-          <button type="button" className="reader-back-button" onClick={onClose} aria-label="Back to Library">
+          <button type="button" className="reader-back-button" onClick={close} aria-label="Back to Library">
             <ArrowLeft size={16} />
             <span>Library</span>
           </button>
@@ -1931,10 +2000,10 @@ const key = `${page}-${idx}`;
                 <div className="setting-section">
                   <span className="setting-label">READING MODE</span>
                   <div className="reader-segmented">
-                    <button className={readingMode === "paginated" ? "active" : ""} onClick={() => setReadingMode("paginated")}>
+                    <button className={readingMode === "paginated" ? "active" : ""} onClick={() => switchReadingMode("paginated")}>
                       <BookOpen size={13} /> Paginated
                     </button>
-                    <button className={readingMode === "continuous" ? "active" : ""} onClick={() => setReadingMode("continuous")}>
+                    <button className={readingMode === "continuous" ? "active" : ""} onClick={() => switchReadingMode("continuous")}>
                       <AlignLeft size={13} /> Continuous
                     </button>
                   </div>
@@ -1951,7 +2020,7 @@ const key = `${page}-${idx}`;
                           setSpread(false);
                         } else {
                           setSpread(true);
-                          setReadingMode("paginated");
+                          switchReadingMode("paginated");
                         }
                       }}
                     >
@@ -2417,6 +2486,8 @@ const key = `${page}-${idx}`;
           )}
 
           <div
+            ref={swipe.ref}
+            {...(readingMode === "paginated" ? swipe.handlers : {})}
             className={`reader-page-wrapper ${readingMode} ${spreadActive ? "spread" : ""}`}
             style={{
               // A spread is two columns of the chosen measure and the spine.
@@ -2432,7 +2503,7 @@ const key = `${page}-${idx}`;
               </button>
             )}
 
-            {visiblePages.map((page) => renderSheet(page))}
+            {renderedSheets}
 
             {readingMode === "continuous" && (
               <div className="reader-flow-foot" ref={bottomSentinel}>
@@ -2511,7 +2582,7 @@ const key = `${page}-${idx}`;
               onChange={(e) => flowTo(Number(e.target.value))}
               className="reader-scrubber-slider"
             />
-            <div className="scrubber-fill" style={{ width: `${progressPercent}%` }} />
+            <div className="scrubber-fill" style={{ transform: `scaleX(${progressPercent / 100})` }} />
           </div>
           <span className="scrubber-percent">{progressPercent}%</span>
           {timeLeft && (

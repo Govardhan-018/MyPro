@@ -7361,3 +7361,62 @@ button.learning-thumbnail {
 .library-rings-legend .library-rings-detail {
   white-space: normal;
 }
+
+/* Page drags use a compositor transform, never the old eased transform on
+   every move. Let native vertical scrolling and pinch zoom stay native. */
+.mypro-dark-reader.mode-paginated .reader-page-wrapper {
+  touch-action: pan-y pinch-zoom;
+  transition: none;
+}
+.mypro-dark-reader .reader-main-canvas {
+  overflow-x: hidden;
+  scroll-behavior: auto; /* Explicit page jumps must not animate layout. */
+  transition: none;
+}
+.mypro-dark-reader.mode-continuous .reader-main-canvas {
+  overflow-anchor: none; /* Prepending holds the viewport explicitly. */
+}
+.mypro-dark-reader .reader-bottom-dock {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.mypro-dark-reader .reader-progress-line {
+  transition: none;
+}
+.mypro-dark-reader .reader-progress-line span {
+  transition: transform 100ms ease;
+}
+.mypro-dark-reader .scrubber-fill {
+  width: 100%;
+  transform-origin: left center;
+  transition: transform 100ms ease;
+}
+.mypro-dark-reader button,
+.mypro-dark-reader :is(.reader-back-button, .toolbar-pill-button, .toolbar-icon-button,
+  .sidebar-tab-btn, .canvas-nav-arrow, .dock-icon-btn, .toc-item),
+.mypro-dark-reader.focus-mode .canvas-nav-arrow,
+.mypro-dark-reader .reading-settings-menu button {
+  touch-action: manipulation;
+  transition: scale 100ms ease, opacity 100ms ease;
+}
+.mypro-dark-reader button:active:not(:disabled) {
+  scale: 0.96;
+  opacity: 0.8;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mypro-dark-reader .reader-page-wrapper,
+  .mypro-dark-reader .reader-bottom-dock,
+  .mypro-dark-reader .scrubber-fill,
+  .mypro-dark-reader .reader-progress-line span,
+  .mypro-dark-reader button,
+  .mypro-dark-reader :is(.reader-back-button, .toolbar-pill-button, .toolbar-icon-button,
+    .sidebar-tab-btn, .canvas-nav-arrow, .dock-icon-btn, .toc-item),
+  .mypro-dark-reader.focus-mode .canvas-nav-arrow,
+  .mypro-dark-reader .reading-settings-menu button {
+    transition: none;
+  }
+  .mypro-dark-reader button:active:not(:disabled) {
+    scale: 1;
+  }
+}

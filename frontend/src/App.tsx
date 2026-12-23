@@ -4626,7 +4626,7 @@ function AppShell({
   );
 
   const saveReaderProgress = (
-    title: string,
+    key: string,
     currentPage: number,
     totalPages: number,
     bookmarks: BookmarkItem[],
@@ -4639,7 +4639,7 @@ function AppShell({
     // Stash the latest reader snapshot so it can be reconciled to the API when
     // the reader closes (create new / delete removed annotations + bookmarks).
     readerSync.snapshot({ bookmarks, annotations, currentPage, totalPages, removedAnnotations, removedBookmarks });
-    updateItem(title, (item) => ({
+    updateItem(key, (item) => ({
       ...item,
       currentPage,
       totalPages,
@@ -4649,7 +4649,7 @@ function AppShell({
       highlights,
       annotations,
       accessed: "Just now",
-    }));
+    }), true);
   };
 
   const updatePodcastProgress = (
