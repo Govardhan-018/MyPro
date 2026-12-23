@@ -43,10 +43,12 @@ interface RevisionRow {
   source_type: SourceType;
   content: string;
   source_fingerprint: string | null;
+  pending_fingerprint?: string | null;
   processed_state: ProcessedState;
   processed_position: number;
   revision_version: number;
   generation_status: 'idle' | 'generating' | 'complete' | 'failed';
+  generation_started_at?: string | null;
   generation_state?: RevisionCheckpoint | Record<string, never>;
   pending_content?: string | null;
   pending_content_hash?: string | null;
@@ -78,6 +80,9 @@ interface SourceSnapshot {
 }
 
 const PDF_BUCKET = 'pdf-text';
+// Matches the existing claim RPC's recovery window (migration 0031).
+const GENERATION_LEASE_MS = 10 * 60 * 1000;
+const NO_MATERIAL = 'There is not enough readable material to revise yet.';
 
 const digest = (value: unknown): string =>
   createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
@@ -101,22 +106,44 @@ export class RevisionService {
       this.snapshot(user, itemId),
       this.revisionRow(user, itemId),
     ]);
-    return this.response(revision, snapshot, revision?.source_fingerprint !== snapshot.fingerprint);
+    const interrupted = revision?.generation_status === 'generating' &&
+      !this.inFlight.has(`${user.id}:${itemId}`) &&
+      Boolean(revision.generation_started_at) &&
+      Date.now() - Date.parse(revision.generation_started_at!) >= GENERATION_LEASE_MS;
+    return this.response(revision, snapshot, revision?.source_fingerprint !== snapshot.fingerprint, interrupted);
   }
 
   generate(user: AuthUser, itemId: string, force = false): Promise<Record<string, unknown>> {
     const key = `${user.id}:${itemId}`;
     const running = this.inFlight.get(key);
     if (running) return running;
-    const promise = this.generateOnce(user, itemId, force).finally(() => this.inFlight.delete(key));
-    this.inFlight.set(key, promise);
-    return promise;
+    // Keep the in-process guard for the whole job, but acknowledge as soon as
+    // the database claim succeeds. A long model pass must not hold an HTTP
+    // request open (mobile connections and hosting proxies can drop it).
+    let accept!: (result: Record<string, unknown>) => void;
+    let reject!: (error: unknown) => void;
+    const accepted = new Promise<Record<string, unknown>>((resolve, fail) => {
+      accept = resolve;
+      reject = fail;
+    });
+    this.inFlight.set(key, accepted);
+    void this.generateOnce(user, itemId, force, accept).then(
+      (result) => { this.inFlight.delete(key); accept(result); },
+      (error) => { this.inFlight.delete(key); reject(error); },
+    );
+    return accepted;
   }
 
-  private async generateOnce(user: AuthUser, itemId: string, force: boolean): Promise<Record<string, unknown>> {
+  private async generateOnce(
+    user: AuthUser,
+    itemId: string,
+    force: boolean,
+    accept: (result: Record<string, unknown>) => void,
+  ): Promise<Record<string, unknown>> {
     const snapshot = await this.snapshot(user, itemId);
     const existing = await this.revisionRow(user, itemId);
-    if (!force && existing?.content && existing.source_fingerprint === snapshot.fingerprint) {
+    if (!force && existing?.content && existing.source_fingerprint === snapshot.fingerprint &&
+      existing.generation_status !== 'failed' && existing.generation_status !== 'generating') {
       return this.response(existing, snapshot, false);
     }
 
@@ -142,16 +169,41 @@ export class RevisionService {
       return this.response(current, snapshot, true);
     }
 
+    // The claim timestamp doubles as a lease token. Checking it as well as
+    // the fingerprint prevents an interrupted worker from writing over a
+    // newer retry of the same source, even across a deployment/restart.
+    const claimed = await this.revisionRow(user, itemId);
+    if (!claimed?.generation_started_at || claimed.generation_status !== 'generating' ||
+      claimed.pending_fingerprint !== snapshot.fingerprint) {
+      return this.response(claimed, snapshot, true);
+    }
+    let lease = claimed.generation_started_at;
+    accept({
+      ...this.response(existing, snapshot, true),
+      generating: true,
+      generation_error: null,
+      empty_reason: null,
+    });
+
     try {
-      const full = force || this.needsFullRegeneration(existing, snapshot);
+      // A forced refresh may have failed even though the old note has the
+      // current fingerprint. Retry that full pass rather than returning the
+      // unchanged old note or attempting an incremental pass over no changes.
+      const refreshingSameSource = existing?.source_fingerprint === snapshot.fingerprint &&
+        (existing.generation_status === 'failed' || existing.generation_status === 'generating');
+      const full = force || refreshingSameSource || this.needsFullRegeneration(existing, snapshot);
       const units = await this.units(user, snapshot, existing, full);
       if (!units.length) {
-        await db.from('library_revisions').update({
+        const empty = await db.from('library_revisions').update({
           generation_status: 'failed',
           pending_fingerprint: null,
           generation_started_at: null,
-          last_error: 'There is not enough readable material to revise yet.',
-        }).eq('library_item_id', itemId);
+          last_error: NO_MATERIAL,
+        }).eq('library_item_id', itemId)
+          .eq('pending_fingerprint', snapshot.fingerprint)
+          .eq('generation_started_at', lease).select('id').maybeSingle();
+        if (empty.error) throw new Error(empty.error.message);
+        if (!empty.data) return this.response(await this.revisionRow(user, itemId), snapshot, true);
         return {
           revision: existing?.content ? this.publicRow(existing) : null,
           stale: Boolean(existing?.content),
@@ -172,11 +224,19 @@ export class RevisionService {
         checkpoint: force ? undefined : existing?.generation_state,
         call: (request) => this.revisionModelCall(request),
         saveCheckpoint: async (generationState) => {
-          const saved = await db.from('library_revisions').update({ generation_state: generationState })
+          const nextLease = new Date().toISOString();
+          const saved = await db.from('library_revisions').update({
+            generation_state: generationState,
+            // A long book is still alive if its checkpoints are advancing.
+            generation_started_at: nextLease,
+          })
             .eq('library_item_id', itemId)
             .eq('generation_status', 'generating')
-            .eq('pending_fingerprint', snapshot.fingerprint);
+            .eq('pending_fingerprint', snapshot.fingerprint)
+            .eq('generation_started_at', lease).select('id').maybeSingle();
           if (saved.error) throw new Error(`Could not save revision progress: ${saved.error.message}`);
+          if (!saved.data) throw new Error('Revision generation claim expired');
+          lease = nextLease;
         },
       });
       const content = composed.content.replace(/<script[\s\S]*?<\/script>/gi, '').trim();
@@ -200,6 +260,7 @@ export class RevisionService {
         .eq('library_item_id', itemId)
         .eq('generation_status', 'generating')
         .eq('pending_fingerprint', snapshot.fingerprint)
+        .eq('generation_started_at', lease)
         .select('id').maybeSingle();
       if (staged.error) throw new Error(staged.error.message);
       if (!staged.data) return this.response(await this.revisionRow(user, itemId), snapshot, true);
@@ -232,6 +293,7 @@ export class RevisionService {
         .eq('library_item_id', itemId)
         .eq('generation_status', 'generating')
         .eq('pending_fingerprint', snapshot.fingerprint)
+        .eq('generation_started_at', lease)
         .select('id').maybeSingle();
       if (completed.error) throw new Error(completed.error.message);
       if (!completed.data) {
@@ -263,7 +325,8 @@ export class RevisionService {
         last_error: message.slice(0, 500),
       })
         .eq('library_item_id', itemId)
-        .eq('pending_fingerprint', snapshot.fingerprint);
+        .eq('pending_fingerprint', snapshot.fingerprint)
+        .eq('generation_started_at', lease);
       throw new BadRequestException('The revision could not be updated. Your last saved revision is still safe.');
     }
   }
@@ -469,13 +532,23 @@ export class RevisionService {
     };
   }
 
-  private response(row: RevisionRow | null, snapshot: SourceSnapshot, stale: boolean) {
+  private response(row: RevisionRow | null, snapshot: SourceSnapshot, stale: boolean, interrupted = false) {
+    const failed = row?.generation_status === 'failed';
+    const empty = failed && row?.last_error === NO_MATERIAL;
+    const error = interrupted
+      ? 'The previous generation was interrupted. Retry to resume your saved progress.'
+      : failed && !empty
+        ? /extracted book|missing page/i.test(row?.last_error ?? '')
+          ? 'The extracted book text is not ready. Open the book and let it sync, then retry.'
+          : 'The revision could not be completed. Retry to continue; your previous note is safe.'
+        : null;
     return {
       revision: row?.content ? this.publicRow(row) : null,
       source: { id: snapshot.itemId, type: snapshot.type, title: snapshot.title, creator: snapshot.creator },
       stale,
-      generating: row?.generation_status === 'generating',
-      empty_reason: null,
+      generating: row?.generation_status === 'generating' && !interrupted,
+      empty_reason: empty ? 'Read or mark a little more before creating a revision.' : null,
+      generation_error: error,
     };
   }
 }

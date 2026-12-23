@@ -89,6 +89,8 @@ export interface RevisionResponse {
   stale: boolean;
   generating: boolean;
   empty_reason: string | null;
+  /** A failed background job can have no saved revision yet. */
+  generation_error?: string | null;
 }
 
 /** What `/gmail/status` reports. */
