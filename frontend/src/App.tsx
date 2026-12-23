@@ -102,6 +102,7 @@ import {
 import { usePreference } from "./lib/preferences";
 import { CalendarView } from "./components/calendar/CalendarView";
 import { useAgenda, dayOrder } from "./lib/useAgenda";
+import { useRevision } from "./lib/useRevision";
 import { MobileNavSheet } from "./components/MobileNavSheet";
 import { isApiConfigured } from "./lib/env";
 import { storePdfLocally } from "./utils/pdfStorage";
@@ -121,7 +122,6 @@ import {
   type GmailAccessLevel,
   type PendingActionRow,
   type ReceiptRow,
-  type RevisionResponse,
 } from "./lib/api";
 import { signInWithPassword, signOut, signUpWithPassword } from "./lib/supabase";
 import { useSession } from "./lib/useSession";
@@ -2576,76 +2576,8 @@ function RevisionScreen({
   onBack: () => void;
 }) {
   const sourceId = group.entries.find((entry) => entry.sourceId)?.sourceId;
-  const [state, setState] = useState<RevisionResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [updating, setUpdating] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const regenerate = async () => {
-    if (!sourceId || updating || state?.generating) return;
-    setUpdating(true);
-    setError(null);
-    try {
-      const generated = await api.assistant.regenerateRevision(sourceId);
-      setState(generated);
-    } catch (caught) {
-      setError(
-        caught instanceof AgentOfflineError
-          ? "The agent is offline. Your saved revision is still available."
-          : caught instanceof Error
-            ? caught.message
-            : "The revision could not be regenerated. Your saved revision is still safe.",
-      );
-    } finally {
-      setUpdating(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!sourceId) {
-      setError("This source is not synced yet, so a revision cannot be saved.");
-      setLoading(false);
-      return;
-    }
-    let active = true;
-    let poll: number | undefined;
-    const load = async () => {
-      try {
-        const cached = await api.assistant.revision(sourceId);
-        if (!active) return;
-        setState(cached);
-        setLoading(false);
-        if (cached.generating) {
-          poll = window.setTimeout(load, 2000);
-          return;
-        }
-        if (!cached.revision || cached.stale) {
-          setUpdating(Boolean(cached.revision));
-          const generated = await api.assistant.generateRevision(sourceId);
-          if (!active) return;
-          setState(generated);
-          setUpdating(false);
-          if (generated.generating) poll = window.setTimeout(load, 2000);
-        }
-      } catch (caught) {
-        if (!active) return;
-        setError(
-          caught instanceof AgentOfflineError
-            ? "The agent is offline. Your saved revision will be available when it reconnects."
-            : caught instanceof Error
-              ? caught.message
-              : "The revision could not be loaded.",
-        );
-        setLoading(false);
-        setUpdating(false);
-      }
-    };
-    void load();
-    return () => {
-      active = false;
-      if (poll !== undefined) window.clearTimeout(poll);
-    };
-  }, [sourceId]);
+  const { state, loading, updating, error, regenerate, retry } = useRevision(sourceId);
+  const generating = !error && (updating || state?.generating);
 
   const updated = state?.revision?.updated_at
     ? new Date(state.revision.updated_at).toLocaleString(undefined, {
@@ -2666,16 +2598,16 @@ function RevisionScreen({
           <button
             className="revision-regenerate"
             onClick={() => void regenerate()}
-            disabled={updating || state.generating}
+            disabled={Boolean(generating)}
             aria-label={`Regenerate revision for ${group.title}`}
           >
             <RefreshCw size={15} />
-            <span>{updating || state.generating ? "Regenerating" : "Regenerate"}</span>
+            <span>{generating ? "Regenerating" : "Regenerate"}</span>
           </button>
         )}
       </header>
 
-      {updating && state?.revision && (
+      {generating && state?.revision && (
         <div className="revision-updating" role="status">
           <RefreshCw size={14} /> Regenerating your note. The current version stays safe until it is ready.
         </div>
@@ -2700,23 +2632,29 @@ function RevisionScreen({
             </footer>
           </div>
         </article>
-      ) : loading || updating || state?.generating ? (
+      ) : loading || generating ? (
         <div className="revision-skeleton" aria-label="Creating your revision" aria-busy="true">
           <div />
           <div />
           <div />
           <div />
-          <p>{updating ? "Updating your revision…" : "Building your first revision…"}</p>
+          <p>{generating ? "Creating your revision…" : "Loading your revision…"}</p>
         </div>
       ) : (
         <div className="revision-empty">
           <BookOpen size={24} />
-          <h2>Not enough to revise yet</h2>
-          <p>{state?.empty_reason || error || "Save a note or read a little more, then come back."}</p>
+          <h2>{error ? "Couldn’t create your revision" : "Not enough to revise yet"}</h2>
+          <p>{error || state?.empty_reason || "Save a note or read a little more, then come back."}</p>
+          {error && sourceId && <button className="revision-regenerate" onClick={retry}><RefreshCw size={15} /> Retry</button>}
         </div>
       )}
 
-      {error && state?.revision && <div className="data-banner data-banner-error">{error}</div>}
+      {error && state?.revision && (
+        <div className="data-banner data-banner-error" role="alert">
+          <span>{error}</span>
+          <button type="button" onClick={retry} disabled={updating}><RefreshCw size={13} /> Retry</button>
+        </div>
+      )}
     </section>
   );
 }

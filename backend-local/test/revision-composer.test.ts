@@ -8,6 +8,7 @@ import {
   revisionWordBudget,
   revisionWordCount,
   REVISION_REQUEST_TOKEN_CAP,
+  REVISION_FORMAT_VERSION,
   type RevisionCheckpoint,
   type RevisionModelRequest,
   type RevisionSourceUnit,
@@ -80,6 +81,10 @@ describe('revision essay composer', () => {
     expect(result.content).toContain('A tiny choice rarely feels like a turning point.');
     expect(result.content).not.toMatch(/^\s*(?:[-*+] |\d+[.)] )/m);
     expect(calls).toHaveLength(1);
+    expect(calls[0].system).toContain('simple everyday English');
+    expect(calls[0].system).toContain('short sentences and short paragraphs');
+    expect(calls[0].system).toContain('Define unfamiliar terms');
+    expect(checkpoints.at(-1)?.format).toBe(REVISION_FORMAT_VERSION);
     expect(checkpoints.at(-1)?.next_part).toBe(1);
     expect(result.requestTokenCounts.every((count) => count <= REVISION_REQUEST_TOKEN_CAP)).toBe(true);
   });
@@ -107,6 +112,7 @@ describe('revision essay composer', () => {
     expect(result.partCount).toBeGreaterThanOrEqual(3);
     expect(sectionCalls).toHaveLength(result.partCount);
     expect(bridgeCalls).toHaveLength(result.partCount - 1);
+    expect(bridgeCalls.every((call) => call.system.includes('plain-language'))).toBe(true);
     expect(result.content).toContain('source section (2)');
     expect(result.content).toContain('That small shift opens naturally');
     expect(sectionCalls[0].user).toContain('400–600 words');
