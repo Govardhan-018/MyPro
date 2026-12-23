@@ -127,10 +127,10 @@ export function useLibrary(seed: LibraryItem[]): LibraryState {
 
   // Keep the offline copy current with every local change.
   useEffect(() => {
-    if (!configured || loading) return;
+    if (!configured || loading || error) return;
     const timer = window.setTimeout(() => writeCache(items), 400);
     return () => window.clearTimeout(timer);
-  }, [configured, loading, items]);
+  }, [configured, loading, error, items]);
 
   // The server is the referee: after a queued change lands, adopt what it
   // kept (an older offline position loses to a newer one from elsewhere).

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
 import { isApiConfigured } from './env';
 
@@ -112,43 +112,107 @@ export function entrySource(id: string): { kind: 'annotation' | 'bookmark'; id: 
 }
 
 export interface KnowledgeState {
-  /** Entries from /knowledge, or null when unconfigured (use local derivation). */
+  /** Real entries from /knowledge, or null until a real response is available. */
   entries: KnowledgeEntry[] | null;
+  status: 'loading' | 'loaded' | 'empty' | 'error';
   loading: boolean;
+  /** True only for a quiet refresh while cached real entries remain visible. */
+  refreshing: boolean;
   error: string | null;
   configured: boolean;
+  retry: () => void;
+}
+
+/** Keep the last real response per signed-in user; prototype data never enters this cache. */
+const cacheKey = (uid: string) => `mypro.knowledge.${uid}`;
+
+function userId(): string | null {
+  try {
+    const raw = localStorage.getItem('mypro.session');
+    return raw ? ((JSON.parse(raw) as { user?: { id?: string } }).user?.id ?? null) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readCache(uid: string | null): KnowledgeEntry[] | null {
+  if (!uid) return null;
+  try {
+    const raw = localStorage.getItem(cacheKey(uid));
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    return Array.isArray(parsed) ? (parsed as KnowledgeEntry[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(uid: string | null, entries: KnowledgeEntry[]): void {
+  if (!uid) return;
+  try {
+    localStorage.setItem(cacheKey(uid), JSON.stringify(entries));
+  } catch {
+    /* A full or blocked cache must never stop Knowledge from loading. */
+  }
 }
 
 /** Reads /knowledge (all annotations + bookmarks across the library) server-side. */
 export function useKnowledge(): KnowledgeState {
   const configured = isApiConfigured;
-  const [entries, setEntries] = useState<KnowledgeEntry[] | null>(null);
-  const [loading, setLoading] = useState<boolean>(configured);
+  const [uid] = useState(userId);
+  // A cached *nonempty* response is useful immediately. A cached empty list
+  // should not announce "nothing saved" before the fresh request completes.
+  const [entries, setEntries] = useState<KnowledgeEntry[] | null>(() => {
+    const cached = configured ? readCache(uid) : null;
+    return cached?.length ? cached : null;
+  });
+  const latest = useRef(entries);
+  const [status, setStatus] = useState<KnowledgeState['status']>(
+    !configured || entries?.length ? 'loaded' : 'loading',
+  );
+  const [refreshing, setRefreshing] = useState(configured && Boolean(entries?.length));
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!configured) return;
     let active = true;
-    api.knowledge
-      .get()
-      .then((data) => {
+    const hasSaved = Boolean(latest.current?.length);
+    setRefreshing(hasSaved);
+    if (!hasSaved) setStatus('loading');
+    const run = async () => {
+      setError(null);
+      try {
+        const data = await api.knowledge.get();
         if (!active) return;
         const mapped = [
           ...(data.annotations ?? []).map(annotationToEntry),
           ...(data.bookmarks ?? []).map(bookmarkToEntry),
         ];
+        latest.current = mapped;
         setEntries(mapped);
-        setLoading(false);
-      })
-      .catch((caught) => {
+        writeCache(uid, mapped);
+        setStatus(mapped.length ? 'loaded' : 'empty');
+      } catch (caught) {
         if (!active) return;
         setError(caught instanceof ApiError ? caught.message : 'Could not load your knowledge.');
-        setLoading(false);
-      });
+        setStatus(hasSaved ? 'loaded' : 'error');
+      } finally {
+        if (active) setRefreshing(false);
+      }
+    };
+    void run();
     return () => {
       active = false;
     };
-  }, [configured]);
+  }, [configured, attempt, uid]);
 
-  return { entries, loading, error, configured };
+  return {
+    entries,
+    status,
+    loading: status === 'loading',
+    refreshing,
+    error,
+    configured,
+    retry: () => setAttempt((current) => current + 1),
+  };
 }

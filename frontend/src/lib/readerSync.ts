@@ -88,12 +88,17 @@ export interface ReaderSnapshot {
   annotations: Annotation[];
   currentPage: number;
   totalPages: number;
+  removedAnnotations: ReadonlySet<string>;
+  removedBookmarks: ReadonlySet<number>;
 }
 
 interface ServerState {
   itemId: string;
+  baselineKnown: boolean;
   annotationIds: Set<string>;
   bookmarkIdByPage: Map<number, string>;
+  annotations: AnnotationRow[];
+  bookmarks: Record<string, unknown>[];
 }
 
 export interface ReaderSync {
@@ -117,13 +122,16 @@ export function useReaderSync(configured: boolean): ReaderSync {
   const begin = useCallback((itemId: string) => {
     startedAt.current = new Date().toISOString();
     startPage.current = null;
-    server.current = { itemId, annotationIds: new Set(), bookmarkIdByPage: new Map() };
+    server.current = { itemId, baselineKnown: false, annotationIds: new Set(), bookmarkIdByPage: new Map(), annotations: [], bookmarks: [] };
     snap.current = null;
   }, []);
 
   const setServer = useCallback(
     (itemId: string, annotations: AnnotationRow[], bookmarks: Record<string, unknown>[]) => {
       if (!server.current || server.current.itemId !== itemId) return;
+      server.current.baselineKnown = true;
+      server.current.annotations = annotations;
+      server.current.bookmarks = bookmarks;
       server.current.annotationIds = new Set(annotations.map((a) => a.id));
       server.current.bookmarkIdByPage = new Map(
         bookmarks.map((b) => [typeof b.page === 'number' ? b.page : -1, String(b.id)]),
@@ -146,7 +154,8 @@ export function useReaderSync(configured: boolean): ReaderSync {
       const started = startedAt.current;
       server.current = null;
       snap.current = null;
-      if (!configured || !state || state.itemId !== itemId) return;
+      // Cancelling before a page is rendered is not a reading session.
+      if (!configured || !state || state.itemId !== itemId || !latest) return;
 
       if (latest) {
         // Everything goes through the durable outbox (works offline, retries,
@@ -154,9 +163,12 @@ export function useReaderSync(configured: boolean): ReaderSync {
         // the next open — online or not — starts from exactly this.
         const currentAnnotationIds = new Set(latest.annotations.map((a) => a.id));
         for (const id of state.annotationIds) {
-          if (!currentAnnotationIds.has(id)) outbox.push({ kind: 'annotation.delete', annotationId: id });
+          if (!currentAnnotationIds.has(id) && latest.removedAnnotations.has(id)) outbox.push({ kind: 'annotation.delete', annotationId: id });
         }
-        const rows: AnnotationRow[] = [];
+        // A late response can arrive just as Back closes the reader. Preserve
+        // server entries that never made it into a rendered snapshot; only
+        // an explicit removal is a delete, never a missing array entry.
+        const rows = state.annotations.filter((a) => !currentAnnotationIds.has(a.id) && !latest.removedAnnotations.has(a.id));
         for (const a of latest.annotations) {
           // A new note gets its permanent id now — the server stores it as-is,
           // so a retried create is recognised rather than duplicated.
@@ -173,9 +185,9 @@ export function useReaderSync(configured: boolean): ReaderSync {
 
         const currentPages = new Set(latest.bookmarks.map((b) => b.page));
         for (const [page, id] of state.bookmarkIdByPage) {
-          if (!currentPages.has(page)) outbox.push({ kind: 'bookmark.delete', bookmarkId: id });
+          if (!currentPages.has(page) && latest.removedBookmarks.has(page)) outbox.push({ kind: 'bookmark.delete', bookmarkId: id });
         }
-        const bookmarkRows: Record<string, unknown>[] = [];
+        const bookmarkRows = state.bookmarks.filter((b) => typeof b.page === 'number' && !currentPages.has(b.page) && !latest.removedBookmarks.has(b.page));
         for (const b of latest.bookmarks) {
           const known = state.bookmarkIdByPage.get(b.page);
           const id = known ?? (isUuid(b.id) ? b.id : uuid());
@@ -194,7 +206,10 @@ export function useReaderSync(configured: boolean): ReaderSync {
             created_at: b.createdAt || new Date().toISOString(),
           });
         }
-        writeReaderCache(itemId, rows, bookmarkRows);
+        // If notes were still loading when the reader closed, never replace
+        // the durable cache with an incomplete snapshot. New notes still go
+        // through the outbox above; no unknown server notes are deleted.
+        if (state.baselineKnown) writeReaderCache(itemId, rows, bookmarkRows);
       }
 
       outbox.push({

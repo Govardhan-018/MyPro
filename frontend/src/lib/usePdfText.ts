@@ -42,7 +42,51 @@ export interface PdfTextState {
   revision: number;
 }
 
-export function usePdfText(book: LibraryItem | null, enabled: boolean): PdfTextState {
+export interface PdfDownloadProgress {
+  loaded: number;
+  /** Present only when the server exposes a trustworthy Content-Length. */
+  total?: number;
+}
+
+export async function responseBytes(
+  response: Response,
+  onProgress?: (progress: PdfDownloadProgress) => void,
+): Promise<ArrayBuffer> {
+  const totalHeader = Number(response.headers.get("content-length"));
+  const encoding = response.headers.get("content-encoding");
+  const total = Number.isFinite(totalHeader) && totalHeader > 0 && (!encoding || encoding === "identity")
+    ? totalHeader : undefined;
+  if (!response.body) {
+    const bytes = await response.arrayBuffer();
+    onProgress?.({ loaded: bytes.byteLength, ...(total && bytes.byteLength <= total ? { total } : {}) });
+    return bytes;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    chunks.push(value);
+    loaded += value.byteLength;
+    onProgress?.({ loaded, ...(total && loaded <= total ? { total } : {}) });
+  }
+  const merged = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged.buffer;
+}
+
+export function usePdfText(
+  book: LibraryItem | null,
+  enabled: boolean,
+  onDownloadProgress?: (progress: PdfDownloadProgress) => void,
+): PdfTextState {
   const [source, setSource] = useState<PdfTextSource | null>(null);
   const [revision, setRevision] = useState(0);
   // The reader re-renders constantly; keep the identity of the open document
@@ -57,6 +101,9 @@ export function usePdfText(book: LibraryItem | null, enabled: boolean): PdfTextS
   fileNameRef.current = book?.pdfFileName;
   const urlRef = useRef<string | undefined>(book?.pdfUrl);
   urlRef.current = book?.pdfUrl;
+  const progressRef = useRef(onDownloadProgress);
+  progressRef.current = onDownloadProgress;
+  const initialPage = useRef(book?.currentPage ?? 1);
 
   useEffect(() => {
     if (!enabled || !key || !hasPdf) {
@@ -64,9 +111,14 @@ export function usePdfText(book: LibraryItem | null, enabled: boolean): PdfTextS
       return;
     }
     const itemId = idRef.current;
+    const controller = new AbortController();
+    const report = (progress: PdfDownloadProgress) => {
+      if (!controller.signal.aborted) progressRef.current?.(progress);
+    };
     const next = createPdfTextSource({
       key,
       fileName: fileNameRef.current,
+      initialPage: initialPage.current,
       engine: pdfEngine,
       /**
        * Text recognition for a PDF with no text layer (Phase 10.4).
@@ -78,7 +130,15 @@ export function usePdfText(book: LibraryItem | null, enabled: boolean): PdfTextS
        */
       ocr: createPdfOcr(),
       store,
-      remote: itemId && isApiConfigured ? createPdfTextRemote(api.pdfText, itemId) : undefined,
+      remote: itemId && isApiConfigured ? createPdfTextRemote(api.pdfText, itemId, async (input, init) => {
+        // The signed JSON download is also a real file transfer. Leave the
+        // background upload alone; only count bytes of the opening download.
+        if (init?.method === "PUT") return fetch(input, init);
+        const response = await fetch(input, { ...init, signal: controller.signal });
+        if (!response.ok) return response;
+        const bytes = await responseBytes(response, report);
+        return new Response(bytes, { status: response.status });
+      }) : undefined,
       bytes: async () => {
         // The blob vault is the normal case; a URL is the fallback for books
         // whose PDF lives somewhere reachable.
@@ -87,9 +147,9 @@ export function usePdfText(book: LibraryItem | null, enabled: boolean): PdfTextS
         const url = urlRef.current;
         if (!url) return null;
         try {
-          const res = await fetch(url);
+          const res = await fetch(url, { signal: controller.signal });
           if (!res.ok) return null;
-          return await res.arrayBuffer();
+          return await responseBytes(res, report);
         } catch {
           return null;
         }
@@ -99,6 +159,7 @@ export function usePdfText(book: LibraryItem | null, enabled: boolean): PdfTextS
     setSource(next);
     setRevision((r) => r + 1);
     return () => {
+      controller.abort();
       next.dispose();
     };
   }, [key, hasPdf, enabled]);

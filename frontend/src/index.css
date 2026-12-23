@@ -1292,6 +1292,8 @@ button {
   background: rgba(255, 255, 255, 0.04);
   color: rgba(255, 255, 255, 0.65);
   font-size: 13px;
+  display: flex;
+  align-items: center;
 }
 .data-banner-error {
   border-color: rgba(248, 113, 113, 0.35);
@@ -7657,6 +7659,199 @@ button {
   margin: 0 auto;
   animation: revision-screen-in 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
+/* Book opening owns the whole wait: tap feedback, honest download progress,
+   cancellation, and failures stay visible until the reader paints a page. */
+.book-opening-overlay {
+  position: fixed;
+  z-index: 1400;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  background: color-mix(in srgb, var(--pale) 94%, transparent);
+  color: var(--graphite);
+  backdrop-filter: blur(24px);
+}
+.book-opening-back {
+  position: absolute;
+  top: max(22px, env(safe-area-inset-top));
+  left: 22px;
+  min-height: 44px;
+  padding: 0 14px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: color-mix(in srgb, var(--pale) 7%, transparent);
+  color: var(--graphite);
+  font-family: var(--font-ui);
+  font-size: 13px;
+}
+.book-opening-panel {
+  width: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.book-opening-panel .section-kicker {
+  margin-top: 30px;
+  color: color-mix(in srgb, var(--graphite) 50%, transparent);
+}
+.book-opening-panel h1 {
+  max-width: 100%;
+  margin: 9px 0 8px;
+  font-family: var(--font-heading);
+  font-size: clamp(26px, 7vw, 38px);
+  line-height: 1.08;
+  overflow-wrap: anywhere;
+}
+.book-opening-panel p {
+  min-height: 21px;
+  margin: 0;
+  color: color-mix(in srgb, var(--graphite) 55%, transparent);
+  font-family: var(--font-body);
+  font-size: 14px;
+}
+.turning-book {
+  position: relative;
+  width: 116px;
+  height: 82px;
+  perspective: 700px;
+  filter: drop-shadow(0 18px 24px rgba(0, 0, 0, 0.32));
+}
+.turning-book-cover,
+.turning-book::before,
+.turning-book::after,
+.turning-book-page {
+  position: absolute;
+  top: 0;
+  width: 55px;
+  height: 78px;
+  border: 1px solid color-mix(in srgb, var(--graphite) 18%, transparent);
+  background: color-mix(in srgb, var(--pale) 9%, #171717 91%);
+}
+.turning-book::before,
+.turning-book::after {
+  content: "";
+}
+.turning-book::before {
+  left: 3px;
+  border-radius: 9px 2px 2px 10px;
+  transform: rotateY(8deg) rotateZ(-2deg);
+}
+.turning-book::after {
+  right: 3px;
+  border-radius: 2px 9px 10px 2px;
+  transform: rotateY(-8deg) rotateZ(2deg);
+}
+.turning-book-cover {
+  left: 30px;
+  width: 56px;
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  border-radius: 4px 10px 10px 4px;
+  background: color-mix(in srgb, var(--accent) 26%, #151515);
+  transform: rotateY(-24deg);
+  transform-origin: left center;
+}
+.turning-book-page {
+  z-index: 2;
+  left: 58px;
+  border-radius: 2px 8px 8px 2px;
+  background: color-mix(in srgb, var(--graphite) 88%, #bcbcbc 12%);
+  transform-origin: left center;
+  animation: book-page-turn 1.35s cubic-bezier(0.55, 0.08, 0.35, 0.9) infinite;
+}
+.turning-book-page.page-two { animation-delay: 0.22s; }
+.turning-book-page.page-three { animation-delay: 0.44s; }
+.turning-book.is-error .turning-book-page {
+  animation-play-state: paused;
+  opacity: 0.25;
+}
+@keyframes book-page-turn {
+  0%, 18% { transform: rotateY(0deg); opacity: 0; }
+  25% { opacity: 1; }
+  78%, 100% { transform: rotateY(-178deg); opacity: 0.15; }
+}
+.book-opening-progress {
+  width: min(300px, 82vw);
+  height: 4px;
+  margin-top: 20px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--graphite) 12%, transparent);
+}
+.book-opening-progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 160ms linear;
+}
+.book-opening-panel > strong {
+  margin-top: 8px;
+  color: color-mix(in srgb, var(--graphite) 62%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.book-opening-retry {
+  min-height: 44px;
+  margin-top: 22px;
+  padding: 0 18px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--graphite);
+  font-family: var(--font-ui);
+  font-weight: 650;
+}
+
+.knowledge-meta-loading {
+  display: inline-block;
+  width: 176px;
+  height: 13px;
+  border-radius: 7px;
+  vertical-align: middle;
+}
+.knowledge-loading {
+  display: grid;
+  gap: 0;
+}
+.knowledge-toolbar-skeleton {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 58px;
+  gap: 12px;
+}
+.knowledge-skeleton-card {
+  cursor: default;
+  pointer-events: none;
+}
+.knowledge-skeleton-card .knowledge-group-body {
+  gap: 6px;
+}
+.data-banner-error {
+  justify-content: space-between;
+  gap: 12px;
+}
+.data-banner-error > button {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-ui);
+  font-size: 11px;
+}
 .revision-head {
   display: flex;
   align-items: center;
@@ -7911,15 +8106,18 @@ button {
     grid-row: 1;
   }
   .revision-reading-card {
-    min-height: 66dvh;
-    max-height: 72dvh;
+    min-height: 0;
+    max-height: none;
+    overflow: visible;
     border-radius: 24px;
   }
   .revision-card-head {
     padding: 26px 22px 20px;
   }
   .revision-scroll {
-    padding: 26px 22px 30px;
+    overflow: visible;
+    overscroll-behavior: auto;
+    padding: 26px 22px 42px;
   }
   .revision-meta {
     align-items: flex-start;
@@ -7935,6 +8133,14 @@ button {
   .revision-scroll .md > * {
     animation-duration: 1ms !important;
     animation-delay: 0ms !important;
+  }
+  .book-opening-progress span {
+    transition: none;
+  }
+  .turning-book-page {
+    animation: none;
+    transform: rotateY(-25deg);
+    opacity: 0.8;
   }
 }
 .color-mode .knowledge-type-filter button.active {
