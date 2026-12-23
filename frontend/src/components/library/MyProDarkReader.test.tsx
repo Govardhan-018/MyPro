@@ -125,6 +125,22 @@ describe('Reader opening and Contents', () => {
     expect(saved.mock.lastCall?.[1]).toBe(16);
   });
 
+  it('keeps the three swipe slides separate from the real reading column and reuses the adjacent slide', async () => {
+    localStorage.setItem('mypro.reader.display', JSON.stringify({ readingMode: 'paginated' }));
+    pdf.source = source('ready', true);
+    await render(); await frame(); await frame();
+    const stage = host.querySelector('.reader-swipe-stage')!;
+    expect(stage.hasAttribute('inert')).toBe(true);
+    expect(stage.querySelectorAll('[data-swipe-preview]')).toHaveLength(3);
+    expect(stage.querySelectorAll('[data-sheet-page], [data-para]')).toHaveLength(0);
+    expect(host.querySelectorAll('[data-sheet-page]')).toHaveLength(1);
+    const next = stage.querySelector('[data-swipe-preview="next"]');
+    expect(next?.querySelector('.sheet-page-marker')?.textContent).toBe('13');
+    await act(async () => host.querySelector<HTMLButtonElement>('button[title="Next page ( → )"]')!.click());
+    expect(stage.querySelector('[data-swipe-preview="current"]')).toBe(next);
+    expect(host.querySelector('[data-sheet-page="13"]')).not.toBeNull();
+  });
+
   it('reports the forced failure without saving an unread page', async () => {
     await render();
     pdf.source = source('error');

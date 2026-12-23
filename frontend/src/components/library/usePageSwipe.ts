@@ -10,6 +10,7 @@ interface Swipe {
   width: number;
   travel: number;
   offset: number;
+  startOffset: number;
 }
 
 const selectionActive = () => {
@@ -28,6 +29,8 @@ export function usePageSwipe(
   onTurn: (direction: 1 | -1) => void,
 ) {
   const ref = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
   const gesture = useRef<Swipe | null>(null);
   const animation = useRef<Animation | null>(null);
   const committing = useRef(false);
@@ -46,14 +49,10 @@ export function usePageSwipe(
     }
     animation.current = null;
     committing.current = false;
-    if (ref.current) {
-      ref.current.style.transform = "";
-      ref.current.removeAttribute("data-swiping");
-      for (const preview of ref.current.querySelectorAll<HTMLElement>("[data-swipe-preview]")) {
-        preview.style.top = "";
-        preview.style.height = "";
-      }
-    }
+    if (stripRef.current) stripRef.current.style.transform = "";
+    stageRef.current?.removeAttribute("data-swiping");
+    stageRef.current?.removeAttribute("data-prepared");
+    ref.current?.removeAttribute("data-swiping");
   };
 
   const cancel = () => {
@@ -65,42 +64,40 @@ export function usePageSwipe(
     stopAnimation();
   };
 
-  // Align previews to where their actual sheets will start after a turn,
-  // even when the outgoing sheet was scrolled down or is much taller.
-  const preparePreviews = (wrapper: HTMLDivElement, travel: number) => {
-    wrapper.style.setProperty("--reader-swipe-travel", `${travel}px`);
+  // Warm a viewport-sized strip before axis lock. The real reading column
+  // stays in the scroll layout, even for very long sheets.
+  const prepare = (wrapper: HTMLDivElement) => {
     const canvas = wrapper.parentElement;
-    if (canvas) {
-      const bounds = canvas.getBoundingClientRect();
-      const wrapperTop = wrapper.getBoundingClientRect().top - bounds.top;
-      const style = getComputedStyle(canvas);
-      const top = parseFloat(style.paddingTop) || 0;
-      const bottom = parseFloat(style.paddingBottom) || 0;
-      const wrapperBottom = parseFloat(getComputedStyle(wrapper).paddingBottom) || 0;
-      for (const preview of wrapper.querySelectorAll<HTMLElement>("[data-swipe-preview]")) {
-        const height = preview.firstElementChild?.getBoundingClientRect().height ?? 0;
-        const targetTop = top + Math.max(0, (canvas.clientHeight - top - bottom - wrapperBottom - height) / 2);
-        preview.style.top = `${targetTop - wrapperTop}px`;
-        preview.style.height = `${Math.max(0, Math.min(height, canvas.clientHeight - targetTop))}px`;
-      }
-    }
-    wrapper.setAttribute("data-swiping", "");
+    const stage = stageRef.current;
+    if (!canvas || !stage) return;
+    const padding = getComputedStyle(canvas).padding;
+    const scroll = canvas.scrollTop;
+    stage.style.width = `${canvas.clientWidth || wrapper.clientWidth}px`;
+    stage.style.height = `${canvas.clientHeight}px`;
+    stage.style.setProperty("--reader-swipe-padding", padding);
+    stage.style.setProperty("--reader-swipe-scroll", `${scroll}px`);
+    stage.setAttribute("data-prepared", "");
+  };
+
+  const showStage = () => {
+    stageRef.current?.setAttribute("data-swiping", "");
+    ref.current?.setAttribute("data-swiping", "");
   };
 
   const paintDrag = () => {
     if (reducedMotion || frame.current !== null) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = null;
-      if (ref.current && gesture.current) {
-        ref.current.style.transform = translate(gesture.current.offset);
+      if (stripRef.current && gesture.current) {
+        stripRef.current.style.transform = translate(gesture.current.offset);
       }
     });
   };
 
-  const settle = (offset: number, destination: number, direction?: 1 | -1) => {
+  const settle = (offset: number, destination: number, direction?: 1 | -1, velocity = 0) => {
     cancelFrame();
-    const wrapper = ref.current;
-    if (reducedMotion || !wrapper?.animate || Math.abs(offset - destination) < 1) {
+    const strip = stripRef.current;
+    if (reducedMotion || !strip?.animate || Math.abs(offset - destination) < 1) {
       stopAnimation();
       if (direction) onTurn(direction);
       return;
@@ -108,12 +105,12 @@ export function usePageSwipe(
     committing.current = Boolean(direction);
     // Preserve the last drag position until the animation starts, and keep
     // the destination painted until React commits the newly visible sheet.
-    wrapper.style.transform = translate(offset);
-    const motion = wrapper.animate(
+    strip.style.transform = translate(offset);
+    const motion = strip.animate(
       [{ transform: translate(offset) }, { transform: translate(destination) }],
       {
-        duration: direction ? Math.min(240, Math.max(120, Math.abs(destination - offset) * 0.65)) : 180,
-        easing: "cubic-bezier(.18,.72,.25,1)",
+        duration: direction ? Math.min(230, Math.max(90, Math.abs(destination - offset) / Math.max(1.8, Math.abs(velocity)))) : 190,
+        easing: direction ? "cubic-bezier(.15,.72,.28,1)" : "cubic-bezier(.2,.8,.2,1)",
         fill: "forwards",
       },
     );
@@ -141,12 +138,29 @@ export function usePageSwipe(
     if (!enabled || event.pointerType !== "touch" || !event.isPrimary || selectionActive()) return;
     if (event.clientX < 28 || event.clientX > window.innerWidth - 28) return;
     if ((event.target as HTMLElement).closest("button, input, textarea, select, a, [contenteditable], mark, [role='slider']")) return;
+    // A return animation is interruptible; continue from its painted offset
+    // instead of snapping to the centre when another gesture begins.
+    const strip = stripRef.current;
+    let startOffset = 0;
+    if (animation.current && strip) {
+      const transform = getComputedStyle(strip).transform;
+      if (transform && transform !== "none" && typeof DOMMatrixReadOnly !== "undefined") {
+        startOffset = new DOMMatrixReadOnly(transform).m41;
+      }
+    }
     stopAnimation();
-    const width = event.currentTarget.clientWidth;
+    const width = event.currentTarget.parentElement?.clientWidth || event.currentTarget.clientWidth;
+    if (!reducedMotion) {
+      prepare(event.currentTarget);
+      if (startOffset) {
+        showStage();
+        if (strip) strip.style.transform = translate(startOffset);
+      }
+    }
     gesture.current = {
       id: event.pointerId, x: event.clientX, y: event.clientY,
       samples: [{ x: event.clientX, time: event.timeStamp }], locked: false,
-      width, travel: width + 24, offset: 0,
+      width, travel: width, offset: startOffset, startOffset,
     };
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -154,19 +168,20 @@ export function usePageSwipe(
     if (!g || g.id !== event.pointerId) return;
     const dx = event.clientX - g.x;
     const dy = event.clientY - g.y;
-    if (selectionActive()) { cancel(); return; }
     if (!g.locked) {
+      if (selectionActive()) { cancel(); return; }
       if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) { cancel(); return; }
       if (Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
       g.locked = true;
       event.currentTarget.setPointerCapture?.(event.pointerId);
-      if (!reducedMotion) preparePreviews(event.currentTarget, g.travel);
+      if (!reducedMotion) showStage();
     }
     if (event.cancelable) event.preventDefault();
     g.samples.push({ x: event.clientX, time: event.timeStamp });
     g.samples = g.samples.filter((sample) => sample.time >= event.timeStamp - 100);
     const blocked = (dx < 0 && page >= totalPages) || (dx > 0 && page <= 1);
-    g.offset = Math.max(-g.travel, Math.min(g.travel, blocked ? dx * 0.16 : dx));
+    const drag = g.startOffset + dx;
+    g.offset = Math.max(-g.travel, Math.min(g.travel, blocked ? drag * 0.16 : drag));
     paintDrag();
   };
   const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
@@ -185,9 +200,11 @@ export function usePageSwipe(
       if (event.cancelable) event.preventDefault();
       // Slide both sheets to their destination first. Only then update the
       // reader position, avoiding a mid-animation content replacement.
-      settle(g.offset, -direction * g.travel, direction);
-    } else {
+      settle(g.offset, -direction * g.travel, direction, velocity);
+    } else if (g.locked || g.startOffset) {
       settle(g.offset, 0);
+    } else {
+      stopAnimation();
     }
   };
   const onPointerCancel = (event: PointerEvent<HTMLDivElement>) => {
@@ -203,5 +220,5 @@ export function usePageSwipe(
   // Native long-press/context menus cancel the drag without relying on a
   // wall-clock threshold that misclassifies a late pointermove on slow devices.
   const onContextMenu = () => { if (gesture.current) cancel(); };
-  return { ref, cancel, handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onLostPointerCapture, onContextMenu } };
+  return { ref, stageRef, stripRef, cancel, handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onLostPointerCapture, onContextMenu } };
 }
