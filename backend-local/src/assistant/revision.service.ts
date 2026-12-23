@@ -7,6 +7,7 @@ import { env } from '../config/env';
 import {
   composeRevisionEssay,
   revisionContentHash,
+  revisionWordCount,
   REVISION_FORMAT_VERSION,
   type RevisionCheckpoint,
   type RevisionModelRequest,
@@ -103,19 +104,19 @@ export class RevisionService {
     return this.response(revision, snapshot, revision?.source_fingerprint !== snapshot.fingerprint);
   }
 
-  generate(user: AuthUser, itemId: string): Promise<Record<string, unknown>> {
+  generate(user: AuthUser, itemId: string, force = false): Promise<Record<string, unknown>> {
     const key = `${user.id}:${itemId}`;
     const running = this.inFlight.get(key);
     if (running) return running;
-    const promise = this.generateOnce(user, itemId).finally(() => this.inFlight.delete(key));
+    const promise = this.generateOnce(user, itemId, force).finally(() => this.inFlight.delete(key));
     this.inFlight.set(key, promise);
     return promise;
   }
 
-  private async generateOnce(user: AuthUser, itemId: string): Promise<Record<string, unknown>> {
+  private async generateOnce(user: AuthUser, itemId: string, force: boolean): Promise<Record<string, unknown>> {
     const snapshot = await this.snapshot(user, itemId);
     const existing = await this.revisionRow(user, itemId);
-    if (existing?.content && existing.source_fingerprint === snapshot.fingerprint) {
+    if (!force && existing?.content && existing.source_fingerprint === snapshot.fingerprint) {
       return this.response(existing, snapshot, false);
     }
 
@@ -142,7 +143,7 @@ export class RevisionService {
     }
 
     try {
-      const full = this.needsFullRegeneration(existing, snapshot);
+      const full = force || this.needsFullRegeneration(existing, snapshot);
       const units = await this.units(user, snapshot, existing, full);
       if (!units.length) {
         await db.from('library_revisions').update({
@@ -168,7 +169,7 @@ export class RevisionService {
         },
         units,
         fingerprint: snapshot.fingerprint,
-        checkpoint: existing?.generation_state,
+        checkpoint: force ? undefined : existing?.generation_state,
         call: (request) => this.revisionModelCall(request),
         saveCheckpoint: async (generationState) => {
           const saved = await db.from('library_revisions').update({ generation_state: generationState })
@@ -185,6 +186,8 @@ export class RevisionService {
         unit_count: units.length,
         character_count: units.reduce((total, unit) => total + unit.text.length, 0),
         coverage_position: snapshot.position,
+        generated_words: revisionWordCount(content),
+        target_words: composed.wordBudget,
         format: REVISION_FORMAT_VERSION,
       };
 

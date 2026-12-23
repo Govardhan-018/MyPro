@@ -1,10 +1,10 @@
 import { createHash } from 'crypto';
 
-export const REVISION_FORMAT_VERSION = 2;
+export const REVISION_FORMAT_VERSION = 3;
 export const REVISION_REQUEST_TOKEN_CAP = 7_000;
 export const REVISION_SAFETY_TOKENS = 400;
 export const REVISION_SECTION_OUTPUT_TOKENS = 1_300;
-export const REVISION_JOIN_OUTPUT_TOKENS = 320;
+export const REVISION_JOIN_OUTPUT_TOKENS = 180;
 
 const SOURCE_PART_TOKEN_TARGET = 3_600;
 const CONTINUITY_CHAR_LIMIT = 1_400;
@@ -43,11 +43,18 @@ export interface RevisionModelRequest {
   tokenCount: number;
 }
 
+export interface RevisionWordBudget {
+  min: number;
+  target: number;
+  max: number;
+}
+
 export interface RevisionComposeResult {
   content: string;
   checkpoint: RevisionCheckpoint;
   requestTokenCounts: number[];
   partCount: number;
+  wordBudget: RevisionWordBudget;
 }
 
 export type RevisionModelCall = (request: RevisionModelRequest) => Promise<string>;
@@ -59,19 +66,69 @@ const SECTION_SYSTEM = [
   'Write flowing prose, not notes: no bullets, numbered lists, tables, checklists, or study-guide labels.',
   'Use concrete examples present in the source and preserve meaningful page or time references.',
   'Open the first section with a hook. Later sections must continue naturally from the continuity summary.',
-  'Use at most one short level-two Markdown subheading in this section and no level-one heading.',
+  'Usually use no heading; across the complete essay there should be only a few short level-two Markdown subheadings.',
+  'Respect the requested word allowance by selecting the most essential ideas in this source part.',
   'Do not use LaTeX delimiters. Write equations in readable plain text.',
   'Return exactly <section>Markdown prose</section><continuity>A brief factual summary for the next writer</continuity>.',
 ].join(' ');
 
 const BRIDGE_SYSTEM = [
   'You smooth one join between two already-written sections of a reading essay.',
-  'Return one short transition paragraph only: no heading, list, quotation, XML, commentary, or new fact.',
-  'Use only the supplied ending and opening. Do not repeat either passage.',
+  'Return one very short transition sentence only: no heading, list, quotation, XML, commentary, or new fact.',
+  'Use only the supplied ending and opening. Do not repeat either passage or exceed the requested word allowance.',
 ].join(' ');
 
 export function revisionContentHash(value: string): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+export function revisionWordBudget(source: RevisionSource): RevisionWordBudget {
+  // Podcast positions are seconds; two minutes of listening is treated as one
+  // page-equivalent so spoken and written sources stay similarly readable.
+  const pages = Math.max(1, source.type === 'book' ? source.position : Math.ceil(source.position / 120));
+  if (pages <= 50) return { min: 150, target: 200, max: 250 };
+  if (pages <= 100) return { min: 400, target: 500, max: 600 };
+  if (pages < 250) return { min: 600, target: 800, max: 1_000 };
+  return { min: 800, target: 1_000, max: 1_200 };
+}
+
+export function revisionWordCount(value: string): number {
+  return value.match(/[\p{L}\p{N}]+(?:[’'][\p{L}\p{N}]+)*/gu)?.length ?? 0;
+}
+
+/** Keeps complete paragraphs and sentences; it never slices prose mid-sentence. */
+export function capRevisionWords(value: string, maxWords: number): string {
+  const content = value.trim();
+  if (revisionWordCount(content) <= maxWords) return content;
+
+  const kept: string[] = [];
+  let remaining = maxWords;
+  const paragraphs = content.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
+  for (const paragraph of paragraphs) {
+    const words = revisionWordCount(paragraph);
+    if (words <= remaining) {
+      kept.push(paragraph);
+      remaining -= words;
+      continue;
+    }
+
+    if (!/^#{1,6}\s/.test(paragraph)) {
+      const sentences = paragraph.match(/[^.!?]+(?:[.!?]+["')\]]*|$)/g)
+        ?.map((sentence) => sentence.trim()).filter(Boolean) ?? [];
+      const partial: string[] = [];
+      for (const sentence of sentences) {
+        const sentenceWords = revisionWordCount(sentence);
+        if (sentenceWords > remaining) break;
+        partial.push(sentence);
+        remaining -= sentenceWords;
+      }
+      if (partial.length) kept.push(partial.join(' '));
+    }
+    break;
+  }
+
+  while (kept.length && /^#{1,6}\s/.test(kept.at(-1) ?? '')) kept.pop();
+  return kept.join('\n\n').trim();
 }
 
 /**
@@ -192,12 +249,17 @@ function sectionRequest(
   index: number,
   count: number,
   continuity: string,
+  sectionWordTarget: number,
+  wordBudget: RevisionWordBudget,
   correction?: string,
 ): string {
   const position = source.type === 'book' ? `page ${source.position}` : `${source.position} seconds`;
+  const sectionMin = Math.max(10, Math.floor(sectionWordTarget * 0.8));
+  const sectionMax = Math.max(sectionMin, Math.ceil(sectionWordTarget * 1.15));
   return [
     `Source: ${sourceLabel(source)}. Known coverage ends at ${position}.`,
-    `Write section ${index + 1} of ${count}.`,
+    `The complete essay should target ${wordBudget.min}–${wordBudget.max} words (aim near ${wordBudget.target}).`,
+    `Write section ${index + 1} of ${count} in about ${sectionMin}–${sectionMax} words.`,
     index === 0
       ? 'Begin with an inviting hook and establish the central thread.'
       : `Continue from this factual summary of the earlier sections: <continuity>${continuity || 'No earlier summary was available.'}</continuity>`,
@@ -227,9 +289,9 @@ function edgeParagraph(value: string, fromEnd: boolean): string {
   return fromEnd ? selected.slice(-JOIN_CONTEXT_CHAR_LIMIT) : selected.slice(0, JOIN_CONTEXT_CHAR_LIMIT);
 }
 
-function bridgeRequest(left: string, right: string): string {
+function bridgeRequest(left: string, right: string, maxWords: number): string {
   return [
-    'Write the transition that belongs between these passages.',
+    `Write the transition that belongs between these passages in no more than ${maxWords} words.`,
     `<ending>${edgeParagraph(left, true)}</ending>`,
     `<opening>${edgeParagraph(right, false)}</opening>`,
   ].join('\n');
@@ -251,6 +313,8 @@ async function validatedSectionCall(
   index: number,
   count: number,
   continuity: string,
+  sectionWordTarget: number,
+  wordBudget: RevisionWordBudget,
   requestTokenCounts: number[],
 ): Promise<{ section: string; continuity: string }> {
   let lastError = '';
@@ -261,14 +325,20 @@ async function validatedSectionCall(
       index,
       count,
       continuity,
+      sectionWordTarget,
+      wordBudget,
       attempt ? `Correct the previous format error: ${lastError}. Return the exact required envelope.` : undefined,
     );
-    const tokenCount = assertRequestBudget(SECTION_SYSTEM, user, REVISION_SECTION_OUTPUT_TOKENS);
+    const outputTokens = Math.min(
+      REVISION_SECTION_OUTPUT_TOKENS,
+      Math.max(180, Math.ceil(sectionWordTarget * 2) + 120),
+    );
+    const tokenCount = assertRequestBudget(SECTION_SYSTEM, user, outputTokens);
     requestTokenCounts.push(tokenCount);
     try {
       return parseSection(await call({
         kind: 'section', index, system: SECTION_SYSTEM, user,
-        maxTokens: REVISION_SECTION_OUTPUT_TOKENS, tokenCount,
+        maxTokens: outputTokens, tokenCount,
       }));
     } catch (error) {
       lastError = error instanceof Error ? error.message : 'invalid section';
@@ -287,6 +357,14 @@ export async function composeRevisionEssay(params: {
 }): Promise<RevisionComposeResult> {
   const parts = revisionSourceParts(params.units);
   if (!parts.length) throw new Error('There is no source material to revise');
+
+  const wordBudget = revisionWordBudget(params.source);
+  const possibleBridgeWords = parts.length > 1
+    ? Math.min(18, Math.floor((wordBudget.target * 0.12) / (parts.length - 1)))
+    : 0;
+  const bridgeWordTarget = possibleBridgeWords >= 8 ? possibleBridgeWords : 0;
+  const bridgeWords = bridgeWordTarget * Math.max(0, parts.length - 1);
+  const sectionWordTarget = Math.max(12, Math.floor((wordBudget.target - bridgeWords) / parts.length));
   const partHashes = parts.map((part) => revisionContentHash(JSON.stringify(part)));
   const state = validCheckpoint(params.checkpoint, params.fingerprint, partHashes)
     ?? checkpointFor(params.fingerprint, partHashes);
@@ -295,7 +373,7 @@ export async function composeRevisionEssay(params: {
   for (let index = state.next_part; index < parts.length; index += 1) {
     const generated = await validatedSectionCall(
       params.call, params.source, parts[index], index, parts.length,
-      state.continuity, requestTokenCounts,
+      state.continuity, sectionWordTarget, wordBudget, requestTokenCounts,
     );
     state.sections[index] = generated.section;
     state.continuity = generated.continuity;
@@ -303,17 +381,24 @@ export async function composeRevisionEssay(params: {
     await params.saveCheckpoint({ ...state, sections: [...state.sections], bridges: [...state.bridges] });
   }
 
-  for (let index = state.next_bridge; index < state.sections.length - 1; index += 1) {
-    const user = bridgeRequest(state.sections[index], state.sections[index + 1]);
-    const tokenCount = assertRequestBudget(BRIDGE_SYSTEM, user, REVISION_JOIN_OUTPUT_TOKENS);
-    requestTokenCounts.push(tokenCount);
-    const bridge = parseBridge(await params.call({
-      kind: 'bridge', index, system: BRIDGE_SYSTEM, user,
-      maxTokens: REVISION_JOIN_OUTPUT_TOKENS, tokenCount,
-    }));
-    state.bridges[index] = bridge;
-    state.next_bridge = index + 1;
-    await params.saveCheckpoint({ ...state, sections: [...state.sections], bridges: [...state.bridges] });
+  if (bridgeWordTarget) {
+    for (let index = state.next_bridge; index < state.sections.length - 1; index += 1) {
+      const user = bridgeRequest(state.sections[index], state.sections[index + 1], bridgeWordTarget);
+      const tokenCount = assertRequestBudget(BRIDGE_SYSTEM, user, REVISION_JOIN_OUTPUT_TOKENS);
+      requestTokenCounts.push(tokenCount);
+      const candidate = parseBridge(await params.call({
+        kind: 'bridge', index, system: BRIDGE_SYSTEM, user,
+        maxTokens: REVISION_JOIN_OUTPUT_TOKENS, tokenCount,
+      }));
+      // A transition is optional; dropping an overlong one protects space for
+      // source-backed ideas from later sections.
+      state.bridges[index] = revisionWordCount(candidate) <= bridgeWordTarget ? candidate : '';
+      state.next_bridge = index + 1;
+      await params.saveCheckpoint({ ...state, sections: [...state.sections], bridges: [...state.bridges] });
+    }
+  } else {
+    state.bridges = [];
+    state.next_bridge = Math.max(0, state.sections.length - 1);
   }
 
   const assembled: string[] = [];
@@ -321,7 +406,7 @@ export async function composeRevisionEssay(params: {
     assembled.push(state.sections[index]);
     if (state.bridges[index]) assembled.push(state.bridges[index]);
   }
-  const content = assembled.join('\n\n').trim();
+  const content = capRevisionWords(assembled.join('\n\n'), wordBudget.max);
   if (content.length < 80) throw new Error('The generated revision was incomplete');
-  return { content, checkpoint: state, requestTokenCounts, partCount: parts.length };
+  return { content, checkpoint: state, requestTokenCounts, partCount: parts.length, wordBudget };
 }

@@ -2558,6 +2558,26 @@ function RevisionScreen({
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const regenerate = async () => {
+    if (!sourceId || updating || state?.generating) return;
+    setUpdating(true);
+    setError(null);
+    try {
+      const generated = await api.assistant.regenerateRevision(sourceId);
+      setState(generated);
+    } catch (caught) {
+      setError(
+        caught instanceof AgentOfflineError
+          ? "The agent is offline. Your saved revision is still available."
+          : caught instanceof Error
+            ? caught.message
+            : "The revision could not be regenerated. Your saved revision is still safe.",
+      );
+    } finally {
+      setUpdating(false);
+    }
+  };
+
   useEffect(() => {
     if (!sourceId) {
       setError("This source is not synced yet, so a revision cannot be saved.");
@@ -2619,11 +2639,22 @@ function RevisionScreen({
         <button className="knowledge-back" onClick={onBack} aria-label={`Back to ${group.title}`}>
           <ChevronLeft size={17} /> {group.title}
         </button>
+        {state?.revision?.content && (
+          <button
+            className="revision-regenerate"
+            onClick={() => void regenerate()}
+            disabled={updating || state.generating}
+            aria-label={`Regenerate revision for ${group.title}`}
+          >
+            <RefreshCw size={15} />
+            <span>{updating || state.generating ? "Regenerating" : "Regenerate"}</span>
+          </button>
+        )}
       </header>
 
       {updating && state?.revision && (
         <div className="revision-updating" role="status">
-          <RefreshCw size={14} /> Adding what you learned since the last revision…
+          <RefreshCw size={14} /> Regenerating your note. The current version stays safe until it is ready.
         </div>
       )}
 

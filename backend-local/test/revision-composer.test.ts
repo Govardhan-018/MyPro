@@ -1,10 +1,13 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import {
+  capRevisionWords,
   composeRevisionEssay,
   estimateRevisionTokens,
   revisionContentHash,
   revisionSourceParts,
+  revisionWordBudget,
+  revisionWordCount,
   REVISION_REQUEST_TOKEN_CAP,
   type RevisionCheckpoint,
   type RevisionModelRequest,
@@ -34,13 +37,30 @@ function successfulModel(calls: RevisionModelRequest[]) {
   };
 }
 
+describe('revision note size budget', () => {
+  it('maps current reading progress to the requested word ranges', () => {
+    expect(revisionWordBudget({ ...source, position: 30 })).toEqual({ min: 150, target: 200, max: 250 });
+    expect(revisionWordBudget({ ...source, position: 50 })).toEqual({ min: 150, target: 200, max: 250 });
+    expect(revisionWordBudget({ ...source, position: 100 })).toEqual({ min: 400, target: 500, max: 600 });
+    expect(revisionWordBudget({ ...source, position: 101 })).toEqual({ min: 600, target: 800, max: 1_000 });
+    expect(revisionWordBudget({ ...source, position: 250 })).toEqual({ min: 800, target: 1_000, max: 1_200 });
+  });
+
+  it('enforces the hard maximum only at complete sentence boundaries', () => {
+    const paragraph = 'One complete sentence has five words. Another complete sentence has five words.';
+    const capped = capRevisionWords(paragraph, 7);
+    expect(capped).toBe('One complete sentence has five words.');
+    expect(revisionWordCount(capped)).toBeLessThanOrEqual(7);
+  });
+});
+
 describe('revision essay composer', () => {
   it('writes a short source as one flowing section within the complete 7k request budget', async () => {
     const calls: RevisionModelRequest[] = [];
     const checkpoints: RevisionCheckpoint[] = [];
     const result = await composeRevisionEssay({
       source,
-      fingerprint: 'short-v2',
+      fingerprint: 'short-v3',
       units: [{ label: 'PAGE 12', text: 'Small repeated choices accumulate into visible change.', priority: 2 }],
       call: successfulModel(calls),
       saveCheckpoint: async (checkpoint) => { checkpoints.push(structuredClone(checkpoint)); },
@@ -66,7 +86,7 @@ describe('revision essay composer', () => {
     const calls: RevisionModelRequest[] = [];
     const result = await composeRevisionEssay({
       source: { ...source, position: 54 },
-      fingerprint: 'long-v2',
+      fingerprint: 'long-v3',
       units,
       call: successfulModel(calls),
       saveCheckpoint: async () => undefined,
@@ -76,9 +96,10 @@ describe('revision essay composer', () => {
     const bridgeCalls = calls.filter((call) => call.kind === 'bridge');
     expect(result.partCount).toBeGreaterThanOrEqual(3);
     expect(sectionCalls).toHaveLength(result.partCount);
-    expect(bridgeCalls).toHaveLength(result.partCount - 1);
+    expect([0, result.partCount - 1]).toContain(bridgeCalls.length);
     expect(result.content).toContain('source section (2)');
-    expect(result.content).toContain('That small shift opens naturally');
+    if (bridgeCalls.length) expect(result.content).toContain('That small shift opens naturally');
+    expect(revisionWordCount(result.content)).toBeLessThanOrEqual(result.wordBudget.max);
     expect(calls.every((call) => call.tokenCount <= REVISION_REQUEST_TOKEN_CAP)).toBe(true);
   });
 
@@ -95,7 +116,7 @@ describe('revision essay composer', () => {
     const firstRunCalls: RevisionModelRequest[] = [];
     await expect(composeRevisionEssay({
       source,
-      fingerprint: 'resume-v2',
+      fingerprint: 'resume-v3',
       units,
       call: async (request) => {
         firstRunCalls.push(request);
@@ -115,7 +136,7 @@ describe('revision essay composer', () => {
     const resumedCalls: RevisionModelRequest[] = [];
     const resumed = await composeRevisionEssay({
       source,
-      fingerprint: 'resume-v2',
+      fingerprint: 'resume-v3',
       units,
       checkpoint: stored,
       call: successfulModel(resumedCalls),

@@ -7658,7 +7658,47 @@ button {
   animation: revision-screen-in 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .revision-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   margin-bottom: 18px;
+}
+.revision-head .knowledge-back {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.revision-regenerate {
+  min-height: 42px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  color: color-mix(in srgb, var(--graphite) 78%, transparent);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease, opacity 180ms ease;
+}
+.revision-regenerate:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+.revision-regenerate:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+.revision-regenerate:disabled svg {
+  animation: revision-spin 1.2s linear infinite;
 }
 .revision-reading-card {
   display: flex;

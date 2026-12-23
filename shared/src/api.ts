@@ -528,6 +528,9 @@ export function createApi(
       /** Generates only when the server detects relevant source changes. */
       generateRevision: (itemId: string) =>
         agentPost<RevisionResponse>(`/assistant/revisions/${itemId}`, {}),
+      /** Rebuilds the complete note while keeping the saved copy until success. */
+      regenerateRevision: (itemId: string) =>
+        agentPost<RevisionResponse>(`/assistant/revisions/${itemId}`, { force: true }),
     },
 
     /** Things the companion watches for you (Phase 20.6). Render-owned, so

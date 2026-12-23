@@ -67,10 +67,14 @@ export class AssistantController {
     return this.revisions.status(user, itemId);
   }
 
-  /** Generate only when the source fingerprint changed; otherwise return cache. */
+  /** Generate when the source changed, or force a fresh pass when requested. */
   @Post('revisions/:itemId')
-  generateRevision(@CurrentUser() user: AuthUser, @Param('itemId') itemId: string) {
-    return this.revisions.generate(user, itemId);
+  generateRevision(
+    @CurrentUser() user: AuthUser,
+    @Param('itemId') itemId: string,
+    @Body() body: { force?: boolean } = {},
+  ) {
+    return this.revisions.generate(user, itemId, body.force === true);
   }
 
   /**
