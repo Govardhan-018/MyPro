@@ -23,9 +23,14 @@ describe("Page swipe", () => {
       turn(direction);
       setPage((current) => current + direction);
     });
-    return <div ref={swipe.ref} {...swipe.handlers} data-page={page}><p>Reading text</p><input type="range" /></div>;
+    return <div className="canvas">
+      <div ref={swipe.ref} {...swipe.handlers} data-page={page}><p>Reading text</p><input type="range" /></div>
+      <div ref={swipe.stageRef} className="stage"><div ref={swipe.stripRef} className="strip" /></div>
+    </div>;
   }
-  const wrapper = () => host.firstElementChild as HTMLDivElement;
+  const wrapper = () => host.querySelector<HTMLDivElement>("[data-page]")!;
+  const stage = () => host.querySelector<HTMLDivElement>(".stage")!;
+  const strip = () => host.querySelector<HTMLDivElement>(".strip")!;
   const pointer = (type: string, x: number, y: number, target = wrapper().querySelector("p")!, time?: number) => {
     const event = new PointerEvent(type, {
       bubbles: true, cancelable: true, pointerType: "touch", isPrimary: true,
@@ -37,7 +42,7 @@ describe("Page swipe", () => {
   const render = async (options: { enabled?: boolean; reduced?: boolean; startingPage?: number } = {}) => {
     await act(async () => root.render(<Probe {...options} />));
     Object.defineProperty(wrapper(), "clientWidth", { value: 360 });
-    wrapper().animate = animate as unknown as HTMLElement["animate"];
+    strip().animate = animate as unknown as HTMLElement["animate"];
     wrapper().setPointerCapture = vi.fn();
     wrapper().hasPointerCapture = vi.fn(() => true);
     wrapper().releasePointerCapture = vi.fn();
@@ -69,7 +74,9 @@ describe("Page swipe", () => {
       pointer("pointermove", 240, 200);
       expect(frames.size).toBe(1);
       paint();
-      expect(wrapper().style.transform).toContain("140px");
+      expect(strip().style.transform).toContain("140px");
+      expect(wrapper().style.transform).toBe("");
+      expect(stage().hasAttribute("data-swiping")).toBe(true);
       pointer("pointerup", 240, 200);
       pointer("pointerup", 240, 200);
       expect(turn).not.toHaveBeenCalled();
@@ -79,7 +86,7 @@ describe("Page swipe", () => {
     expect(turn).toHaveBeenCalledExactlyOnceWith(-1);
     expect(wrapper().dataset.page).toBe("1");
     expect(animate).toHaveBeenCalledWith(
-      [{ transform: "translate3d(140px, 0, 0)" }, { transform: "translate3d(384px, 0, 0)" }],
+      [{ transform: "translate3d(140px, 0, 0)" }, { transform: "translate3d(360px, 0, 0)" }],
       expect.any(Object),
     );
   });
@@ -89,7 +96,7 @@ describe("Page swipe", () => {
       pointer("pointerdown", 250, 200);
       pointer("pointermove", 110, 200);
       paint();
-      expect(wrapper().style.transform).toContain("-140px");
+      expect(strip().style.transform).toContain("-140px");
       pointer("pointerup", 110, 200);
       expect(turn).not.toHaveBeenCalled();
       finish();
@@ -97,7 +104,7 @@ describe("Page swipe", () => {
     expect(turn).toHaveBeenCalledExactlyOnceWith(1);
     expect(wrapper().dataset.page).toBe("3");
     expect(animate).toHaveBeenCalledWith(
-      [{ transform: "translate3d(-140px, 0, 0)" }, { transform: "translate3d(-384px, 0, 0)" }],
+      [{ transform: "translate3d(-140px, 0, 0)" }, { transform: "translate3d(-360px, 0, 0)" }],
       expect.any(Object),
     );
   });
@@ -107,7 +114,7 @@ describe("Page swipe", () => {
       pointer("pointerdown", 100, 200);
       pointer("pointermove", 250, 200);
       paint();
-      expect(wrapper().style.transform).toContain("24px");
+      expect(strip().style.transform).toContain("24px");
       pointer("pointerup", 250, 200);
       finish();
     });
@@ -124,8 +131,36 @@ describe("Page swipe", () => {
       finish();
     });
     expect(turn).not.toHaveBeenCalled();
-    expect(wrapper().style.transform).toBe("");
+    expect(strip().style.transform).toBe("");
     expect(wrapper().hasAttribute("data-swiping")).toBe(false);
+    expect(stage().hasAttribute("data-swiping")).toBe(false);
+    expect(stage().hasAttribute("data-prepared")).toBe(false);
+  });
+  it("prepares the viewport at pointerdown, preserves a long page's scroll and never moves the reading column", async () => {
+    await render();
+    const canvas = wrapper().parentElement!;
+    Object.defineProperty(canvas, "clientWidth", { value: 390 });
+    canvas.style.padding = "18px 12px 132px";
+    canvas.scrollTop = 1430;
+    await act(async () => {
+      pointer("pointerdown", 250, 200);
+      expect(stage().hasAttribute("data-prepared")).toBe(true);
+      expect(stage().style.getPropertyValue("--reader-swipe-scroll")).toBe("1430px");
+      expect(stage().style.getPropertyValue("--reader-swipe-padding")).toBe("18px 12px 132px");
+      expect(stage().hasAttribute("data-swiping")).toBe(false);
+      pointer("pointermove", 100, 200);
+      paint();
+      expect(strip().style.transform).toContain("-150px");
+      expect(wrapper().style.transform).toBe("");
+      expect(canvas.scrollTop).toBe(1430);
+      pointer("pointerup", 100, 200);
+      finish();
+    });
+    expect(animate).toHaveBeenCalledWith(
+      [{ transform: "translate3d(-150px, 0, 0)" }, { transform: "translate3d(-390px, 0, 0)" }],
+      expect.any(Object),
+    );
+    expect(turn).toHaveBeenCalledExactlyOnceWith(1);
   });
   it("does not lose a horizontal swipe when the browser delivers a late move", async () => {
     await render({ reduced: true });
@@ -169,7 +204,7 @@ describe("Page swipe", () => {
     await act(async () => {
       pointer("pointerdown", 250, 200);
       pointer("pointermove", 100, 200);
-      expect(wrapper().style.transform).toBe("");
+      expect(strip().style.transform).toBe("");
       pointer("pointerup", 100, 200);
     });
     expect(turn).not.toHaveBeenCalled();

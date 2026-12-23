@@ -7369,38 +7369,57 @@ button.learning-thumbnail {
   transition: none;
   position: relative;
 }
-/* Only the horizontal strip moves. Previews stay out of the scroll layout
-   and accessibility tree, but are ready to slide in with the active sheet. */
-.mypro-dark-reader.mode-paginated .reader-page-wrapper[data-swiping] {
-  will-change: transform;
-}
-.mypro-dark-reader .reader-swipe-preview {
+/* Animate a screen-sized strip, not the potentially very tall scroll
+   column. Each slide clips its own paper so long pages cannot expand the
+   compositor layer or change the canvas scroll extent. */
+.mypro-dark-reader .reader-swipe-stage {
   position: absolute;
-  top: 0;
-  width: 100%;
-  height: 0;
-  overflow: hidden;
+  inset: 0;
+  overflow: clip;
+  contain: strict;
   visibility: hidden;
   pointer-events: none;
+  z-index: 1;
 }
-.mypro-dark-reader [data-swipe-preview="next"] {
-  left: var(--reader-swipe-travel, calc(100% + 24px));
+.mypro-dark-reader .reader-swipe-stage[data-prepared] .reader-swipe-strip {
+  will-change: transform;
 }
-.mypro-dark-reader [data-swipe-preview="previous"] {
-  right: var(--reader-swipe-travel, calc(100% + 24px));
-}
-.mypro-dark-reader .reader-page-wrapper[data-swiping] .reader-swipe-preview {
+.mypro-dark-reader .reader-swipe-stage[data-swiping] {
   visibility: visible;
 }
-.mypro-dark-reader .reader-swipe-preview-pages {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
+.mypro-dark-reader .reader-main-canvas > .reader-page-wrapper[data-swiping] {
+  opacity: 0;
 }
-.mypro-dark-reader .reader-page-wrapper.spread .reader-swipe-preview-pages {
-  flex-direction: row;
-  gap: 2px;
-  align-items: stretch;
+.mypro-dark-reader .reader-swipe-strip {
+  position: absolute;
+  inset: 0;
+}
+.mypro-dark-reader .reader-swipe-slide {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: var(--reader-swipe-padding, 0);
+  overflow: clip;
+  contain: paint;
+}
+.mypro-dark-reader [data-swipe-preview="next"] {
+  left: 100%;
+  right: -100%;
+}
+.mypro-dark-reader [data-swipe-preview="previous"] {
+  left: -100%;
+  right: 100%;
+}
+.mypro-dark-reader [data-swipe-preview="current"] .reader-page-wrapper {
+  transform: translateY(calc(-1 * var(--reader-swipe-scroll, 0px)));
+}
+/* Backdrop sampling behind the floating dock is costly on a moving page.
+   The same tinted glass surface remains; only the live blur is paused. */
+.mypro-dark-reader:has(.reader-swipe-stage[data-swiping]) .reader-bottom-dock {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .mypro-dark-reader .reader-main-canvas {
   overflow-x: hidden;

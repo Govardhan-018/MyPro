@@ -1815,18 +1815,19 @@ const key = `${page}-${idx}`;
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [visiblePages, getPageContent, theme, spreadActive, readingMode, sheetFontSize,
       lineSpacing, readerFont, annotations, activeMarker, emphasis, pdfStatus, totalPages, book.title]);
-  // Keep adjacent sheets ready before the gesture begins. These inert,
-  // clipped previews never register as reading-position or paragraph anchors.
+  // The inert animation strip is clipped to the reading viewport. Keep all
+  // three sheets ready; the active reader remains the only interactive copy.
   const swipePreviews = useMemo(() => {
     if (readingMode !== "paginated" || reducedMotion || !pagePainted) return null;
-    return ([-1, 1] as const).map((direction) => {
+    return ([-1, 0, 1] as const).map((direction) => {
       const target = currentPage + direction;
       if (target < 1 || target > totalPages) return null;
       const pages = spreadActive && target < totalPages ? [target, target + 1] : [target];
       return (
-        <div key={direction} data-swipe-preview={direction === 1 ? "next" : "previous"}
-          className="reader-swipe-preview" aria-hidden="true" inert>
-          <div className="reader-swipe-preview-pages">
+        <div key={target} data-swipe-preview={direction === 1 ? "next" : direction === -1 ? "previous" : "current"}
+          className="reader-swipe-slide" aria-hidden="true" inert>
+          <div className={`reader-page-wrapper paginated ${spreadActive ? "spread" : ""}`}
+            style={{ maxWidth: spreadActive ? widthPreset(readingWidth).measure * 2 + 4 : widthPreset(readingWidth).measure }}>
             {pages.map((page) => renderSheet(page, true, target))}
           </div>
         </div>
@@ -1834,7 +1835,7 @@ const key = `${page}-${idx}`;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentPage, totalPages, readingMode, reducedMotion, pagePainted, getPageContent, theme,
-    spreadActive, sheetFontSize, lineSpacing, readerFont, annotations, activeMarker, emphasis, pdfStatus, book.title]);
+    spreadActive, readingWidth, sheetFontSize, lineSpacing, readerFont, annotations, activeMarker, emphasis, pdfStatus, book.title]);
   if (!isOpen) return null;
 
   return (
@@ -2525,7 +2526,6 @@ const key = `${page}-${idx}`;
             )}
 
             {renderedSheets}
-            {swipePreviews}
 
             {readingMode === "continuous" && (
               <div className="reader-flow-foot" ref={bottomSentinel}>
@@ -2553,6 +2553,11 @@ const key = `${page}-${idx}`;
             </button>
           )}
         </main>
+        {readingMode === "paginated" && !reducedMotion && (
+          <div ref={swipe.stageRef} className="reader-swipe-stage" aria-hidden="true" inert>
+            <div ref={swipe.stripRef} className="reader-swipe-strip">{swipePreviews}</div>
+          </div>
+        )}
       </div>
 
       {/* ================= BOTTOM DOCK ================= */}
