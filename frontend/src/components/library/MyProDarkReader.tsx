@@ -1599,6 +1599,7 @@ export function MyProDarkReader({
     pText: string,
     idx: number,
     content: BookPageContent,
+    preview = false,
   ) => {
 const key = `${page}-${idx}`;
     const paraAnns = annotations.filter((a) => a.page === page && a.paragraph === idx);
@@ -1609,9 +1610,9 @@ const key = `${page}-${idx}`;
       >
         <p
           className="sheet-body-text"
-          data-page={page}
-          data-para={idx}
-          ref={(el) => {
+          data-page={preview ? undefined : page}
+          data-para={preview ? undefined : idx}
+          ref={preview ? undefined : (el) => {
             if (el) paraRefs.current.set(key, el);
             else paraRefs.current.delete(key);
           }}
@@ -1687,7 +1688,7 @@ const key = `${page}-${idx}`;
     return null;
   };
 
-  const renderSheet = (page: number) => {
+  const renderSheet = (page: number, preview = false, firstPage = visiblePages[0]) => {
     const content = getPageContent(page);
     // Scrolling through a chapter should not re-announce it on every page;
     // the heading appears where the chapter actually changes — and always on
@@ -1695,10 +1696,10 @@ const key = `${page}-${idx}`;
     // announced the chapter. Without that, opening a book mid-chapter showed
     // a wall of paragraphs with nothing saying what you were reading.
     const previous = page > 1 ? getPageContent(page - 1) : null;
-    const isFirstLoaded = page === visiblePages[0];
+    const isFirstLoaded = page === firstPage;
     // In a spread the right-hand page continues the left one, so it only
     // announces a chapter that actually starts on it.
-    const continuesSpread = spreadActive && page !== visiblePages[0];
+    const continuesSpread = spreadActive && page !== firstPage;
     const showHeading =
       (readingMode === "paginated" && !continuesSpread) ||
       isFirstLoaded ||
@@ -1707,7 +1708,7 @@ const key = `${page}-${idx}`;
     return (
       <article
         key={page}
-        data-sheet-page={page}
+        data-sheet-page={preview ? undefined : page}
         className={`reader-page-sheet ${theme} ${
           spreadActive ? (continuesSpread ? "spread-right" : "spread-left") : ""
         }`}
@@ -1772,13 +1773,13 @@ const key = `${page}-${idx}`;
                   );
                 }
                 paragraphIndex += 1;
-                return renderParagraph(page, block.text, paragraphIndex, content);
+                return renderParagraph(page, block.text, paragraphIndex, content, preview);
               });
             })()}
           </div>
         ) : (
         <div className="sheet-paragraphs">
-          {content.paragraphs.map((pText, idx) => renderParagraph(page, pText, idx, content))}
+          {content.paragraphs.map((pText, idx) => renderParagraph(page, pText, idx, content, preview))}
         </div>
         )}
 
@@ -1810,10 +1811,30 @@ const key = `${page}-${idx}`;
 
   // Keep the sheet subtree stable when only the page label, dock or a menu
   // changes. In a long continuous column its paragraphs can number thousands.
-  const renderedSheets = useMemo(() => visiblePages.map(renderSheet),
+  const renderedSheets = useMemo(() => visiblePages.map((page) => renderSheet(page)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [visiblePages, getPageContent, theme, spreadActive, readingMode, sheetFontSize,
       lineSpacing, readerFont, annotations, activeMarker, emphasis, pdfStatus, totalPages, book.title]);
+  // Keep adjacent sheets ready before the gesture begins. These inert,
+  // clipped previews never register as reading-position or paragraph anchors.
+  const swipePreviews = useMemo(() => {
+    if (readingMode !== "paginated" || reducedMotion || !pagePainted) return null;
+    return ([-1, 1] as const).map((direction) => {
+      const target = currentPage + direction;
+      if (target < 1 || target > totalPages) return null;
+      const pages = spreadActive && target < totalPages ? [target, target + 1] : [target];
+      return (
+        <div key={direction} data-swipe-preview={direction === 1 ? "next" : "previous"}
+          className="reader-swipe-preview" aria-hidden="true" inert>
+          <div className="reader-swipe-preview-pages">
+            {pages.map((page) => renderSheet(page, true, target))}
+          </div>
+        </div>
+      );
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentPage, totalPages, readingMode, reducedMotion, pagePainted, getPageContent, theme,
+    spreadActive, sheetFontSize, lineSpacing, readerFont, annotations, activeMarker, emphasis, pdfStatus, book.title]);
   if (!isOpen) return null;
 
   return (
@@ -2504,6 +2525,7 @@ const key = `${page}-${idx}`;
             )}
 
             {renderedSheets}
+            {swipePreviews}
 
             {readingMode === "continuous" && (
               <div className="reader-flow-foot" ref={bottomSentinel}>

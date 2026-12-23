@@ -8,7 +8,15 @@ describe("Page swipe", () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   const turn = vi.fn();
-  const animate = vi.fn(() => ({ cancel: vi.fn() }));
+  const animate = vi.fn(() => ({ cancel: vi.fn(), onfinish: null as (() => void) | null }));
+  let frames: Map<number, FrameRequestCallback>;
+  let frameId = 0;
+  const paint = () => {
+    const pending = [...frames.values()];
+    frames.clear();
+    pending.forEach((callback) => callback(0));
+  };
+  const finish = () => animate.mock.results.at(-1)?.value.onfinish?.();
   function Probe({ enabled = true, reduced = false, startingPage = 2 }) {
     const [page, setPage] = useState(startingPage);
     const swipe = usePageSwipe(enabled, reduced, page, 3, (direction) => {
@@ -18,11 +26,14 @@ describe("Page swipe", () => {
     return <div ref={swipe.ref} {...swipe.handlers} data-page={page}><p>Reading text</p><input type="range" /></div>;
   }
   const wrapper = () => host.firstElementChild as HTMLDivElement;
-  const pointer = (type: string, x: number, y: number, target = wrapper().querySelector("p")!) =>
-    target.dispatchEvent(new PointerEvent(type, {
+  const pointer = (type: string, x: number, y: number, target = wrapper().querySelector("p")!, time?: number) => {
+    const event = new PointerEvent(type, {
       bubbles: true, cancelable: true, pointerType: "touch", isPrimary: true,
       pointerId: 1, clientX: x, clientY: y,
-    }));
+    });
+    if (time !== undefined) Object.defineProperty(event, "timeStamp", { value: time });
+    target.dispatchEvent(event);
+  };
   const render = async (options: { enabled?: boolean; reduced?: boolean; startingPage?: number } = {}) => {
     await act(async () => root.render(<Probe {...options} />));
     Object.defineProperty(wrapper(), "clientWidth", { value: 360 });
@@ -33,6 +44,12 @@ describe("Page swipe", () => {
   };
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    frames = new Map();
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.set(++frameId, callback);
+      return frameId;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -50,13 +67,86 @@ describe("Page swipe", () => {
       pointer("pointermove", 150, 200);
       pointer("lostpointercapture", 150, 200);
       pointer("pointermove", 240, 200);
+      expect(frames.size).toBe(1);
+      paint();
       expect(wrapper().style.transform).toContain("140px");
       pointer("pointerup", 240, 200);
       pointer("pointerup", 240, 200);
+      expect(turn).not.toHaveBeenCalled();
+      expect(wrapper().hasAttribute("data-swiping")).toBe(true);
+      finish();
+    });
+    expect(turn).toHaveBeenCalledExactlyOnceWith(-1);
+    expect(wrapper().dataset.page).toBe("1");
+    expect(animate).toHaveBeenCalledWith(
+      [{ transform: "translate3d(140px, 0, 0)" }, { transform: "translate3d(384px, 0, 0)" }],
+      expect.any(Object),
+    );
+  });
+  it("advances on a left swipe and brings the next sheet in from the right", async () => {
+    await render();
+    await act(async () => {
+      pointer("pointerdown", 250, 200);
+      pointer("pointermove", 110, 200);
+      paint();
+      expect(wrapper().style.transform).toContain("-140px");
+      pointer("pointerup", 110, 200);
+      expect(turn).not.toHaveBeenCalled();
+      finish();
     });
     expect(turn).toHaveBeenCalledExactlyOnceWith(1);
     expect(wrapper().dataset.page).toBe("3");
-    expect(animate).toHaveBeenCalled();
+    expect(animate).toHaveBeenCalledWith(
+      [{ transform: "translate3d(-140px, 0, 0)" }, { transform: "translate3d(-384px, 0, 0)" }],
+      expect.any(Object),
+    );
+  });
+  it("resists rightward dragging at the first page", async () => {
+    await render({ startingPage: 1 });
+    await act(async () => {
+      pointer("pointerdown", 100, 200);
+      pointer("pointermove", 250, 200);
+      paint();
+      expect(wrapper().style.transform).toContain("24px");
+      pointer("pointerup", 250, 200);
+      finish();
+    });
+    expect(turn).not.toHaveBeenCalled();
+  });
+  it("returns a short drag without switching the current sheet", async () => {
+    await render();
+    await act(async () => {
+      pointer("pointerdown", 100, 200);
+      pointer("pointermove", 130, 200);
+      paint();
+      pointer("pointerup", 130, 200);
+      expect(wrapper().hasAttribute("data-swiping")).toBe(true);
+      finish();
+    });
+    expect(turn).not.toHaveBeenCalled();
+    expect(wrapper().style.transform).toBe("");
+    expect(wrapper().hasAttribute("data-swiping")).toBe(false);
+  });
+  it("does not lose a horizontal swipe when the browser delivers a late move", async () => {
+    await render({ reduced: true });
+    const text = wrapper().querySelector("p")!;
+    await act(async () => {
+      pointer("pointerdown", 250, 200, text, 100);
+      pointer("pointermove", 100, 200, text, 600);
+      pointer("pointerup", 100, 200, text, 610);
+    });
+    expect(turn).toHaveBeenCalledExactlyOnceWith(1);
+  });
+  it("allows native long-press menus without turning a page", async () => {
+    await render();
+    await act(async () => {
+      const text = wrapper().querySelector("p")!;
+      pointer("pointerdown", 100, 200);
+      text.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+      pointer("pointermove", 250, 200);
+      pointer("pointerup", 250, 200);
+    });
+    expect(turn).not.toHaveBeenCalled();
   });
   it("ignores vertical gestures, edge starts and slider interactions", async () => {
     await render();
@@ -77,16 +167,16 @@ describe("Page swipe", () => {
   it("does not animate under reduced motion or go past a boundary", async () => {
     await render({ reduced: true, startingPage: 3 });
     await act(async () => {
-      pointer("pointerdown", 100, 200);
-      pointer("pointermove", 250, 200);
+      pointer("pointerdown", 250, 200);
+      pointer("pointermove", 100, 200);
       expect(wrapper().style.transform).toBe("");
-      pointer("pointerup", 250, 200);
+      pointer("pointerup", 100, 200);
     });
     expect(turn).not.toHaveBeenCalled();
     await act(async () => {
-      pointer("pointerdown", 250, 200);
-      pointer("pointermove", 100, 200);
-      pointer("pointerup", 100, 200);
+      pointer("pointerdown", 100, 200);
+      pointer("pointermove", 250, 200);
+      pointer("pointerup", 250, 200);
     });
     expect(turn).toHaveBeenCalledExactlyOnceWith(-1);
     expect(animate).not.toHaveBeenCalled();

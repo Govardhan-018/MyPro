@@ -33,11 +33,11 @@ describe("Continuous reading position", () => {
 });
 
 describe("Paginated swipe threshold", () => {
-  it("turns right to next and left to previous, by distance or speed", () => {
-    expect(swipeDirection(120, 0.1, 360)).toBe(1);
-    expect(swipeDirection(-120, -0.1, 360)).toBe(-1);
-    expect(swipeDirection(45, 0.8, 360)).toBe(1);
-    expect(swipeDirection(-45, -0.8, 360)).toBe(-1);
+  it("turns left to next and right to previous, by distance or speed", () => {
+    expect(swipeDirection(120, 0.1, 360)).toBe(-1);
+    expect(swipeDirection(-120, -0.1, 360)).toBe(1);
+    expect(swipeDirection(45, 0.8, 360)).toBe(-1);
+    expect(swipeDirection(-45, -0.8, 360)).toBe(1);
   });
   it("rejects short slow drags, tiny flicks and reversed flicks", () => {
     expect(swipeDirection(45, 0.1, 360)).toBe(0);
