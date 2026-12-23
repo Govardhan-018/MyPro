@@ -4,7 +4,7 @@ export const REVISION_FORMAT_VERSION = 3;
 export const REVISION_REQUEST_TOKEN_CAP = 7_000;
 export const REVISION_SAFETY_TOKENS = 400;
 export const REVISION_SECTION_OUTPUT_TOKENS = 1_300;
-export const REVISION_JOIN_OUTPUT_TOKENS = 180;
+export const REVISION_JOIN_OUTPUT_TOKENS = 320;
 
 const SOURCE_PART_TOKEN_TARGET = 3_600;
 const CONTINUITY_CHAR_LIMIT = 1_400;
@@ -94,41 +94,6 @@ export function revisionWordBudget(source: RevisionSource): RevisionWordBudget {
 
 export function revisionWordCount(value: string): number {
   return value.match(/[\p{L}\p{N}]+(?:[’'][\p{L}\p{N}]+)*/gu)?.length ?? 0;
-}
-
-/** Keeps complete paragraphs and sentences; it never slices prose mid-sentence. */
-export function capRevisionWords(value: string, maxWords: number): string {
-  const content = value.trim();
-  if (revisionWordCount(content) <= maxWords) return content;
-
-  const kept: string[] = [];
-  let remaining = maxWords;
-  const paragraphs = content.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
-  for (const paragraph of paragraphs) {
-    const words = revisionWordCount(paragraph);
-    if (words <= remaining) {
-      kept.push(paragraph);
-      remaining -= words;
-      continue;
-    }
-
-    if (!/^#{1,6}\s/.test(paragraph)) {
-      const sentences = paragraph.match(/[^.!?]+(?:[.!?]+["')\]]*|$)/g)
-        ?.map((sentence) => sentence.trim()).filter(Boolean) ?? [];
-      const partial: string[] = [];
-      for (const sentence of sentences) {
-        const sentenceWords = revisionWordCount(sentence);
-        if (sentenceWords > remaining) break;
-        partial.push(sentence);
-        remaining -= sentenceWords;
-      }
-      if (partial.length) kept.push(partial.join(' '));
-    }
-    break;
-  }
-
-  while (kept.length && /^#{1,6}\s/.test(kept.at(-1) ?? '')) kept.pop();
-  return kept.join('\n\n').trim();
 }
 
 /**
@@ -329,16 +294,12 @@ async function validatedSectionCall(
       wordBudget,
       attempt ? `Correct the previous format error: ${lastError}. Return the exact required envelope.` : undefined,
     );
-    const outputTokens = Math.min(
-      REVISION_SECTION_OUTPUT_TOKENS,
-      Math.max(180, Math.ceil(sectionWordTarget * 2) + 120),
-    );
-    const tokenCount = assertRequestBudget(SECTION_SYSTEM, user, outputTokens);
+    const tokenCount = assertRequestBudget(SECTION_SYSTEM, user, REVISION_SECTION_OUTPUT_TOKENS);
     requestTokenCounts.push(tokenCount);
     try {
       return parseSection(await call({
         kind: 'section', index, system: SECTION_SYSTEM, user,
-        maxTokens: outputTokens, tokenCount,
+        maxTokens: REVISION_SECTION_OUTPUT_TOKENS, tokenCount,
       }));
     } catch (error) {
       lastError = error instanceof Error ? error.message : 'invalid section';
@@ -359,10 +320,9 @@ export async function composeRevisionEssay(params: {
   if (!parts.length) throw new Error('There is no source material to revise');
 
   const wordBudget = revisionWordBudget(params.source);
-  const possibleBridgeWords = parts.length > 1
-    ? Math.min(18, Math.floor((wordBudget.target * 0.12) / (parts.length - 1)))
+  const bridgeWordTarget = parts.length > 1
+    ? Math.max(8, Math.min(18, Math.floor((wordBudget.target * 0.12) / (parts.length - 1))))
     : 0;
-  const bridgeWordTarget = possibleBridgeWords >= 8 ? possibleBridgeWords : 0;
   const bridgeWords = bridgeWordTarget * Math.max(0, parts.length - 1);
   const sectionWordTarget = Math.max(12, Math.floor((wordBudget.target - bridgeWords) / parts.length));
   const partHashes = parts.map((part) => revisionContentHash(JSON.stringify(part)));
@@ -381,24 +341,17 @@ export async function composeRevisionEssay(params: {
     await params.saveCheckpoint({ ...state, sections: [...state.sections], bridges: [...state.bridges] });
   }
 
-  if (bridgeWordTarget) {
-    for (let index = state.next_bridge; index < state.sections.length - 1; index += 1) {
-      const user = bridgeRequest(state.sections[index], state.sections[index + 1], bridgeWordTarget);
-      const tokenCount = assertRequestBudget(BRIDGE_SYSTEM, user, REVISION_JOIN_OUTPUT_TOKENS);
-      requestTokenCounts.push(tokenCount);
-      const candidate = parseBridge(await params.call({
-        kind: 'bridge', index, system: BRIDGE_SYSTEM, user,
-        maxTokens: REVISION_JOIN_OUTPUT_TOKENS, tokenCount,
-      }));
-      // A transition is optional; dropping an overlong one protects space for
-      // source-backed ideas from later sections.
-      state.bridges[index] = revisionWordCount(candidate) <= bridgeWordTarget ? candidate : '';
-      state.next_bridge = index + 1;
-      await params.saveCheckpoint({ ...state, sections: [...state.sections], bridges: [...state.bridges] });
-    }
-  } else {
-    state.bridges = [];
-    state.next_bridge = Math.max(0, state.sections.length - 1);
+  for (let index = state.next_bridge; index < state.sections.length - 1; index += 1) {
+    const user = bridgeRequest(state.sections[index], state.sections[index + 1], bridgeWordTarget);
+    const tokenCount = assertRequestBudget(BRIDGE_SYSTEM, user, REVISION_JOIN_OUTPUT_TOKENS);
+    requestTokenCounts.push(tokenCount);
+    const bridge = parseBridge(await params.call({
+      kind: 'bridge', index, system: BRIDGE_SYSTEM, user,
+      maxTokens: REVISION_JOIN_OUTPUT_TOKENS, tokenCount,
+    }));
+    state.bridges[index] = bridge;
+    state.next_bridge = index + 1;
+    await params.saveCheckpoint({ ...state, sections: [...state.sections], bridges: [...state.bridges] });
   }
 
   const assembled: string[] = [];
@@ -406,7 +359,8 @@ export async function composeRevisionEssay(params: {
     assembled.push(state.sections[index]);
     if (state.bridges[index]) assembled.push(state.bridges[index]);
   }
-  const content = capRevisionWords(assembled.join('\n\n'), wordBudget.max);
+  // Word ranges are writing guidance, not a destructive post-processing cap.
+  const content = assembled.join('\n\n').trim();
   if (content.length < 80) throw new Error('The generated revision was incomplete');
   return { content, checkpoint: state, requestTokenCounts, partCount: parts.length, wordBudget };
 }

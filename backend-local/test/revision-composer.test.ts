@@ -1,7 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import {
-  capRevisionWords,
   composeRevisionEssay,
   estimateRevisionTokens,
   revisionContentHash,
@@ -46,11 +45,22 @@ describe('revision note size budget', () => {
     expect(revisionWordBudget({ ...source, position: 250 })).toEqual({ min: 800, target: 1_000, max: 1_200 });
   });
 
-  it('enforces the hard maximum only at complete sentence boundaries', () => {
-    const paragraph = 'One complete sentence has five words. Another complete sentence has five words.';
-    const capped = capRevisionWords(paragraph, 7);
-    expect(capped).toBe('One complete sentence has five words.');
-    expect(revisionWordCount(capped)).toBeLessThanOrEqual(7);
+  it('guides the model with the target but never truncates returned prose', async () => {
+    const modelText = Array.from({ length: 270 }, (_, index) => `word${index + 1}`).join(' ');
+    const calls: RevisionModelRequest[] = [];
+    const result = await composeRevisionEssay({
+      source: { ...source, position: 30 },
+      fingerprint: 'prompt-only-cap-v3',
+      units: [{ label: 'PAGE 30', text: 'A source-backed idea.', priority: 2 }],
+      call: async (request) => {
+        calls.push(request);
+        return `<section>${modelText}</section><continuity>The source idea continues.</continuity>`;
+      },
+      saveCheckpoint: async () => undefined,
+    });
+
+    expect(calls[0].user).toContain('150–250 words');
+    expect(revisionWordCount(result.content)).toBe(270);
   });
 });
 
@@ -96,10 +106,10 @@ describe('revision essay composer', () => {
     const bridgeCalls = calls.filter((call) => call.kind === 'bridge');
     expect(result.partCount).toBeGreaterThanOrEqual(3);
     expect(sectionCalls).toHaveLength(result.partCount);
-    expect([0, result.partCount - 1]).toContain(bridgeCalls.length);
+    expect(bridgeCalls).toHaveLength(result.partCount - 1);
     expect(result.content).toContain('source section (2)');
-    if (bridgeCalls.length) expect(result.content).toContain('That small shift opens naturally');
-    expect(revisionWordCount(result.content)).toBeLessThanOrEqual(result.wordBudget.max);
+    expect(result.content).toContain('That small shift opens naturally');
+    expect(sectionCalls[0].user).toContain('400–600 words');
     expect(calls.every((call) => call.tokenCount <= REVISION_REQUEST_TOKEN_CAP)).toBe(true);
   });
 
