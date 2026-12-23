@@ -34,5 +34,6 @@ export function swipeDirection(distance: number, velocity: number, width: number
   const enoughDistance = Math.abs(distance) >= Math.min(width * 0.25, 110);
   const flick = Math.abs(distance) >= 36 && Math.abs(velocity) >= 0.55 &&
     Math.sign(distance) === Math.sign(velocity);
-  return enoughDistance || flick ? (distance > 0 ? 1 : -1) : 0;
+  // The sheet follows the finger: left reveals the next page, right the previous.
+  return enoughDistance || flick ? (distance < 0 ? 1 : -1) : 0;
 }

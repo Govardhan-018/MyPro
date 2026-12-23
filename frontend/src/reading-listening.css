@@ -7367,6 +7367,40 @@ button.learning-thumbnail {
 .mypro-dark-reader.mode-paginated .reader-page-wrapper {
   touch-action: pan-y pinch-zoom;
   transition: none;
+  position: relative;
+}
+/* Only the horizontal strip moves. Previews stay out of the scroll layout
+   and accessibility tree, but are ready to slide in with the active sheet. */
+.mypro-dark-reader.mode-paginated .reader-page-wrapper[data-swiping] {
+  will-change: transform;
+}
+.mypro-dark-reader .reader-swipe-preview {
+  position: absolute;
+  top: 0;
+  width: 100%;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+.mypro-dark-reader [data-swipe-preview="next"] {
+  left: var(--reader-swipe-travel, calc(100% + 24px));
+}
+.mypro-dark-reader [data-swipe-preview="previous"] {
+  right: var(--reader-swipe-travel, calc(100% + 24px));
+}
+.mypro-dark-reader .reader-page-wrapper[data-swiping] .reader-swipe-preview {
+  visibility: visible;
+}
+.mypro-dark-reader .reader-swipe-preview-pages {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+.mypro-dark-reader .reader-page-wrapper.spread .reader-swipe-preview-pages {
+  flex-direction: row;
+  gap: 2px;
+  align-items: stretch;
 }
 .mypro-dark-reader .reader-main-canvas {
   overflow-x: hidden;
