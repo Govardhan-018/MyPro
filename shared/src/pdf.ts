@@ -567,6 +567,8 @@ export interface PdfTextSourceOptions {
   /** The cloud copy. */
   remote?: PdfTextRemote;
   fileName?: string;
+  /** Resume here first, rather than extracting from page one up to the reader. */
+  initialPage?: number;
   /** How many pages around the current one to extract eagerly. */
   window?: number;
   /** Pages per background chunk (keeps the UI responsive). */
@@ -635,7 +637,7 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
     }
   };
 
-  const extract = async (page: number): Promise<void> => {
+  const extract = async (page: number, openingPage = false): Promise<void> => {
     if (!handle || !doc || disposed) return;
     if (doc.pages[String(page)]) return;
     if (page < 1 || page > doc.pageCount) return;
@@ -666,6 +668,10 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
       dirty = true;
       notify();
     } catch (err) {
+      if (disposed || !doc) return;
+      // The requested page must actually be read before opening succeeds.
+      // Subsequent unreadable pages may still be skipped independently.
+      if (openingPage) throw err;
       // One unreadable page must not take the whole book down.
       doc.pages[String(page)] = { page, blocks: [], paragraphs: [], empty: true };
       dirty = true;
@@ -797,25 +803,37 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
     if (!options.engine || !options.bytes) return false;
     const bytes = await options.bytes();
     if (!bytes || disposed) return false;
-    handle = await options.engine.open(bytes);
+    const opened = await options.engine.open(bytes);
+    if (disposed) {
+      await opened.close?.();
+      return false;
+    }
+    handle = opened;
     doc = emptyDoc(handle.pageCount, options.fileName);
-    if (handle.info) {
+    // Resume at the actual reading position. The old front-to-back pass
+    // could leave a reader at page 200 waiting for pages 1–199 to extract.
+    const first = Math.min(handle.pageCount, Math.max(1, options.initialPage ?? 1));
+    await extract(first, true);
+    if (disposed) return false;
+    if (opened.info) {
       try {
-        doc.info = await handle.info();
+        doc.info = await opened.info();
       } catch {
         /* a PDF without an info dictionary is normal */
       }
     }
-    if (handle.outline) {
+    if (disposed) return false;
+    if (opened.outline) {
       try {
-        doc.toc = outlineToToc(await handle.outline());
+        doc.toc = outlineToToc(await opened.outline());
       } catch {
         doc.toc = [];
       }
     }
     dirty = true;
-    // Show the opening pages first, then fill the rest in behind.
-    for (let p = 1; p <= Math.min(1 + windowSize, doc.pageCount); p++) await extract(p);
+    if (disposed) return false;
+    // Fill the visible neighbourhood before the rest of the book.
+    for (let p = first + 1; p <= Math.min(first + windowSize, doc.pageCount); p++) await extract(p);
     setStatus('ready');
     void runBackground();
     return true;
@@ -844,20 +862,26 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
       if (disposed) return;
       if (remote && isPdfTextDoc(remote) && isComplete(remote)) {
         doc = remote;
+        setStatus(remote.scanned ? 'scanned' : 'ready');
         try {
           await options.store?.save(options.key, remote);
         } catch {
           /* cache only */
         }
-        setStatus(remote.scanned ? 'scanned' : 'ready');
         return;
       }
       // Partially-extracted cache: keep it and carry on from the engine.
       if (cached && isPdfTextDoc(cached)) doc = cached;
 
       if (await openFromEngine()) return;
+      if (disposed) return;
       if (doc && Object.keys(doc.pages).length) {
-        setStatus('ready');
+        const first = Math.min(doc.pageCount, Math.max(1, options.initialPage ?? 1));
+        if (doc.pages[String(first)]) setStatus('ready');
+        else {
+          error = 'This page is not cached on this device. Connect to the internet or add the original PDF and retry.';
+          setStatus('error');
+        }
         return;
       }
       setStatus('unavailable');

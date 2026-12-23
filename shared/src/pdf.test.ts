@@ -1,10 +1,97 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   groupParagraphs,
   groupBlocks,
   ocrParagraphs,
+  chapterAt,
+  createPdfTextSource,
+  emptyDoc,
   type PdfTextItem,
 } from './pdf';
+
+describe('opening a book and locating its current chapter', () => {
+  it('marks the chapter range, including duplicate start pages', () => {
+    const toc = [
+      { id: 'cover', page: 2, title: 'Cover' },
+      { id: 'copyright', page: 2, title: 'Copyright' },
+      { id: 'chapter', page: 6, title: 'Chapter one' },
+      { id: 'part', page: 29, title: 'Part two' },
+    ];
+    expect(chapterAt(toc, 1)).toBeNull();
+    expect(chapterAt(toc, 2)?.id).toBe('copyright');
+    expect(chapterAt(toc, 12)?.id).toBe('chapter');
+    expect(chapterAt(toc, 29)?.id).toBe('part');
+  });
+
+  it('extracts the resume page first after a delayed cloud miss', async () => {
+    let releaseCloud!: () => void;
+    const cloud = new Promise<null>((resolve) => { releaseCloud = () => resolve(null); });
+    const textItems = vi.fn(async (number: number) => page(() => [line(`Real text on page ${number}.`)]));
+    const source = createPdfTextSource({
+      key: 'test', initialPage: 42,
+      remote: { load: () => cloud, save: async () => {} },
+      bytes: async () => new ArrayBuffer(1),
+      engine: { open: async () => ({ pageCount: 50, textItems }) },
+    });
+    try {
+      expect(source.status).toBe('loading');
+      expect(source.page(42)).toBeNull();
+      releaseCloud();
+      await vi.waitFor(() => expect(source.page(42)?.paragraphs.join(' ')).toContain('Real text on page 42'));
+      expect(textItems.mock.calls[0]).toEqual([42]);
+    } finally { source.dispose(); }
+  });
+
+  it('keeps the cloud download pending until real page text is available', async () => {
+    let release!: (value: ReturnType<typeof emptyDoc>) => void;
+    const pending = new Promise<ReturnType<typeof emptyDoc>>((resolve) => { release = resolve; });
+    const source = createPdfTextSource({ key: 'cached-cloud', remote: { load: () => pending, save: async () => {} } });
+    try {
+      expect(source.status).toBe('loading');
+      expect(source.page(1)).toBeNull();
+      const doc = emptyDoc(1);
+      doc.pages['1'] = { page: 1, paragraphs: ['Real page'], blocks: [{ kind: 'paragraph', text: 'Real page' }] };
+      release(doc);
+      await vi.waitFor(() => expect(source.status).toBe('ready'));
+      expect(source.page(1)?.paragraphs).toEqual(['Real page']);
+    } finally { source.dispose(); }
+  });
+
+  it('reports a forced PDF engine failure', async () => {
+    const source = createPdfTextSource({ key: 'broken', bytes: async () => new ArrayBuffer(1), engine: { open: async () => { throw new Error('Corrupt PDF'); } } });
+    try {
+      await vi.waitFor(() => expect(source.status).toBe('error'));
+      expect(source.error).toBe('Corrupt PDF');
+      expect(source.page(1)).toBeNull();
+    } finally { source.dispose(); }
+  });
+
+  it('cancels an in-flight open without publishing the late download', async () => {
+    let release!: (value: ReturnType<typeof emptyDoc>) => void;
+    const pending = new Promise<ReturnType<typeof emptyDoc>>((resolve) => { release = resolve; });
+    const changed = vi.fn();
+    const source = createPdfTextSource({ key: 'cancelled', remote: { load: () => pending, save: async () => {} }, onChange: changed });
+    source.dispose();
+    const doc = emptyDoc(1);
+    doc.pages['1'] = { page: 1, paragraphs: ['Late page'], blocks: [{ kind: 'paragraph', text: 'Late page' }] };
+    release(doc);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(source.page(1)).toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('reports a failure to extract the opening page instead of displaying an empty page', async () => {
+    const source = createPdfTextSource({
+      key: 'broken-page', initialPage: 12, bytes: async () => new ArrayBuffer(1),
+      engine: { open: async () => ({ pageCount: 30, textItems: async () => { throw new Error('Could not extract page'); } }) },
+    });
+    try {
+      await vi.waitFor(() => expect(source.status).toBe('error'));
+      expect(source.error).toBe('Could not extract page');
+      expect(source.page(12)).toBeNull();
+    } finally { source.dispose(); }
+  });
+});
 
 /**
  * Phase 12.4 — the pure PDF-shaping logic. These functions turn positioned

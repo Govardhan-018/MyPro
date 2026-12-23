@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Loading } from "../ui";
 import { DEFAULT_READER_FONT, READER_FONTS, readerFontStack, type ReaderFontId } from "../../lib/fonts";
@@ -58,7 +58,7 @@ import {
   type BookPageContent,
 } from "../../data/sampleReadingData";
 import { chapterAt, type ReaderAskRequest } from "@mypro/shared";
-import { usePdfText } from "../../lib/usePdfText";
+import { usePdfText, type PdfDownloadProgress } from "../../lib/usePdfText";
 import { api, AgentOfflineError, forgetAgentBase } from "../../lib/api";
 import { Markdown } from "../assistant/Markdown";
 import { annotationsToMarkdown, exportFileName } from "../../lib/annotationExport";
@@ -76,8 +76,16 @@ interface MyProDarkReaderProps {
     notes: NoteItem[],
     highlights: HighlightItem[],
     annotations: Annotation[],
+    removedAnnotations: ReadonlySet<string>,
+    removedBookmarks: ReadonlySet<number>,
   ) => void;
   colorMode?: boolean;
+  /** Fired after the requested page has committed and the browser has painted it. */
+  onFirstPageRendered?: () => void;
+  /** Honest byte progress from a remote PDF, when its response exposes it. */
+  onLoadProgress?: (progress: PdfDownloadProgress) => void;
+  /** Opening failures belong to the opening surface, which owns Retry. */
+  onLoadError?: (message: string) => void;
   /**
    * Open on this paragraph rather than the remembered page — a library-wide
    * search result (Phase 14.1). The query carries over into the in-book
@@ -389,13 +397,17 @@ export function MyProDarkReader({
   onSaveProgress,
   colorMode = false,
   openAt = null,
+  onFirstPageRendered,
+  onLoadProgress,
+  onLoadError,
 }: MyProDarkReaderProps) {
   // Real PDF text (Roadmap Phase 10). Extraction runs on whichever device
   // holds the file; every other device reads the JSON it produced. The sample
   // pages below are the fallback for items with no PDF attached at all.
-  const { source: pdfText, revision: pdfRevision } = usePdfText(book, isOpen);
+  const { source: pdfText, revision: pdfRevision } = usePdfText(book, isOpen, onLoadProgress);
   const pdfStatus = pdfText?.status ?? "unavailable";
-  const hasPdfText = pdfStatus !== "unavailable";
+  const hasAttachedPdf = Boolean(book.pdfFileName || book.pdfUrl || book.pdfStorageOption);
+  const hasPdfText = hasAttachedPdf && pdfStatus !== "unavailable";
   const totalPages = pdfText?.pageCount || book.totalPages || 1;
   // Page 1, not 128. The old default opened a book you had never read in the
   // middle, while `flowStart` below still began at 1 — so the crumb and the
@@ -454,6 +466,31 @@ export function MyProDarkReader({
   // you opened without any.
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(book.bookmarks ?? []);
   const [annotations, setAnnotations] = useState<Annotation[]>(() => seedAnnotations(book));
+  const [pagePainted, setPagePainted] = useState(false);
+  const bookmarksTouched = useRef(false);
+  const annotationsTouched = useRef(false);
+  const removedBookmarkPages = useRef(new Set<number>());
+  const removedAnnotationIds = useRef(new Set<string>());
+
+  // The reader now opens before the notes request finishes. Hydrate those
+  // secondary details when they arrive, without discarding anything the user
+  // has already created during this reading session.
+  useEffect(() => {
+    if (!book.bookmarks) return;
+    setBookmarks((current) => {
+      if (!bookmarksTouched.current) return book.bookmarks ?? current;
+      const pages = new Set(current.map((bookmark) => bookmark.page));
+      return [...current, ...book.bookmarks!.filter((bookmark) => !pages.has(bookmark.page) && !removedBookmarkPages.current.has(bookmark.page))];
+    });
+  }, [book.bookmarks]);
+  useEffect(() => {
+    if (!book.annotations) return;
+    setAnnotations((current) => {
+      if (!annotationsTouched.current) return book.annotations ?? current;
+      const ids = new Set(current.map((annotation) => annotation.id));
+      return [...current, ...book.annotations!.filter((annotation) => !ids.has(annotation.id) && !removedAnnotationIds.current.has(annotation.id))];
+    });
+  }, [book.annotations]);
 
   // Active text selection → drives the floating contextual toolbar.
   const [selection, setSelection] = useState<{
@@ -585,7 +622,7 @@ export function MyProDarkReader({
   // Auto-save: derive legacy notes/highlights so existing views keep working,
   // and persist the full annotation list alongside them.
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !pagePainted) return;
     const derivedNotes: NoteItem[] = annotations
       .filter((a) => a.kind === "note")
       .map((a) => ({ id: a.id, page: a.page, text: a.body || a.anchorText, createdAt: a.createdAt }));
@@ -600,9 +637,11 @@ export function MyProDarkReader({
       derivedNotes,
       derivedHighlights,
       annotations,
+      removedAnnotationIds.current,
+      removedBookmarkPages.current,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentPage, bookmarks, annotations, isOpen]);
+  }, [currentPage, totalPages, bookmarks, annotations, isOpen, pagePainted]);
 
   const toastTimer = useRef<number | undefined>(undefined);
   const triggerToast = (msg: string) => {
@@ -617,9 +656,10 @@ export function MyProDarkReader({
   const tocEntries = useMemo<TocChapter[]>(() => {
     const fromPdf = pdfText?.toc ?? [];
     if (fromPdf.length) return fromPdf;
-    return book.toc || creativeActToc;
+    if (book.toc?.length) return book.toc;
+    return hasAttachedPdf ? [] : creativeActToc;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pdfText, pdfRevision, book.toc]);
+  }, [pdfText, pdfRevision, book.toc, hasAttachedPdf]);
 
   const getPageContent = useCallback(
     (page: number): BookPageContent => {
@@ -637,6 +677,16 @@ export function MyProDarkReader({
           paragraphs: extracted?.paragraphs ?? [],
         };
       }
+      // A real PDF that is still loading must stay blank/skeletal. Falling
+      // through to sample prose here made an unrelated demo book flash before
+      // the user's page appeared.
+      if (hasAttachedPdf) {
+        return {
+          pageNumber: page,
+          chapterTitle: book.title,
+          paragraphs: [],
+        };
+      }
       if (sampleBookPages[page]) return sampleBookPages[page];
       const chapterNum = Math.floor(page / 15) + 1;
       return {
@@ -651,8 +701,41 @@ export function MyProDarkReader({
       };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [hasPdfText, pdfText, pdfRevision, tocEntries, book.title],
+    [hasAttachedPdf, hasPdfText, pdfText, pdfRevision, tocEntries, book.title],
   );
+
+  const firstPage = pdfText?.page(currentPage);
+  // A real blank page is displayable once the text pass has finished; an
+  // empty placeholder during extraction/OCR is not yet the rendered page.
+  const pageReady = !hasAttachedPdf || Boolean(firstPage &&
+    (firstPage.blocks?.length || firstPage.paragraphs.length || pdfStatus === "ready") &&
+    pdfStatus !== "scanned" && pdfStatus !== "error");
+  useLayoutEffect(() => {
+    if (pagePainted || !isOpen || !pageReady) return;
+    let firstFrame = 0;
+    let paintedFrame = 0;
+    firstFrame = window.requestAnimationFrame(() => {
+      paintedFrame = window.requestAnimationFrame(() => {
+        if (!canvasRef.current?.querySelector(`[data-sheet-page="${currentPage}"]`)) return;
+        setPagePainted(true);
+        onFirstPageRendered?.();
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(firstFrame);
+      window.cancelAnimationFrame(paintedFrame);
+    };
+  }, [currentPage, isOpen, onFirstPageRendered, pagePainted, pageReady]);
+
+  useEffect(() => {
+    if (pagePainted || !hasAttachedPdf || !pdfText) return;
+    if (pdfStatus !== "error" && pdfStatus !== "scanned" && pdfStatus !== "unavailable") return;
+    const message =
+      pdfStatus === "scanned"
+        ? "This PDF has no readable text."
+        : pdfText.error || "The book could not be opened on this device.";
+    onLoadError?.(message);
+  }, [hasAttachedPdf, onLoadError, pagePainted, pdfStatus, pdfText]);
 
   // Extract the page being read (and the next couple) on demand.
   useEffect(() => {
@@ -664,14 +747,17 @@ export function MyProDarkReader({
   // once the PDF tells us how long it actually is.
   useEffect(() => {
     const count = pdfText?.pageCount ?? 0;
-    if (count && currentPage > count) setCurrentPage(count);
+    if (count && currentPage > count) {
+      setCurrentPage(count);
+      setFlowStart(count);
+      setFlowEnd(count);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pdfText, pdfRevision, currentPage]);
 
   const chapterForPage = useCallback(
     (page: number) => {
-      const toc = tocEntries;
-      const found = [...toc].reverse().find((item) => page >= item.page);
+      const found = chapterAt(tocEntries, page);
       return found ? found.title : getPageContent(page).chapterTitle;
     },
     [tocEntries, getPageContent],
@@ -682,6 +768,13 @@ export function MyProDarkReader({
     [currentPage, getPageContent],
   );
   const currentChapter = useMemo(() => chapterForPage(currentPage), [currentPage, chapterForPage]);
+  const currentChapterId = chapterAt(tocEntries, currentPage)?.id;
+  const currentTocRow = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (isSidebarOpen && sidebarTab === "toc") {
+      currentTocRow.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    }
+  }, [isSidebarOpen, sidebarTab, currentChapterId]);
   const progressPercent = totalPages
     ? Math.min(100, Math.round((currentPage / totalPages) * 100))
     : 0;
@@ -805,7 +898,7 @@ export function MyProDarkReader({
 
   // Load the next pages as the bottom of the column comes into view.
   useEffect(() => {
-    if (!isOpen || readingMode !== "continuous") return;
+    if (!isOpen || !pagePainted || readingMode !== "continuous") return;
     const sentinel = bottomSentinel.current;
     const root = canvasRef.current;
     if (!sentinel || !root) return;
@@ -818,12 +911,12 @@ export function MyProDarkReader({
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [isOpen, readingMode, totalPages, flowEnd]);
+  }, [isOpen, pagePainted, readingMode, totalPages, flowEnd]);
 
   // Which page you are actually looking at, so the dock, chapter crumb and
   // progress follow the scroll rather than lagging behind it.
   useEffect(() => {
-    if (!isOpen || readingMode !== "continuous") return;
+    if (!isOpen || !pagePainted || readingMode !== "continuous") return;
     const root = canvasRef.current;
     if (!root) return;
     const observer = new IntersectionObserver(
@@ -839,15 +932,18 @@ export function MyProDarkReader({
     );
     root.querySelectorAll<HTMLElement>("[data-sheet-page]").forEach((el) => observer.observe(el));
     return () => observer.disconnect();
-  }, [isOpen, readingMode, visiblePages.length]);
+  }, [isOpen, pagePainted, readingMode, flowStart, flowEnd, totalPages]);
 
   // ----- Bookmarks -----
   const isCurrentPageBookmarked = bookmarks.some((b) => b.page === currentPage);
   const toggleBookmark = () => {
+    bookmarksTouched.current = true;
     if (isCurrentPageBookmarked) {
+      removedBookmarkPages.current.add(currentPage);
       setBookmarks((cur) => cur.filter((b) => b.page !== currentPage));
       triggerToast(`Removed bookmark for page ${currentPage}`);
     } else {
+      removedBookmarkPages.current.delete(currentPage);
       setBookmarks((cur) => [
         ...cur,
         {
@@ -861,6 +957,9 @@ export function MyProDarkReader({
     }
   };
   const removeBookmark = (id: string) => {
+    bookmarksTouched.current = true;
+    const removed = bookmarks.find((bookmark) => bookmark.id === id);
+    if (removed) removedBookmarkPages.current.add(removed.page);
     setBookmarks((cur) => cur.filter((b) => b.id !== id));
     triggerToast("Bookmark removed");
   };
@@ -870,6 +969,7 @@ export function MyProDarkReader({
     partial: Pick<Annotation, "kind" | "page" | "paragraph" | "anchorText"> &
       Partial<Annotation>,
   ) => {
+    annotationsTouched.current = true;
     const ann: Annotation = {
       id: `ann-${Date.now()}`,
       color: ANNOTATION_META[partial.kind].color,
@@ -881,10 +981,14 @@ export function MyProDarkReader({
     return ann;
   };
 
-  const updateAnnotation = (id: string, patch: Partial<Annotation>) =>
+  const updateAnnotation = (id: string, patch: Partial<Annotation>) => {
+    annotationsTouched.current = true;
     setAnnotations((cur) => cur.map((a) => (a.id === id ? { ...a, ...patch } : a)));
+  };
 
   const deleteAnnotation = (id: string) => {
+    annotationsTouched.current = true;
+    removedAnnotationIds.current.add(id);
     setAnnotations((cur) => cur.filter((a) => a.id !== id));
     if (activeMarker === id) setActiveMarker(null);
     triggerToast("Annotation deleted");
@@ -1355,11 +1459,11 @@ export function MyProDarkReader({
     }
   };
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !pagePainted) return;
     const onKey = (e: KeyboardEvent) => keyHandler.current(e);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen]);
+  }, [isOpen, pagePainted]);
 
   // Entering focus mode says how to get out of it, once.
   useEffect(() => {
@@ -1559,7 +1663,7 @@ const key = `${page}-${idx}`;
         <div className="sheet-top-meta">
           <span className="sheet-book-name">{book.title}</span>
           <span className="sheet-part-name">
-            {content.partTitle || (hasPdfText ? "" : "Part III: Crafting")}
+            {content.partTitle || (hasAttachedPdf ? "" : "Part III: Crafting")}
           </span>
           <span className="sheet-page-marker">{page}</span>
         </div>
@@ -2098,14 +2202,16 @@ const key = `${page}-${idx}`;
                   <button
                     type="button"
                     key={chap.id}
-                    className={`toc-item ${currentPage === chap.page ? "current" : ""} ${currentPage >= chap.page ? "visited" : ""}`}
+                    ref={chap.id === currentChapterId ? currentTocRow : undefined}
+                    aria-current={chap.id === currentChapterId ? "location" : undefined}
+                    className={`toc-item ${chap.id === currentChapterId ? "current" : ""} ${currentPage >= chap.page ? "visited" : ""}`}
                     onClick={() => { flowTo(chap.page); if (isNarrow()) setIsSidebarOpen(false); }}
                   >
                     <div className="toc-item-info">
                       <strong>{chap.title}</strong>
                       {chap.preview && <p>{chap.preview}</p>}
                     </div>
-                    <span className="toc-page-num">p. {chap.page}</span>
+                    <span className="toc-page-num">{chap.id === currentChapterId && <span className="toc-current-label">Reading</span>}p. {chap.page}</span>
                   </button>
                 ))}
               </div>

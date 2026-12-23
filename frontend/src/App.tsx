@@ -132,6 +132,7 @@ import { releasePushOnSignOut, usePush, type PushStatus } from "./lib/usePush";
 import { useShellNotifications } from "./lib/useShellNotifications";
 import { inShell } from "./lib/shell";
 import { Loading } from "./components/ui";
+import { SkeletonBlock, SkeletonLine } from "./components/ui/Skeleton";
 import { isGmailReturn, useGmail } from "./lib/useGmail";
 import { browserTimezone, useProfile, type ProfileState } from "./lib/useProfile";
 import { annotationRowToUi, bookmarkRowToUi, useReaderSync } from "./lib/readerSync";
@@ -168,6 +169,18 @@ type View =
   | "schedules"
   | "assistant"
   | "settings";
+
+type BookOpeningProgress = {
+  loaded: number;
+  total?: number;
+};
+
+type BookOpeningState = {
+  item: LibraryItem;
+  phase: "opening" | "error";
+  progress?: BookOpeningProgress;
+  message?: string;
+};
 
 const VIEWS: View[] = [
   "today",
@@ -592,10 +605,12 @@ function Welcome({
 function TodayView({
   navigate,
   items,
+  libraryLoading,
   onOpenMedia,
 }: {
   navigate: (v: View) => void;
   items: LibraryItem[];
+  libraryLoading: boolean;
   onOpenMedia: (item: LibraryItem) => void;
 }) {
   const now = new Date();
@@ -694,7 +709,16 @@ function TodayView({
               View all
             </button>
           </div>
-          {inProgress ? (
+          {libraryLoading && !inProgress ? (
+            <div className="book-row" role="status" aria-label="Loading your library">
+              <SkeletonBlock width={72} height={100} />
+              <div className="book-info">
+                <SkeletonLine width="76%" height={20} />
+                <SkeletonLine width="52%" />
+                <SkeletonLine width="90%" height={6} />
+              </div>
+            </div>
+          ) : inProgress ? (
             <div
               className="book-row"
               onClick={() => onOpenMedia(inProgress)}
@@ -2001,8 +2025,7 @@ function LibraryView({
           <div className="eyebrow muted-eyebrow">LIBRARY</div>
           <h1>Your ideas, all in one place.</h1>
           <p className="page-meta">
-            {libraryItems.length} {libraryItems.length === 1 ? "item" : "items"}
-            {inProgressCount > 0 ? ` · ${inProgressCount} in progress` : ""}
+            {loading ? "Loading your library…" : error && !libraryItems.length ? "Library unavailable" : `${libraryItems.length} ${libraryItems.length === 1 ? "item" : "items"}${inProgressCount > 0 ? ` · ${inProgressCount} in progress` : ""}`}
           </p>
         </div>
         <button className="primary-button" onClick={() => setShowAdd(true)}>
@@ -2200,7 +2223,7 @@ function LibraryView({
             </section>
           );
         })}
-        {visibleItems.length === 0 && (
+        {visibleItems.length === 0 && !loading && !error && (
           <div className="library-empty">
             <Search size={20} />
             <strong>No matching items</strong>
@@ -2209,9 +2232,9 @@ function LibraryView({
         )}
       </div>
 
-      <LibraryProgress items={libraryItems} />
+      {!loading && (!error || libraryItems.length > 0) && <LibraryProgress items={libraryItems} />}
       {/* Web only: the Android app (the same web app in a shell) leaves it out. */}
-      {!inShell && <ReadingStats items={libraryItems} />}
+      {!inShell && !loading && (!error || libraryItems.length > 0) && <ReadingStats items={libraryItems} />}
 
       {showAdd && (
         <div className="modal-backdrop" onMouseDown={closeAdd}>
@@ -2698,6 +2721,32 @@ function RevisionScreen({
   );
 }
 
+/** Loading has the same footprint as the grouped source list, without invented data. */
+function KnowledgeSkeleton() {
+  return (
+    <div className="knowledge-loading" role="status" aria-label="Loading your knowledge" aria-busy="true">
+      <div className="knowledge-toolbar-skeleton">
+        <SkeletonBlock height={54} radius={18} />
+        <SkeletonBlock width={58} height={54} radius={18} />
+      </div>
+      <div className="knowledge-groups knowledge-skeleton-groups">
+        {[0, 1, 2].map((index) => (
+          <div className="glass-card knowledge-group-card knowledge-skeleton-card" key={index}>
+            <SkeletonBlock width={52} height={68} radius={10} />
+            <span className="knowledge-group-body">
+              <SkeletonLine width={58} height={10} radius={5} />
+              <SkeletonLine width={index === 1 ? "74%" : "62%"} height={20} radius={7} />
+              <SkeletonLine width="44%" height={13} radius={6} />
+              <SkeletonLine width="70%" height={12} radius={6} />
+            </span>
+            <SkeletonBlock width={42} height={28} radius={12} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function KnowledgeView({
   items,
   onJumpToSource,
@@ -2830,11 +2879,15 @@ function KnowledgeView({
         }),
       );
     }
-    return [...seededKnowledge, ...derived];
-  }, [items]);
+    // Demo entries are useful only in the deliberately unconfigured
+    // prototype. A signed-in account must never see them while its real
+    // request is still in flight (including in the header counts).
+    return knowledge.configured ? derived : [...seededKnowledge, ...derived];
+  }, [items, knowledge.configured]);
 
-  // Real data from /knowledge wins; otherwise the locally-derived entries.
-  const entries = knowledge.entries ?? localEntries;
+  // A configured account has only server/cache data. `null` is loading, not
+  // permission to substitute the prototype's local/demo collection.
+  const entries = knowledge.configured ? (knowledge.entries ?? []) : localEntries;
   const live = useMemo(
     () =>
       entries
@@ -3016,12 +3069,18 @@ function KnowledgeView({
             <div className="eyebrow muted-eyebrow">KNOWLEDGE</div>
             <h1>Everything you saved.</h1>
             <p className="page-meta">
-              {(() => {
-                const sources = groups.filter((g) => g.key !== UNSORTED_KEY).length;
-                return `${sources} ${sources === 1 ? "source" : "sources"} · ${live.length} ${
-                  live.length === 1 ? "entry" : "entries"
-                }`;
-              })()}
+              {knowledge.loading ? (
+                <span className="knowledge-meta-loading ds-shimmer" aria-label="Loading saved item counts" />
+              ) : knowledge.status === "error" ? (
+                "Saved item counts unavailable"
+              ) : (
+                (() => {
+                  const sourceCount = groups.filter((g) => g.key !== UNSORTED_KEY).length;
+                  return `${sourceCount} ${sourceCount === 1 ? "source" : "sources"} · ${live.length} ${
+                    live.length === 1 ? "entry" : "entries"
+                  }`;
+                })()
+              )}
             </p>
           </div>
         </header>
@@ -3029,16 +3088,18 @@ function KnowledgeView({
 
       {(knowledge.error || editError) && (
         <div className="data-banner data-banner-error" role="alert">
-          {knowledge.error ?? editError}
-        </div>
-      )}
-      {knowledge.loading && !knowledge.error && (
-        <div className="data-banner" aria-live="polite">
-          <Loading variant="inline" size={18} text="Loading your knowledge…" />
+          <span>{knowledge.error ?? editError}</span>
+          {knowledge.error && (
+            <button type="button" onClick={knowledge.retry} disabled={knowledge.refreshing}>
+              <RefreshCw size={13} /> {knowledge.refreshing ? "Retrying…" : "Retry"}
+            </button>
+          )}
         </div>
       )}
 
-      {openGroup &&
+      {knowledge.loading && <KnowledgeSkeleton />}
+
+      {!knowledge.loading && knowledge.status !== "error" && openGroup &&
         (openGroup.sourceType === "book" || openGroup.sourceType === "podcast") &&
         openSourceId && (
           <section className="revise-continue-card">
@@ -3067,7 +3128,7 @@ function KnowledgeView({
           </section>
         )}
 
-      <div className="library-toolbar filter-toolbar">
+      {!knowledge.loading && knowledge.status !== "error" && <div className="library-toolbar filter-toolbar">
         <div className="filter-row">
           <label className="library-search">
             <Search size={17} />
@@ -3081,8 +3142,8 @@ function KnowledgeView({
           <FilterButton count={activeFilterCount(filters, KNOWLEDGE_DEFAULTS)} onClick={() => setFilterOpen(true)} />
         </div>
         <ActiveFilterChips facets={knowledgeFacets} value={filters} defaults={KNOWLEDGE_DEFAULTS} onChange={setFilters} />
-      </div>
-      <FilterSheet
+      </div>}
+      {!knowledge.loading && knowledge.status !== "error" && <FilterSheet
         open={filterOpen}
         title={openGroup ? `Filter ${openGroup.title}` : "Filter knowledge"}
         facets={knowledgeFacets}
@@ -3091,9 +3152,9 @@ function KnowledgeView({
         countFor={countFor}
         onApply={setFilters}
         onClose={() => setFilterOpen(false)}
-      />
+      />}
 
-      {openGroup ? (
+      {!knowledge.loading && knowledge.status !== "error" && (openGroup ? (
         <div className="knowledge-list">
           {visible.map(renderEntry)}
           {visible.length === 0 && (
@@ -3144,7 +3205,7 @@ function KnowledgeView({
             </div>
           )}
         </div>
-      )}
+      ))}
     </div>
   );
 }
@@ -4134,6 +4195,87 @@ function runLoginEntrance(root: HTMLElement, phase: "top" | "content"): Animatio
   return animations;
 }
 
+function openingBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function BookOpeningOverlay({
+  state,
+  onCancel,
+  onRetry,
+}: {
+  state: BookOpeningState;
+  onCancel: () => void;
+  onRetry: () => void;
+}) {
+  const determinate = state.progress?.total
+    ? Math.min(100, Math.round((state.progress.loaded / state.progress.total) * 100))
+    : null;
+  const progressLabel = state.progress
+    ? state.progress.total
+      ? `${openingBytes(state.progress.loaded)} of ${openingBytes(state.progress.total)}`
+      : `${openingBytes(state.progress.loaded)} received`
+    : "Preparing your page…";
+
+  return (
+    <div className="book-opening-overlay" role="dialog" aria-modal="true" aria-labelledby="book-opening-title"
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>("button");
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last?.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first?.focus();
+        }
+      }}>
+      <button type="button" className="book-opening-back" onClick={onCancel} autoFocus>
+        <ChevronLeft size={18} /> Back
+      </button>
+      <div className="book-opening-panel" aria-live="polite">
+        <div className={`turning-book ${state.phase === "error" ? "is-error" : ""}`} aria-hidden="true">
+          <span className="turning-book-cover" />
+          <i className="turning-book-page page-one" />
+          <i className="turning-book-page page-two" />
+          <i className="turning-book-page page-three" />
+        </div>
+        <span className="section-kicker">{state.phase === "error" ? "COULDN’T OPEN" : "OPENING BOOK"}</span>
+        <h1 id="book-opening-title">{state.item.title}</h1>
+        {state.phase === "error" ? (
+          <>
+            <p>{state.message || "The book could not be opened."}</p>
+            <button type="button" className="book-opening-retry" onClick={onRetry}>
+              <RefreshCw size={15} /> Retry
+            </button>
+          </>
+        ) : (
+          <>
+            <p>{progressLabel}</p>
+            {determinate !== null && (
+              <div
+                className="book-opening-progress"
+                role="progressbar"
+                aria-label="Book download progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={determinate}
+              >
+                <span style={{ width: `${determinate}%` }} />
+              </div>
+            )}
+            {determinate !== null && <strong>{determinate}%</strong>}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function AppShell({
   colorMode,
   onToggleColor,
@@ -4194,6 +4336,13 @@ function AppShell({
   const readerSync = useReaderSync(libraryConfigured);
   const enrichedReaderId = useRef<string | null>(null);
   const [reader, setReader] = useState<LibraryItem | null>(null);
+  const [readerAttempt, setReaderAttempt] = useState(0);
+  const [bookOpening, setBookOpening] = useState<BookOpeningState | null>(null);
+  const openingToken = useRef(0);
+  const openingLocked = useRef(false);
+  const retryLocked = useRef(false);
+  const readerHistoryActive = useRef(false);
+  const readerClosing = useRef(false);
   /** Where the open reader starts, when it came from a search result. */
   const [readerJump, setReaderJump] = useState<ReaderJump | null>(null);
   const [player, setPlayer] = useState<LibraryItem | null>(null);
@@ -4217,63 +4366,135 @@ function AppShell({
   const [articleItem, setArticleItem] = useState<LibraryItem | null>(null);
   const [bookOptions, setBookOptions] = useState<LibraryItem | null>(null);
 
-  // Open a book in the reader. When it's a saved item we first load its
-  // annotations + bookmarks so the reader mounts with them (the reader seeds
-  // its state once, so post-open injection wouldn't show), and record the
-  // session start for reconciliation on close.
+  const clearReader = useCallback(() => {
+    openingToken.current += 1;
+    openingLocked.current = false;
+    retryLocked.current = false;
+    readerClosing.current = false;
+    setBookOpening(null);
+    setReader(null);
+    setReaderJump(null);
+  }, []);
+
+  const closeReader = useCallback(() => {
+    if (readerClosing.current) return;
+    if (readerHistoryActive.current) {
+      readerClosing.current = true;
+      window.history.back();
+      return;
+    }
+    clearReader();
+  }, [clearReader]);
+
+  // One same-URL history entry makes Android's hardware Back close/cancel the
+  // reader instead of leaving the app. The visible Back button uses it too.
+  useEffect(() => {
+    const onPopState = () => {
+      if (!readerHistoryActive.current) return;
+      readerHistoryActive.current = false;
+      clearReader();
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [clearReader]);
+
+  // Open immediately. Notes/bookmarks are secondary data: use the device
+  // cache synchronously, then refresh them without holding the first page
+  // behind a request that previously waited as long as 20 seconds.
   const openReader = useCallback(
-    async (item: LibraryItem) => {
-      if (libraryConfigured && item.id) {
-        readerSync.begin(item.id);
-        try {
-          // With a copy on this device, don't hold the book hostage to a
-          // waking server: give it a few seconds, then open from the copy.
-          const hasCopy = Boolean(readReaderCache(item.id));
-          const [annotations, bookmarks] = await Promise.race([
-            Promise.all([api.reader.annotations(item.id), api.reader.bookmarks(item.id)]),
-            new Promise<never>((_, reject) =>
-              window.setTimeout(() => reject(new Error("slow")), hasCopy ? 4000 : 20000),
-            ),
-          ]);
-          // Changes made offline and not yet synced are newer than the
-          // server's list: keep the cached copy while they are queued.
-          const queued = outbox.pendingFor(item.id).some((op) => op.kind !== "library.patch");
-          const cached = queued ? readReaderCache(item.id) : null;
-          const useAnnotations = cached?.annotations ?? annotations;
-          const useBookmarks = cached?.bookmarks ?? bookmarks;
-          if (!cached) writeReaderCache(item.id, annotations, bookmarks);
-          readerSync.setServer(item.id, useAnnotations, useBookmarks);
-          enrichedReaderId.current = item.id;
-          setReader({
-            ...item,
-            annotations: useAnnotations.map(annotationRowToUi),
-            bookmarks: useBookmarks.map(bookmarkRowToUi),
-          });
-          return;
-        } catch {
-          // Offline (or the server is waking): open from this device's copy,
-          // and diff against it on close so nothing is re-created or lost.
-          const cached = readReaderCache(item.id);
-          if (cached) {
-            readerSync.setServer(item.id, cached.annotations, cached.bookmarks);
-            enrichedReaderId.current = item.id;
-            setReader({
-              ...item,
-              annotations: cached.annotations.map(annotationRowToUi),
-              bookmarks: cached.bookmarks.map(bookmarkRowToUi),
-            });
-            return;
-          }
-        }
+    (item: LibraryItem) => {
+      if (openingLocked.current || reader) return;
+      openingLocked.current = true;
+      const token = ++openingToken.current;
+      setBookOpening({ item, phase: "opening" });
+
+      if (!readerHistoryActive.current) {
+        window.history.pushState({ ...window.history.state, myproReader: true }, "", window.location.href);
+        readerHistoryActive.current = true;
       }
-      if (item.id) {
+
+      if (libraryConfigured && item.id) {
+        const itemId = item.id;
+        readerSync.begin(itemId);
+        const cached = readReaderCache(itemId);
+        if (cached) readerSync.setServer(itemId, cached.annotations, cached.bookmarks);
+        enrichedReaderId.current = itemId;
+        setReader({
+          ...item,
+          annotations: cached?.annotations.map(annotationRowToUi) ?? [],
+          bookmarks: cached?.bookmarks.map(bookmarkRowToUi) ?? [],
+        });
+
+        void Promise.all([api.reader.annotations(itemId), api.reader.bookmarks(itemId)])
+          .then(([annotations, bookmarks]) => {
+            if (token !== openingToken.current) return;
+            // Changes made offline and not yet synced are newer than the
+            // server's list: keep the cached copy while they are queued.
+            const queued = outbox.pendingFor(itemId).some((op) => op.kind !== "library.patch");
+            const queuedCache = queued ? readReaderCache(itemId) : null;
+            const useAnnotations = queuedCache?.annotations ?? annotations;
+            const useBookmarks = queuedCache?.bookmarks ?? bookmarks;
+            if (!queuedCache) writeReaderCache(itemId, annotations, bookmarks);
+            readerSync.setServer(itemId, useAnnotations, useBookmarks);
+            setReader((current) =>
+              current && itemKey(current) === itemKey(item)
+                ? {
+                    ...current,
+                    annotations: useAnnotations.map(annotationRowToUi),
+                    bookmarks: useBookmarks.map(bookmarkRowToUi),
+                  }
+                : current,
+            );
+          })
+          .catch(() => {
+            // Keep the known cache (or an unknown baseline) on failure.
+            // New local notes can still sync without deleting unseen notes.
+          });
+        return;
+      } else if (item.id) {
         readerSync.begin(item.id);
         enrichedReaderId.current = item.id;
       }
       setReader(item);
     },
-    [libraryConfigured, readerSync],
+    [libraryConfigured, reader, readerSync],
   );
+
+  const retryReader = useCallback(() => {
+    if (!bookOpening || bookOpening.phase !== "error" || retryLocked.current) return;
+    retryLocked.current = true;
+    openingLocked.current = true;
+    setReaderAttempt((attempt) => attempt + 1);
+    setBookOpening({ item: bookOpening.item, phase: "opening" });
+    setReader((current) => current ?? bookOpening.item);
+  }, [bookOpening]);
+
+  const readerRendered = useCallback(() => {
+    openingLocked.current = false;
+    setBookOpening(null);
+  }, []);
+
+  const readerFailed = useCallback((message: string) => {
+    retryLocked.current = false;
+    setBookOpening((current) =>
+      current ? { ...current, phase: "error", message, progress: undefined } : current,
+    );
+  }, []);
+
+  const readerLoadProgress = useCallback((progress: BookOpeningProgress) => {
+    setBookOpening((current) =>
+      current?.phase === "opening" ? { ...current, progress } : current,
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!bookOpening) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeReader();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [Boolean(bookOpening), closeReader]);
 
   // When the reader closes, reconcile the final annotations/bookmarks to the
   // server (create the new, delete the removed) and log the reading session.
@@ -4446,10 +4667,11 @@ function AppShell({
 
   const openBookAt = useCallback(
     (item: LibraryItem, jump: ReaderJump) => {
+      if (openingLocked.current || reader) return;
       setReaderJump(jump);
       void openReader({ ...item, currentPage: jump.page });
     },
-    [openReader],
+    [openReader, reader],
   );
 
   const jumpToSource = useCallback(
@@ -4473,10 +4695,12 @@ function AppShell({
     notes: NoteItem[],
     highlights: HighlightItem[],
     annotations: Annotation[],
+    removedAnnotations: ReadonlySet<string>,
+    removedBookmarks: ReadonlySet<number>,
   ) => {
     // Stash the latest reader snapshot so it can be reconciled to the API when
     // the reader closes (create new / delete removed annotations + bookmarks).
-    readerSync.snapshot({ bookmarks, annotations, currentPage, totalPages });
+    readerSync.snapshot({ bookmarks, annotations, currentPage, totalPages, removedAnnotations, removedBookmarks });
     updateItem(title, (item) => ({
       ...item,
       currentPage,
@@ -4643,7 +4867,7 @@ function AppShell({
 
   const renderView = () => {
     if (displayedView === "today")
-      return <TodayView navigate={navigate} items={libraryItems} onOpenMedia={openMedia} />;
+      return <TodayView navigate={navigate} items={libraryItems} libraryLoading={libraryLoading} onOpenMedia={openMedia} />;
     if (displayedView === "calendar") return <CalendarView focus={deepLinkFocus} />;
     if (displayedView === "habits") return (
         <HabitsView
@@ -4931,17 +5155,20 @@ function AppShell({
       */}
       {reader && (
         <MyProDarkReader
-          key={itemKey(reader)}
+          key={`${itemKey(reader)}:${readerAttempt}`}
           book={reader}
           isOpen
           colorMode={colorMode}
           openAt={readerJump}
-          onClose={() => {
-            setReader(null);
-            setReaderJump(null);
-          }}
+          onClose={closeReader}
+          onFirstPageRendered={readerRendered}
+          onLoadProgress={readerLoadProgress}
+          onLoadError={readerFailed}
           onSaveProgress={saveReaderProgress}
         />
+      )}
+      {bookOpening && (
+        <BookOpeningOverlay state={bookOpening} onCancel={closeReader} onRetry={retryReader} />
       )}
       {player && (
         <MyProPodcastPlayer
@@ -5059,6 +5286,7 @@ export default function App() {
 
   return authenticated ? (
     <AppShell
+      key={session?.user?.id ?? "preview"}
       colorMode={colorMode}
       onToggleColor={toggleColorMode}
       onSignOut={handleSignOut}

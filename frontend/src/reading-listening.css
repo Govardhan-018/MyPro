@@ -465,6 +465,7 @@
 .toc-item.current {
   background: rgba(255, 255, 255, 0.1);
   border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: inset 3px 0 var(--accent);
 }
 
 .color-mode .toc-item.current {
@@ -487,10 +488,24 @@
 }
 
 .toc-page-num {
+  flex: 0 0 auto;
+  text-align: right;
+  white-space: nowrap;
   font-size: 12px;
   color: rgba(255, 255, 255, 0.45);
   margin-left: 8px;
   font-family: var(--font-mono);
+}
+.toc-current-label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--accent);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 650;
+}
+.toc-item.current .toc-page-num {
+  color: var(--graphite);
 }
 
 /* Thumbnails Grid */
