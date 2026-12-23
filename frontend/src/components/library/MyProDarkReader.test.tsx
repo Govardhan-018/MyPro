@@ -18,7 +18,7 @@ const content = { page: 12, paragraphs: ['My actual page text.'], blocks: [{ kin
 const toc = [{ id: 'ch1', title: 'Chapter one', page: 6 }, { id: 'ch2', title: 'Chapter two', page: 29 }];
 const source = (status: PdfTextSource['status'], ready = false): PdfTextSource => ({
   status, pageCount: 30, toc, extracted: ready ? 1 : 0, error: status === 'error' ? 'Forced failure' : null,
-  page: (page) => ready && page === 12 ? content : null,
+  page: (page) => ready ? { ...content, page } : null,
   ensure: async () => {}, doc: () => null, dispose: () => {},
 });
 
@@ -52,6 +52,7 @@ describe('Reader opening and Contents', () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.useRealTimers();
     host.remove();
     vi.unstubAllGlobals();
   });
@@ -74,6 +75,54 @@ describe('Reader opening and Contents', () => {
     expect(host.querySelector('.toc-item[aria-current="location"]')?.textContent).toContain('Chapter one');
     await act(async () => (host.querySelectorAll<HTMLButtonElement>('.toc-item')[1]).click());
     expect(host.querySelector('.toc-item[aria-current="location"]')?.textContent).toContain('Chapter two');
+  });
+
+  it('tracks continuous scroll, debounces position saves, and flushes the latest page when closing', async () => {
+    pdf.source = source('ready', true);
+    await render(); await frame(); await frame();
+    const canvas = host.querySelector<HTMLElement>('.reader-main-canvas')!;
+    Object.defineProperty(canvas, 'clientHeight', { value: 800 });
+    canvas.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+    for (const sheet of Array.from(canvas.querySelectorAll<HTMLElement>('[data-sheet-page]'))) {
+      const top = (Number(sheet.dataset.sheetPage) - 12) * 4020;
+      sheet.getBoundingClientRect = () => ({ top: top - canvas.scrollTop, bottom: top + 4000 - canvas.scrollTop }) as DOMRect;
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const scroll = async (top: number) => {
+      await act(async () => { canvas.scrollTop = top; canvas.dispatchEvent(new Event('scroll')); });
+      await frame();
+    };
+    const label = () => host.querySelector<HTMLInputElement>('.page-indicator-pill input')!.value;
+    expect(saved).toHaveBeenCalledTimes(1);
+    await scroll(4300);
+    expect(label()).toBe('13');
+    await scroll(8500);
+    expect(label()).toBe('14');
+    expect(host.querySelector('.scrubber-percent')?.textContent).toBe('47%');
+    expect(saved).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTime(400));
+    expect(saved).toHaveBeenCalledTimes(2);
+    expect(saved.mock.lastCall?.[1]).toBe(14);
+    // Back before the rAF or debounce has run: read the actual viewport.
+    await act(async () => {
+      canvas.scrollTop = 12600;
+      host.querySelector<HTMLButtonElement>('.reader-back-button')!.click();
+    });
+    expect(saved.mock.lastCall?.[1]).toBe(15);
+  });
+
+  it('updates four rapid page turns without waiting for saves', async () => {
+    localStorage.setItem('mypro.reader.display', JSON.stringify({ readingMode: 'paginated' }));
+    pdf.source = source('ready', true);
+    await render(); await frame(); await frame();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const next = host.querySelector<HTMLButtonElement>('button[title="Next page ( → )"]')!;
+    await act(async () => { next.click(); next.click(); next.click(); next.click(); });
+    expect(host.querySelector<HTMLInputElement>('.page-indicator-pill input')?.value).toBe('16');
+    expect(host.querySelector('[data-sheet-page="16"]')).not.toBeNull();
+    expect(saved).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTime(400));
+    expect(saved.mock.lastCall?.[1]).toBe(16);
   });
 
   it('reports the forced failure without saving an unread page', async () => {

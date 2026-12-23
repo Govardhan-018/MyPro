@@ -59,8 +59,8 @@ export interface LibraryState {
   loading: boolean;
   error: string | null;
   configured: boolean;
-  /** title-keyed update that also persists the result to the API. */
-  updateItem: (title: string, patch: (item: LibraryItem) => LibraryItem) => void;
+  /** Update by id/title, optionally writing the offline cache immediately. */
+  updateItem: (key: string, patch: (item: LibraryItem) => LibraryItem, cacheImmediately?: boolean) => void;
   /** Create on the server (or locally when unconfigured); returns the stored item. */
   createItem: (item: LibraryItem) => Promise<LibraryItem>;
   /** Remove locally and on the server. */
@@ -191,19 +191,26 @@ export function useLibrary(seed: LibraryItem[]): LibraryState {
    * 'Design Better', and every note typed during an episode vanished.
    */
   const updateItem = useCallback(
-    (key: string, patch: (item: LibraryItem) => LibraryItem) => {
+    (key: string, patch: (item: LibraryItem) => LibraryItem, cacheImmediately = false) => {
       setItems((current) => {
         const index = current.findIndex((item) => item.id === key);
         const target = index === -1 ? current.findIndex((item) => item.title === key) : index;
         if (target === -1) return current;
         const previous = current[target];
         const updated = patch(previous);
-        // Defer the write out of the state-updater pass.
-        queueMicrotask(() => persist(updated, positionOf(previous) !== positionOf(updated)));
-        return current.map((item, i) => (i === target ? updated : item));
+        const next = current.map((item, i) => (i === target ? updated : item));
+        // A reader can close or background before the normal cache debounce.
+        // Record its final snapshot alongside the queued write so an offline
+        // reopen cannot lose the latest position. Other callers keep the
+        // existing debounced cache path.
+        queueMicrotask(() => {
+          if (cacheImmediately && configured) writeCache(next);
+          persist(updated, positionOf(previous) !== positionOf(updated));
+        });
+        return next;
       });
     },
-    [persist],
+    [persist, configured],
   );
 
   const createItem = useCallback(
