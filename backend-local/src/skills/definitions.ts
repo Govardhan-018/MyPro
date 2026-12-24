@@ -383,18 +383,11 @@ const addLibraryItem = defineSkill({
     status: z.enum(['in_progress', 'completed', 'want', 'favorite']).optional(),
   }),
   async run(args, ctx) {
-    return check(
-      await ctx.db
-        .from('library_items')
-        .insert({
-          ...args,
-          status: args.status ?? 'want',
-          user_id: ctx.user.id,
-          accessed_at: ctx.now.toISOString(),
-        })
-        .select('id, type, title, status')
-        .single(),
-    );
+    const id = check(await ctx.db.rpc('mypro_create_library_item', {
+      p_item: { ...args, status: args.status ?? 'want' }, p_details: {},
+    }));
+    if (typeof id !== 'string') throw new Error('Library item was not created');
+    return check(await ctx.db.from('library_items').select('id, type, title, status').eq('id', id).single());
   },
 });
 
@@ -443,36 +436,14 @@ const saveNote = defineSkill({
     page: z.number().int().min(0).optional(),
   }),
   async run(args, ctx) {
-    let itemId = args.library_item_id;
-
-    // A standalone thought still needs somewhere to live: keep one notebook.
+    const itemId = args.library_item_id;
+    // The server resolves the generated notebook and writes the note in one
+    // transaction; simultaneous loose notes cannot duplicate the notebook.
     if (!itemId) {
-      const existing = check(
-        await ctx.db
-          .from('library_items')
-          .select('id')
-          .eq('type', 'note')
-          .eq('title', 'Notes with MyPro')
-          .maybeSingle(),
-      ) as { id: string } | null;
-
-      itemId =
-        existing?.id ??
-        (
-          check(
-            await ctx.db
-              .from('library_items')
-              .insert({
-                user_id: ctx.user.id,
-                type: 'note',
-                title: 'Notes with MyPro',
-                status: 'in_progress',
-                accessed_at: ctx.now.toISOString(),
-              })
-              .select('id')
-              .single(),
-          ) as { id: string }
-        ).id;
+      const { library_item_id: _, ...note } = args;
+      const id = check(await ctx.db.rpc('mypro_save_loose_note', { p_note: note }));
+      if (typeof id !== 'string') throw new Error('Note was not created');
+      return check(await ctx.db.from('annotations').select('id, kind, title, body').eq('id', id).single());
     }
 
     return check(

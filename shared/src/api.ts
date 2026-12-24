@@ -513,7 +513,7 @@ export function createApi(
       capabilities: () => agentGet<AgentCapabilityReadout>('/assistant/capabilities'),
       /** Recent plans with each step's verified outcome. */
       plans: (limit = 10) => agentGet<AgentPlanRow[]>('/assistant/plans', { limit }),
-      clear: (mode: 'wipe' | 'archive' = 'wipe') => agentPost('/assistant/clear', { mode }),
+      clear: (mode: 'wipe' | 'archive' = 'wipe') => agentPost<{ ok: true; mode: 'wipe' | 'archive' }>('/assistant/clear', { mode }),
       notificationSettings: () => agentGet<{automatic_enabled:boolean;categories:Record<string,boolean>;quiet_start:string;quiet_end:string;daily_limit:number}>('/assistant/notifications/settings'),
       updateNotificationSettings: (body:{automatic_enabled:boolean;categories:Record<string,boolean>;quiet_start:string;quiet_end:string;daily_limit:number}) => agentPatch<typeof body>('/assistant/notifications/settings',body),
       testNotification: () => agentPost<{id:string;status:string;reason:string}>('/assistant/notifications/test',{}),

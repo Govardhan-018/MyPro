@@ -109,7 +109,8 @@ describe("Assistant chat UI (mock server, real component)", () => {
     mocks.status.mockResolvedValue({ agent: { online: true } });
     mocks.pending.mockResolvedValue([]);
     mocks.send.mockResolvedValue(reply());
-    mocks.clear.mockResolvedValue(undefined);
+    mocks.clear.mockResolvedValue({ ok: true, mode: "wipe" });
+    vi.stubGlobal("confirm", vi.fn(() => true));
     HTMLElement.prototype.scrollTo = vi.fn();
     container = document.createElement("div");
     document.body.append(container);
@@ -352,4 +353,43 @@ describe("Assistant chat UI (mock server, real component)", () => {
     expect(mocks.clear).toHaveBeenCalledWith("wipe");
     expect(find(".assistant-intro")).toBeTruthy();
   });
+  it("does not clear chat if confirmation is cancelled", async () => {
+    mocks.messages.mockResolvedValueOnce([history("a", "assistant", "Keep this reply")]);
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    await mount();
+    await click(find(".chat-new"));
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Keep this reply");
+  });
+
+  it("keeps chat and reports failure when the database clear rejects", async () => {
+    mocks.messages.mockResolvedValueOnce([history("a", "assistant", "Keep this reply")]);
+    mocks.clear.mockRejectedValueOnce(new Error("Database unavailable"));
+    await mount();
+    await click(find(".chat-new"));
+    expect(container.textContent).toContain("Keep this reply");
+    expect(find("[role=alert]").textContent).toContain("Could not confirm");
+  });
+
+  it("does not accept an unverified success response", async () => {
+    mocks.messages.mockResolvedValueOnce([history("a", "assistant", "Keep this reply")]);
+    mocks.clear.mockResolvedValueOnce({ ok: false, mode: "wipe" });
+    await mount();
+    await click(find(".chat-new"));
+    expect(container.textContent).toContain("Keep this reply");
+    expect(find("[role=alert]").textContent).toContain("Could not confirm");
+  });
+
+  it("keeps history visible while waiting for a verified clear", async () => {
+    mocks.messages.mockResolvedValueOnce([history("a", "assistant", "Keep this reply")]);
+    const clear = deferred<{ ok: boolean; mode: string }>();
+    mocks.clear.mockReturnValueOnce(clear.promise);
+    await mount();
+    await click(find(".chat-new"));
+    expect(container.textContent).toContain("Keep this reply");
+    expect(find<HTMLButtonElement>(".chat-new").disabled).toBe(true);
+    await act(async () => clear.resolve({ ok: true, mode: "wipe" }));
+    expect(find(".assistant-intro")).toBeTruthy();
+  });
+
 });

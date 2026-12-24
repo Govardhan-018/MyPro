@@ -56,7 +56,7 @@ export class PdfTextService {
       .eq('id', itemId)
       .maybeSingle();
     if (res.error) throw new BadRequestException(res.error.message);
-    if (!res.data) throw new NotFoundException();
+    if (!res.data || res.data.type !== 'book') throw new NotFoundException();
   }
 
   private async storedPath(user: AuthUser, itemId: string): Promise<string | null> {
@@ -77,11 +77,8 @@ export class PdfTextService {
     const path = this.objectPath(user, itemId);
     const storage = this.supabase.forUser(user.token).storage.from(BUCKET);
 
-    // Re-extraction replaces the previous JSON; a stale object would otherwise
-    // make the signed upload 409. The client also sends `x-upsert: true`.
-    await storage.remove([path]).catch(() => undefined);
-
-    const { data, error } = await storage.createSignedUploadUrl(path);
+    // A replacement must not erase the existing object before upload succeeds.
+    const { data, error } = await storage.createSignedUploadUrl(path, { upsert: true });
     if (error || !data) {
       throw new BadRequestException(error?.message ?? 'Could not sign the upload');
     }
@@ -103,6 +100,13 @@ export class PdfTextService {
   async confirm(user: AuthUser, itemId: string, input: z.infer<typeof confirmInput>) {
     await this.assertBook(user, itemId);
     const db = this.supabase.forUser(user.token);
+    if (input.path !== this.objectPath(user, itemId)) {
+      throw new BadRequestException('PDF path does not belong to this book');
+    }
+    const exists = await db.storage.from(BUCKET).exists(input.path);
+    if (exists.error || !exists.data) {
+      throw new BadRequestException(exists.error?.message ?? 'PDF text has not been uploaded');
+    }
     return none(
       await db.from('book_details').upsert(
         {

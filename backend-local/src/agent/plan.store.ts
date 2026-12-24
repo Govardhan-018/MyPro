@@ -83,7 +83,7 @@ export class PlanStore {
           .from('agent_plan_steps')
           .update({
             status: outcome.status,
-            invocation_id: outcome.invocationId ?? null,
+            invocation_id: outcome.invocationId === 'unrecorded' ? null : outcome.invocationId ?? null,
             detail: outcome.detail?.slice(0, 1_000) ?? null,
             finished_at: finished,
           })
