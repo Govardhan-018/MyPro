@@ -69,7 +69,7 @@ Chat uses `assistant_settings.model` or `ASSISTANT_MODEL` (default `openai/gpt-o
 
 Before: original agent suite 538/538, core 115/115. Separate 55 audit probes: 13 passed / 42 failed (19 executable, 36 static source checks). A static probe is not a production conversation. Re-run on the pinned base snapshot yielded the same results. Several original tests enforced now-disallowed behavior such as automatic email sends, so they were rewritten to verify the new safety contract rather than count an intentional contract change as a regression.
 
-After: agent 592/592 (538 existing/updated + 45 question/action regressions + 9 durable delivery cases), core 115/115, frontend 182/182, shared 96/96; agent/core/frontend TypeScript passes, frontend production build succeeds (existing dependency eval warning). Git diff check clean. The frontend was built from source and lockfile without original binary images/lottie assets; no claim of complete visual/device validation. No live API keys, personal Supabase data or phone used; SQL migrations, fuzzy ranking against real PostgreSQL, real provider results, connected Gmail send, actual Expo/Web Push delivery, offline cancellation and swipe feel need staging/device verification. Tests use synthetic records, frozen clocks, mocked gateways and mocked DB. The SQL claim and search functions themselves have not been executed against Postgres.
+After: agent 592/592 (538 existing/updated + 45 question/action regressions + 9 durable delivery cases), core 115/115, frontend 182/182, shared 96/96; agent/core/frontend TypeScript passes, frontend production build succeeds (existing dependency eval warning). Git diff check clean. The frontend was built from source and lockfile without original binary images/lottie assets; no claim of complete visual/device validation. No live API keys, personal Supabase data or phone used; SQL migrations, fuzzy ranking against real PostgreSQL, real provider results, connected Gmail send, actual Expo/Web Push delivery, offline cancellation and swipe feel need staging/device verification. Tests use synthetic records, frozen clocks, mocked gateways and mocked DB. At the time of the initial implementation, the SQL claim and search functions had not been executed against Postgres. See the subsequent staging verification below.
 
 ### Question coverage / expected outcomes
 
@@ -128,3 +128,26 @@ Nine additional gateway queue tests: exact content / durable device row, sent oc
 ## Review gate
 
 Before any deployment: use a disposable staging database to apply 0033–0035 and test RLS, concurrent queue claims, quiet-hours boundaries, topic cancellation, fuzzy search typo ranking and an account isolation check; run the same questions through all effort modes with real authorized credentials and sanitized fixtures; use Settings test on the phone while open, backgrounded, force-stopped, then test permission denied, expired token, local arm and cancellation after sync. Only after review decide whether to merge and deploy.
+
+
+## Local database staging verification — 2026-12-24
+
+**46/46 SQL integration checks pass on native PostgreSQL 15.20.** The same 46 checks against the original reliability branch commit `6bd623740aead24c1ee2b918f36f18f3edeebc86` yielded 42 pass / 4 fail. All three new migrations applied in order, with synthetic pre-existing records inserted after migration 0032 and verified after the upgrade. Migrations 0001–0032 were also applied on the disposable instance; only the unavailable cloud-specific `pg_cron` and `pg_net` extension declarations were replaced with inert scaffolding, alongside minimal Supabase auth/storage schemas and role grants. The three new migration files, PostgreSQL RLS, row locks, advisory locks, constraints, and matching extensions executed unmodified by the runner.
+
+| Failed before | Root cause and fix | After |
+|---|---|---|
+| `pwer 48 laws`, `pwoer 48 laws` | Trigram similarity alone scores short edits too low. 0035 adds bounded whole-word edit distance and adjacent transposition fallback; exact results rank higher and numbers are matched exactly. | PASS (2) |
+| A future job with an already-due retry timestamp could be claimed | 0034 now independently checks `due_at` as well as `next_attempt_at`. | PASS |
+| A future schedule could be materialized and advanced early by the queue RPC | 0034 rejects a future `p_due` value. | PASS |
+
+Other passing checks: prior receipts and device data preserved; request correlation index and data; reading-state book selection; partial title, author, case, punctuation, numeric and empty searches; annotation body search and cross-user data exclusion; anonymous denial; service-only RPCs; RLS on jobs and deliveries; duplicate occurrence constraint; simultaneous claims and per-user limit; overdue expiration, quiet hours including overnight behavior, IST midnight daily-limit boundary, preferences and blocked categories/topics; transactional schedule advance; explicit and category/topic/global cancellation; delivery uniqueness and invalid state/limit constraints. The test uses the original timestamp text rather than a JavaScript Date for the queue RPC, matching PostgREST's full timestamp precision.
+
+Reproduce on Linux x64 as an unprivileged user (Node 22+; no production dependencies are modified):
+
+```sh
+TEST_DEPS="$(mktemp -d)"
+npm install --prefix "$TEST_DEPS" @embedded-postgres/linux-x64@15.20.0-beta.19 pg --no-audit --no-fund
+NODE_PATH="$TEST_DEPS/node_modules" node supabase/tests/staging.migration.cjs
+```
+
+The runner always initializes a new local database cluster on a random loopback port, seeds synthetic users only, never reads a production connection URL, and shuts the instance down, leaving its logs in a temporary directory. It is not a hosted Supabase staging test: PostgREST, real JWTs/managed role grants, the cloud extensions, push providers, actual phone delivery (including closed/force-stopped app), real production data volume and migration state still need verification. Hosted staging should apply the final 0033–0035 and exercise the same RPC behavior before approval. No production SQL has been executed. Both Render services auto-deploy on `main` pushes and migrations are manual: verify the production database migration sequence/backup with the owner before merging; do not deploy application code against an unprepared schema.

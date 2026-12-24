@@ -48,7 +48,7 @@ begin
   if not found then return; end if;
   perform pg_advisory_xact_lock(hashtextextended(j.user_id::text,0));
   select * into j from notification_jobs where id=p_id for update;
-  if j.status <> 'scheduled' or j.next_attempt_at > now() then return; end if;
+  if j.status <> 'scheduled' or j.due_at > now() or j.next_attempt_at > now() then return; end if;
   if j.due_at < now()-interval '24 hours' then
     update notification_jobs set status='failed', reason='Expired before delivery', updated_at=now() where id=p_id; return;
   end if;
@@ -79,7 +79,7 @@ returns setof notification_jobs language plpgsql security invoker set search_pat
 declare s assistant_schedules; j notification_jobs; k text;
 begin
   select * into s from assistant_schedules where id=p_id for update;
-  if not found or not s.enabled or s.next_run_at is distinct from p_due or s.action_type<>'notify' then return; end if;
+  if not found or not s.enabled or s.next_run_at is distinct from p_due or p_due > now() or s.action_type<>'notify' then return; end if;
   k := s.id::text||':'||to_char(p_due at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
   insert into notification_jobs(user_id,occurrence_key,payload,category,automatic,due_at,next_attempt_at)
     values(s.user_id,k,p_payload,'reminder',false,p_due,now())

@@ -1,14 +1,37 @@
 -- Token-level matching is insensitive to case, punctuation and word order,
 -- and supports partial words and small typos. SECURITY INVOKER preserves RLS.
 create extension if not exists pg_trgm with schema extensions;
+create extension if not exists fuzzystrmatch with schema extensions;
 create or replace function assistant_match_score(q text, target text)
 returns real language sql stable security invoker set search_path=public,extensions as $$
   with tokens as (
     select distinct token from regexp_split_to_table(lower(coalesce(q,'')),'[^[:alnum:]]+') token
     where length(token)>1 and token not in ('the','a','an','my','of','about','for','and','what','did','i','read','book','notes','note','find','search','saved','show','me','on','in','with')
+  ), words as (
+    select distinct word from regexp_split_to_table(lower(coalesce(target,'')),'[^[:alnum:]]+') word
+    where length(word) between 2 and 255
+  ), similarities as (
+    select token,word_similarity(token,lower(coalesce(target,''))) as similarity from tokens
   ), scores as (
-    select case when position(token in lower(coalesce(target,'')))>0 then 1::real
-      else word_similarity(token,lower(coalesce(target,''))) end as score from tokens
+    select case
+      when token ~ '^[[:digit:]]+$' then case when exists(select 1 from words where word=token) then 1::real else 0::real end
+      when position(token in lower(coalesce(target,'')))>0 then 1::real
+      when similarity>=0.42 then similarity
+      -- Trigrams miss short edits (e.g. pwer -> power). Match a bounded
+      -- one-character edit or an adjacent transposition of a whole word.
+      -- Keep exact matches ranked above edits; never fuzzy-match numbers.
+      when length(token) between 4 and 255 and token ~ '[[:alpha:]]' and exists (
+        select 1 from words where case
+          when length(token) between 4 and 255 and length(word) between 3 and 255 and abs(length(word)-length(token))<=1 then
+            levenshtein_less_equal(token,word,1)<=1 or (
+              length(token)=length(word) and exists(
+                select 1 from generate_series(1,length(token)-1) i
+                where overlay(token placing substr(token,i+1,1)||substr(token,i,1) from i for 2)=word
+              )
+            )
+          else false end
+      ) then 0.65::real
+      else similarity end as score from similarities
   )
   select coalesce(case when min(score)>=0.42 then avg(score)::real else 0::real end,0::real) from scores
 $$;

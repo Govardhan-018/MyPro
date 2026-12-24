@@ -862,4 +862,4 @@ The questions this document originally ended with, and how they were answered:
 
 ## Reliability review branch (2026-12-24)
 
-See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, notification control/delivery and capability changes, safety contract, model/cost assessment, tests and outstanding deployment gates. These changes are proposed; no production migration, merge or deployment has been performed.
+See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, notification control/delivery and capability changes, safety contract, model/cost assessment, tests and outstanding deployment gates. These changes are proposed; no production migration, merge or deployment has been performed. SQL migrations 0033–0035 have a disposable PostgreSQL 15 integration runner at `supabase/tests/staging.migration.cjs`; see the local staging results and hosted-staging gate in the reliability review.
