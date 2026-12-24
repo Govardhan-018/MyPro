@@ -160,6 +160,7 @@ describe("Assistant chat UI (mock server, real component)", () => {
     await enter();
     expect(mocks.send).toHaveBeenCalledWith("Original", "deep");
     expect(find(".thinking-bubble")?.textContent).toContain("MyPro is thinking");
+    const pendingBubble = find(".thinking-bubble");
     expect(sendButton().disabled).toBe(true);
     await type("Next draft");
     await enter();
@@ -167,6 +168,7 @@ describe("Assistant chat UI (mock server, real component)", () => {
     expect(mocks.send).toHaveBeenCalledTimes(1);
     await act(async () => response.resolve(reply()));
     expect(find(".thinking-bubble")).toBeNull();
+    expect(find(".message.ai .message-bubble")).toBe(pendingBubble);
     expect(find(".message.ai .md strong")?.textContent).toBe("Ready");
     expect(composer().value).toBe("Next draft");
     expect(sendButton().disabled).toBe(false);
@@ -296,6 +298,43 @@ describe("Assistant chat UI (mock server, real component)", () => {
     Object.defineProperty(el, "scrollHeight", { value: 40, configurable: true });
     await type("One");
     expect(el.style.height).toBe("40px");
+  });
+
+  it("keeps optimistic and reply DOM identities when history refreshes", async () => {
+    await mount();
+    await type("Question");
+    await enter();
+    const user = find(".message.user");
+    const assistant = find(".message.ai");
+    await act(async () => vi.advanceTimersByTime(400));
+    mocks.messages.mockResolvedValueOnce([
+      history("persisted-user", "user", "Question"),
+      reply().message,
+    ]);
+    await act(async () => window.dispatchEvent(new Event("mypro:assistant-updated")));
+    expect(find(".message.user")).toBe(user);
+    expect(find(".message.ai")).toBe(assistant);
+    expect(container.querySelectorAll(".message-fresh")).toHaveLength(0);
+    await type("Draft");
+    expect(find(".message.user")).toBe(user);
+  });
+
+  it("does not pull a reader down when sending or receiving while reading history", async () => {
+    mocks.messages.mockResolvedValueOnce([history("old", "assistant", "Old reply")]);
+    const response = deferred<SendResult>();
+    mocks.send.mockReturnValueOnce(response.promise);
+    await mount();
+    const conversation = find(".conversation");
+    Object.defineProperty(conversation, "scrollHeight", { value: 800 });
+    Object.defineProperty(conversation, "clientHeight", { value: 200 });
+    conversation.scrollTop = 100;
+    await act(async () => conversation.dispatchEvent(new Event("scroll")));
+    await type("Question");
+    await enter();
+    await act(async () => response.resolve(reply()));
+    await act(async () => vi.advanceTimersByTime(400));
+    expect(conversation.scrollTop).toBe(100);
+    expect(find(".chat-jump")).toBeTruthy();
   });
 
   it("shows Latest when the reader scrolls away from the bottom and supports a new conversation", async () => {

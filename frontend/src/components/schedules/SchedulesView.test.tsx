@@ -214,6 +214,85 @@ describe("Schedules page interactions (real hook, mocked server)", () => {
     expect(find(".sched-form")).toBeTruthy();
   });
 
+  it("preserves card DOM identity on refresh and quick expansion reversal", async () => {
+    await mount();
+    const card = find('[data-sched-motion-id="done"]');
+    const toggle = card.querySelector("button")!;
+    await click(toggle);
+    await click(toggle);
+    expect(find("#sched-details-done").hasAttribute("inert")).toBe(true);
+    const reload = pendingList();
+    await click(find(".sched-refresh"));
+    await act(async () => reload.resolve(fixtures.map((item) => ({ ...item }))));
+    expect(find('[data-sched-motion-id="done"]')).toBe(card);
+  });
+
+  it("uses capped entrance delays and FLIP for a real reorder, not a refresh", async () => {
+    const oldAnimate = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+    const animate = vi.fn(() => ({ cancel: vi.fn(), onfinish: null }));
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: animate });
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        const index = [...container.querySelectorAll("[data-sched-motion-id]")].indexOf(this);
+        return new DOMRect(0, Math.max(0, index) * 100, 300, 100);
+      });
+    try {
+      mocks.list.mockResolvedValueOnce([...fixtures, row("more"), row("extra")]);
+      await mount();
+      expect(animate).toHaveBeenCalledTimes(5);
+      expect(
+        animate.mock.calls.map(
+          (call) => (call as unknown as [Keyframe[], KeyframeAnimationOptions])[1].delay,
+        ),
+      ).toEqual([0, 35, 70, 105, 140]);
+      animate.mockClear();
+      const reload = pendingList();
+      await click(find(".sched-refresh"));
+      await act(async () => reload.resolve([...fixtures, row("more"), row("extra")]));
+      expect(animate).not.toHaveBeenCalled();
+      const reorder = pendingList();
+      await click(find(".sched-refresh"));
+      await act(async () =>
+        reorder.resolve([
+          done,
+          { ...ai, next_run_at: at(10) },
+          paused,
+          upcoming,
+          row("more"),
+          row("extra"),
+        ]),
+      );
+      expect(animate).toHaveBeenCalled();
+      for (const call of animate.mock.calls) {
+        const [frames] = call as unknown as [Keyframe[], KeyframeAnimationOptions];
+        expect(frames[0].transform).toContain("translateY(");
+        expect(frames[0].opacity).toBeUndefined();
+      }
+    } finally {
+      rect.mockRestore();
+      if (oldAnimate) Object.defineProperty(HTMLElement.prototype, "animate", oldAnimate);
+      else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    }
+  });
+
+  it("does not start FLIP or entrance animations with reduced motion", async () => {
+    const oldAnimate = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+    const animate = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: animate });
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    try {
+      await mount();
+      const card = find('[data-sched-motion-id="done"]');
+      await click(card.querySelector("button")!);
+      expect(animate).not.toHaveBeenCalled();
+      expect(find("#sched-details-done").hasAttribute("inert")).toBe(false);
+    } finally {
+      if (oldAnimate) Object.defineProperty(HTMLElement.prototype, "animate", oldAnimate);
+      else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    }
+  });
+
   it("retains the resume operation for paused recurring schedules", async () => {
     await mount();
     const details = find("#sched-details-paused");

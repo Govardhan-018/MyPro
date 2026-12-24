@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentType,
@@ -32,6 +33,8 @@ import {
 } from "../../lib/api";
 import { isApiConfigured } from "../../lib/env";
 import { Loading, SkeletonBlock, SkeletonLine, prefersReducedMotion } from "../ui";
+import { motionTiming } from "../../lib/motion";
+import { usePinnedChatScroll, useComposerMotion } from "./useChatMotion";
 import { characterInitial } from "./CharacterPanel";
 import { Markdown } from "./Markdown";
 import { ApprovalCard, type ApprovalOutcome } from "./ApprovalCard";
@@ -60,6 +63,8 @@ type ChatMessage = {
   blocks?: DisplayBlock[] | null;
   /** Arrived in this session (animate it); history renders at once. */
   fresh?: boolean;
+  renderKey?: string;
+  thinking?: boolean;
   /** Sent unprompted by the assistant, and which signal sent it. */
   proactive?: string | null;
 };
@@ -82,10 +87,65 @@ function userInitials(email: string | null | undefined): string {
 const ChatMessageRow = memo(function ChatMessageRow({
   message: m,
   avatar,
+  characterName,
 }: {
   message: ChatMessage;
   avatar: string;
+  characterName: string;
 }) {
+  const [entrance, setEntrance] = useState(Boolean(m.fresh));
+  const wasThinking = useRef(Boolean(m.thinking));
+  const bubbleSurface = useRef<HTMLSpanElement>(null);
+  const pendingSize = useRef<{ width: number; height: number } | null>(null);
+  const [replyMotion, setReplyMotion] = useState(false);
+  useEffect(() => {
+    if (!entrance) return;
+    // Hidden tabs and reduced motion may suppress animationend.
+    const timer = window.setTimeout(() => setEntrance(false), 350);
+    return () => window.clearTimeout(timer);
+  }, [entrance]);
+  useLayoutEffect(() => {
+    const surface = bubbleSurface.current;
+    if (m.thinking && surface) {
+      const measure = () => {
+        const rect = surface.getBoundingClientRect();
+        if (rect.width && rect.height)
+          pendingSize.current = { width: rect.width, height: rect.height };
+      };
+      measure();
+      const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+      observer?.observe(surface);
+      return () => observer?.disconnect();
+    }
+    if (wasThinking.current && !m.thinking) {
+      wasThinking.current = false;
+      setReplyMotion(true);
+      const previous = pendingSize.current;
+      const rect = surface?.getBoundingClientRect();
+      const animation =
+        surface &&
+        previous &&
+        rect?.width &&
+        rect.height &&
+        typeof surface.animate === "function" &&
+        !prefersReducedMotion()
+          ? surface.animate(
+              [
+                {
+                  transform: `scale(${previous.width / rect.width}, ${previous.height / rect.height})`,
+                },
+                { transform: "scale(1, 1)" },
+              ],
+              motionTiming(surface, "small"),
+            )
+          : null;
+      const timer = window.setTimeout(() => setReplyMotion(false), 300);
+      return () => {
+        window.clearTimeout(timer);
+        animation?.cancel();
+      };
+    }
+  }, [m.thinking]);
   const scheduled = m.from === "user" ? scheduledInstruction(m.text) : null;
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
   useEffect(() => {
@@ -118,48 +178,84 @@ const ChatMessageRow = memo(function ChatMessageRow({
   };
   return (
     <div
-      className={`message ${m.from}${scheduled !== null ? " scheduled-message" : ""}${m.fresh ? " message-fresh" : ""}`}
+      className={`message ${m.from}${scheduled !== null ? " scheduled-message" : ""}${entrance ? " message-fresh" : ""}${m.thinking ? " loading-message" : ""}`}
+      onAnimationEnd={(event) => {
+        if (event.target === event.currentTarget) setEntrance(false);
+      }}
     >
       <div className="message-avatar" aria-hidden="true">
         {avatar}
       </div>
-      <div className="message-bubble">
-        {m.proactive != null && (
-          <span className="message-proactive">{proactiveLabel(m.proactive)}</span>
+      <div
+        className={`message-bubble${m.from === "ai" ? " chat-live-bubble" : ""}${m.thinking ? " thinking-bubble" : ""}${replyMotion ? " reply-arrived" : ""}`}
+        role={m.thinking ? "status" : undefined}
+      >
+        {m.from === "ai" && (
+          <span ref={bubbleSurface} className="chat-bubble-surface" aria-hidden="true" />
         )}
-        {scheduled !== null ? (
-          <>
-            <span className="scheduled-message-label">
-              <AlarmClock size={14} /> Scheduled task
+        {replyMotion && (
+          <span className="chat-thinking-exit" aria-hidden="true">
+            {characterName} is thinking{" "}
+            <span className="typing-dots">
+              <i />
+              <i />
+              <i />
             </span>
-            <p className="message-user-text">{scheduled}</p>
+          </span>
+        )}
+        {m.thinking ? (
+          <>
+            <span>{characterName} is thinking</span>
+            <span className="typing-dots" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
           </>
-        ) : m.from === "ai" ? (
-          <Markdown text={m.text} />
         ) : (
-          <p className="message-user-text">{m.text}</p>
+          <>
+            {m.proactive != null && (
+              <span className="message-proactive">{proactiveLabel(m.proactive)}</span>
+            )}
+            {scheduled !== null ? (
+              <>
+                <span className="scheduled-message-label">
+                  <AlarmClock size={14} /> Scheduled task
+                </span>
+                <p className="message-user-text">{scheduled}</p>
+              </>
+            ) : m.from === "ai" ? (
+              <Markdown text={m.text} />
+            ) : (
+              <p className="message-user-text">{m.text}</p>
+            )}
+            <ResultBlocks blocks={m.blocks} />
+            <AgentPlanCard agent={m.agent} />
+            {m.receipts && m.receipts.length > 0 && (
+              <div className="receipt-cards">
+                {m.receipts.map((r) => (
+                  <ReceiptCard key={r.id} receipt={r} />
+                ))}
+              </div>
+            )}
+            <div className="message-meta">
+              <time dateTime={m.createdAt}>{m.time}</time>
+              <button
+                type="button"
+                className="chat-copy"
+                aria-label={copyStatus === "copied" ? "Copied" : "Copy message"}
+                onClick={() => void copy()}
+              >
+                {copyStatus === "copied" ? <Check size={13} /> : <Copy size={13} />}
+                {copyStatus === "copied"
+                  ? "Copied"
+                  : copyStatus === "failed"
+                    ? "Copy failed"
+                    : "Copy"}
+              </button>
+            </div>
+          </>
         )}
-        <ResultBlocks blocks={m.blocks} />
-        <AgentPlanCard agent={m.agent} />
-        {m.receipts && m.receipts.length > 0 && (
-          <div className="receipt-cards">
-            {m.receipts.map((r) => (
-              <ReceiptCard key={r.id} receipt={r} />
-            ))}
-          </div>
-        )}
-        <div className="message-meta">
-          <time dateTime={m.createdAt}>{m.time}</time>
-          <button
-            type="button"
-            className="chat-copy"
-            aria-label={copyStatus === "copied" ? "Copied" : "Copy message"}
-            onClick={() => void copy()}
-          >
-            {copyStatus === "copied" ? <Check size={13} /> : <Copy size={13} />}
-            {copyStatus === "copied" ? "Copied" : copyStatus === "failed" ? "Copy failed" : "Copy"}
-          </button>
-        </div>
       </div>
     </div>
   );
@@ -296,75 +392,53 @@ export function AssistantView({
   const lifecycle = useRef(0);
   const conversationVersion = useRef(0);
   const localId = useRef(0);
-  const conversationRef = useRef<HTMLDivElement>(null);
-  const atBottom = useRef(true);
-  const [showJump, setShowJump] = useState(false);
-  const scrollToBottom = useCallback((smooth = true) => {
-    const el = conversationRef.current;
-    if (!el) return;
-    el.scrollTo({
-      top: el.scrollHeight,
-      behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto",
+  const {
+    conversationRef,
+    resetScroll,
+    showJump,
+    scrollToBottom,
+    onConversationScroll,
+    interrupt,
+  } = usePinnedChatScroll(messages, isThinking, messages.length > 0);
+  const { composerRef, surfaceRef } = useComposerMotion(message);
+  const pendingKey = `thinking-${attempts.current}`;
+  const messageRows = useMemo(() => {
+    const rows =
+      isThinking && !messages.some((m) => m.renderKey === pendingKey)
+        ? [
+            ...messages,
+            {
+              id: pendingKey,
+              renderKey: pendingKey,
+              from: "ai" as const,
+              text: "",
+              time: "",
+              createdAt: messages[messages.length - 1]?.createdAt ?? "",
+              thinking: true,
+              fresh: true,
+            },
+          ]
+        : messages;
+    return rows.map((m, index) => {
+      const label = chatDayLabel(m.createdAt);
+      const newDay =
+        label && (index === 0 || chatDay(m.createdAt) !== chatDay(rows[index - 1].createdAt));
+      return (
+        <Fragment key={m.renderKey ?? m.id}>
+          {newDay && (
+            <div className="chat-date">
+              <span>{label}</span>
+            </div>
+          )}
+          <ChatMessageRow
+            message={m}
+            characterName={characterName}
+            avatar={m.from === "ai" ? characterInitial(characterName) : userInitials(userEmail)}
+          />
+        </Fragment>
+      );
     });
-    atBottom.current = true;
-    setShowJump(false);
-  }, []);
-  const onConversationScroll = useCallback(() => {
-    const el = conversationRef.current;
-    if (!el) return;
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-    atBottom.current = near;
-    setShowJump(!near);
-  }, []);
-  const lastMessage = messages[messages.length - 1];
-  useLayoutEffect(() => {
-    if (!lastMessage && !isThinking) return;
-    if (atBottom.current) scrollToBottom(Boolean(lastMessage?.fresh));
-    else setShowJump(true);
-  }, [lastMessage, isThinking, scrollToBottom]);
-  useEffect(() => {
-    const el = conversationRef.current;
-    const content = el?.firstElementChild;
-    if (!el || !content || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (atBottom.current) el.scrollTop = el.scrollHeight;
-    });
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, [messages.length > 0]);
-
-  const composerRef = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const resize = () => {
-      const el = composerRef.current;
-      if (!el || !el.isConnected) return;
-      const style = getComputedStyle(el);
-      const line = parseFloat(style.lineHeight) || 23.2;
-      const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
-      el.style.height = "auto";
-      el.style.height = `${Math.min(el.scrollHeight, line * 5 + padding)}px`;
-    };
-    resize();
-    window.addEventListener("resize", resize);
-    // The app keeps the chat mounted but hidden on other tabs; recalculate
-    // after it becomes visible or the input width changes.
-    const field = composerRef.current?.parentElement;
-    let width = field?.clientWidth ?? 0;
-    const observer =
-      field && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-            if (field.clientWidth !== width) {
-              width = field.clientWidth;
-              if (width > 0) resize();
-            }
-          })
-        : null;
-    if (field && observer) observer.observe(field);
-    return () => {
-      window.removeEventListener("resize", resize);
-      observer?.disconnect();
-    };
-  }, [message]);
+  }, [messages, isThinking, pendingKey, characterName, userEmail]);
 
   const flushRefresh = () => {
     if (queuedRefresh.current) {
@@ -408,24 +482,34 @@ export function AssistantView({
         setAgentOnline(true);
         setMessages((current) => {
           const prior = new Map(current.map((m) => [m.id, m]));
+          const matched = new Set<string>();
           return history
             .filter((m) => m.role === "user" || m.role === "assistant")
             .map((row) => {
               const next = historyMessage(row);
               const existing = prior.get(row.id);
               // Retain the live-only receipt/plan cards for already-rendered replies.
-              const wasLocalUser =
-                row.role === "user" &&
-                current.some(
-                  (m) =>
-                    m.id.startsWith("u-") &&
-                    m.text === next.text &&
-                    Math.abs(Date.parse(m.createdAt) - Date.parse(next.createdAt)) <
-                      HISTORY_TIMEOUT_MS + REPLY_TIMEOUT_MS,
-                );
-              return existing
-                ? { ...existing, ...next, blocks: next.blocks ?? existing.blocks }
-                : { ...next, fresh: freshHistory && !wasLocalUser };
+              const local =
+                row.role === "user" && !existing
+                  ? current.find(
+                      (m) =>
+                        m.id.startsWith("u-") &&
+                        !matched.has(m.id) &&
+                        m.text === next.text &&
+                        Math.abs(Date.parse(m.createdAt) - Date.parse(next.createdAt)) <
+                          HISTORY_TIMEOUT_MS + REPLY_TIMEOUT_MS,
+                    )
+                  : undefined;
+              if (local) matched.add(local.id);
+              if (existing) {
+                const merged = { ...existing, ...next, blocks: next.blocks ?? existing.blocks };
+                return JSON.stringify(merged) === JSON.stringify(existing) ? existing : merged;
+              }
+              return {
+                ...next,
+                renderKey: local?.renderKey ?? local?.id,
+                fresh: freshHistory && !local,
+              };
             });
         });
       } catch (caught) {
@@ -527,7 +611,6 @@ export function AssistantView({
     const mode = retry ? retry.mode : turnMode;
     const id = retry?.id ?? `u-${Date.now()}-${++localId.current}`;
     const createdAt = new Date().toISOString();
-    atBottom.current = true;
     setMessages((current) =>
       current.some((m) => m.id === id)
         ? current
@@ -547,6 +630,7 @@ export function AssistantView({
             ...current,
             {
               id: `a-${Date.now()}`,
+              renderKey: `thinking-${attempt}`,
               from: "ai",
               text: "I’ve reviewed your request alongside your calendar, library, and private records. I can organize the next step and keep everything aligned for you.",
               time: "Just now",
@@ -582,6 +666,7 @@ export function AssistantView({
         ...current.filter((m) => m.id !== result.message.id),
         {
           ...historyMessage(result.message),
+          renderKey: `thinking-${attempt}`,
           receipts: result.receipts,
           agent: result.agent,
           blocks: result.agent?.blocks ?? result.message.blocks,
@@ -671,8 +756,7 @@ export function AssistantView({
       setFailedTurn(null);
       setError(null);
       setHistoryError(null);
-      setShowJump(false);
-      atBottom.current = true;
+      resetScroll();
     } finally {
       wiping.current = false;
       setClearing(false);
@@ -739,51 +823,15 @@ export function AssistantView({
               className="conversation"
               ref={conversationRef}
               onScroll={onConversationScroll}
+              onWheel={interrupt}
+              onTouchStart={interrupt}
+              onPointerDown={interrupt}
+              onKeyDown={interrupt}
               role="log"
               aria-live="polite"
               aria-label="Conversation"
             >
-              <div className="conversation-inner">
-                {messages.map((m, index) => {
-                  const label = chatDayLabel(m.createdAt);
-                  const newDay =
-                    label &&
-                    (index === 0 ||
-                      chatDay(m.createdAt) !== chatDay(messages[index - 1].createdAt));
-                  return (
-                    <Fragment key={m.id}>
-                      {newDay && (
-                        <div className="chat-date">
-                          <span>{label}</span>
-                        </div>
-                      )}
-                      <ChatMessageRow
-                        message={m}
-                        avatar={
-                          m.from === "ai"
-                            ? characterInitial(characterName)
-                            : userInitials(userEmail)
-                        }
-                      />
-                    </Fragment>
-                  );
-                })}
-                {isThinking && (
-                  <div className="message ai loading-message message-fresh">
-                    <div className="message-avatar" aria-hidden="true">
-                      {characterInitial(characterName)}
-                    </div>
-                    <div className="message-bubble thinking-bubble" role="status">
-                      <span>{characterName} is thinking</span>
-                      <span className="typing-dots" aria-hidden="true">
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
+              <div className="conversation-inner">{messageRows}</div>
             </div>
           )}
           {showJump && messages.length > 0 && (
@@ -876,6 +924,7 @@ export function AssistantView({
             </div>
           )}
           <div className="composer-field">
+            <span className="composer-motion-surface" ref={surfaceRef} aria-hidden="true" />
             <textarea
               ref={composerRef}
               rows={1}

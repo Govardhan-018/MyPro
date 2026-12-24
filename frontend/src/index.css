@@ -6913,7 +6913,7 @@ button {
   color: rgba(255, 255, 255, 0.85);
   text-align: left;
   cursor: pointer;
-  transition: border-color 200ms ease, background 200ms ease;
+  transition: transform var(--motion-press) var(--motion-ease);
 }
 .sched-mode strong {
   font-size: 14px;
@@ -7179,16 +7179,12 @@ button {
   --sched-tint: var(--graphite);
   padding: 14px;
   border-radius: var(--r-lg);
-  animation: sched-enter var(--dur-slow) var(--ease-out) var(--sched-delay, 0ms) both;
+  backdrop-filter: none;
 }
 .color-mode .sched-row.type-chat_message { --sched-tint: var(--accent); }
 .color-mode .sched-row.type-email { --sched-tint: var(--t-article); }
 .color-mode .sched-row.type-notify { --sched-tint: var(--warning); }
 .color-mode .sched-row.type-report { --sched-tint: var(--t-quote); }
-@keyframes sched-enter {
-  from { opacity: 0; transform: translateY(9px); }
-  to { opacity: 1; transform: translateY(0); }
-}
 .sched-row-top {
   display: flex;
   align-items: center;
@@ -7244,7 +7240,7 @@ button {
 .sched-expand-icon {
   flex: none;
   color: var(--text-2);
-  transition: transform var(--dur-base) var(--ease-out);
+  transition: transform var(--motion-small) var(--motion-ease);
 }
 .sched-expand-icon.rotated {
   transform: rotate(180deg);
@@ -7258,7 +7254,7 @@ button {
   display: grid;
   grid-template-rows: 1fr;
   opacity: 1;
-  transition: grid-template-rows var(--dur-slow) var(--ease-out), opacity var(--dur-base) ease;
+  transition: grid-template-rows var(--motion-panel) var(--motion-ease), opacity var(--motion-panel) var(--motion-ease);
 }
 .sched-card-details[aria-hidden="true"] {
   grid-template-rows: 0fr;
@@ -7306,7 +7302,7 @@ button {
 .sched .sched-action,
 .sched .sched-refresh,
 .sched .sched-new {
-  transition: transform var(--dur-fast) var(--ease-out);
+  transition: transform var(--motion-press) var(--motion-ease);
 }
 .sched .sched-card-toggle:active,
 .sched .sched-action:not(:disabled):active,
@@ -8777,6 +8773,35 @@ button {
   font: 11px/1.4 var(--font-mono);
   margin: 2px 0;
 }
+/* Move the sheen layer instead of repainting a gradient every frame. */
+:is(.sched, .chat-polish) .ds-shimmer,
+.chat-polish .rolling-cubes-placeholder {
+  position: relative;
+  overflow: hidden;
+  background-image: none;
+  animation: none;
+}
+.chat-polish .rolling-cubes-placeholder {
+  position: absolute;
+  background-color: rgba(255, 255, 255, 0.04);
+}
+:is(.sched, .chat-polish) .ds-shimmer::after,
+.chat-polish .rolling-cubes-placeholder::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.05), transparent);
+  animation: screen-shimmer-motion 1.6s linear infinite;
+}
+@keyframes screen-shimmer-motion {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.sched, .chat-polish) .ds-shimmer::after,
+  .chat-polish .rolling-cubes-placeholder::after { animation: none; opacity: 0; }
+}
 .chat-polish .chat-date::before,
 .chat-polish .chat-date::after {
   content: "";
@@ -8784,11 +8809,21 @@ button {
   height: 1px;
   background: var(--hairline);
 }
+.chat-polish .message.ai svg,
+.chat-polish .message-avatar,
+.chat-polish .message-bubble,
+.chat-polish .typing-dots i {
+  transition-property: opacity;
+  transition-duration: var(--motion-small);
+  transition-timing-function: var(--motion-ease);
+}
 .chat-polish .message {
   animation: none;
+  content-visibility: visible;
+  contain-intrinsic-size: none;
 }
 .chat-polish .message.message-fresh {
-  animation: chat-message-enter 260ms var(--ease-out) both;
+  animation: chat-message-enter var(--motion-panel) var(--motion-ease) both;
 }
 @keyframes chat-message-enter {
   from { opacity: 0; transform: translateY(8px); }
@@ -8882,6 +8917,27 @@ button {
   color: var(--text-2);
   overflow-wrap: anywhere;
 }
+/* Preserve the existing glow but pulse a pre-painted shadow with opacity. */
+.chat-polish .loading-message .message-avatar {
+  position: relative;
+  animation: none;
+}
+.chat-polish .loading-message .message-avatar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 24px rgba(255, 255, 255, 0.18);
+  pointer-events: none;
+  animation: chat-avatar-glow 1.8s ease-in-out infinite;
+}
+@keyframes chat-avatar-glow {
+  0%, 100% { opacity: 0; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-polish .loading-message .message-avatar::after { animation: none; opacity: 0; }
+}
 .chat-polish .typing-dots {
   flex: none;
   margin-left: 0;
@@ -8939,10 +8995,59 @@ button {
   overflow-wrap: anywhere;
 }
 .chat-polish .composer-field {
-  background: var(--surface-2);
-  border-color: var(--border-strong);
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
   border-radius: var(--r-xl);
   padding: 7px 7px 7px 13px;
+}
+.chat-polish .composer-motion-surface {
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  pointer-events: none;
+  transform-origin: bottom;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: inherit;
+  box-shadow: 0 15px 45px rgba(0, 0, 0, 0.09);
+}
+.chat-polish .message.ai .chat-live-bubble {
+  position: relative;
+  isolation: isolate;
+  border-color: transparent;
+  background: transparent;
+}
+.chat-polish .chat-bubble-surface {
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  pointer-events: none;
+  border: 1px solid var(--border);
+  border-radius: inherit;
+  background: var(--surface-1);
+  transform-origin: top left;
+}
+.chat-polish .reply-arrived > :not(.chat-thinking-exit, .chat-bubble-surface) {
+  animation: chat-message-enter var(--motion-small) var(--motion-ease) both;
+}
+.chat-polish .chat-thinking-exit {
+  position: absolute;
+  inset: 12px auto auto 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  color: var(--text-2);
+  font-size: 13px;
+  animation: chat-thinking-exit var(--motion-small) var(--motion-ease) both;
+}
+@keyframes chat-thinking-exit {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(-4px); }
 }
 .chat-polish .composer textarea {
   min-height: 40px;
@@ -8999,7 +9104,7 @@ button {
 .chat-polish .chat-copy,
 .chat-polish .send-button,
 .chat-polish .chat-new {
-  transition: transform var(--dur-fast) var(--ease-out);
+  transition: transform var(--motion-press) var(--motion-ease);
 }
 .chat-polish .chat-copy:active,
 .chat-polish .send-button:not(:disabled):active,
@@ -9013,6 +9118,8 @@ button {
   .chat-polish .composer { margin-bottom: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .chat-polish .chat-thinking-exit { display: none; }
+  .chat-polish .reply-arrived > *,
   .chat-polish .message.message-fresh,
   .chat-polish .loading-message .message-avatar,
   .chat-polish .agent-dot.unknown,

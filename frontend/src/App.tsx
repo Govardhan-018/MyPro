@@ -144,6 +144,7 @@ import {
   type SourceType,
 } from "./lib/knowledgeGroups";
 import { HealthView } from "./components/health/HealthView";
+import { motionTiming } from "./lib/motion";
 import { useTabSwipe } from "./lib/useTabSwipe";
 import { isSwipeTab, swipeTarget } from "./lib/navigationRing";
 import { groupByDate, isoDate, timeLabel, durationLabel, effectiveLead, leadLabel } from "./lib/useCalendar";
@@ -3406,6 +3407,8 @@ const NEVER_ANIMATE = ".modal-backdrop, .app-toast";
  */
 function revealPage(root: HTMLElement): Animation[] {
   const animations: Animation[] = [];
+  const scopedMotion =
+    root.classList.contains("assistant-stage") || Boolean(root.querySelector(".schedules-view"));
   const reveal = (element: Element, delay: number, offset = ENTER_OFFSET) => {
     if (!(element instanceof HTMLElement) || element.closest(NEVER_ANIMATE)) return;
     animations.push(
@@ -3415,9 +3418,8 @@ function revealPage(root: HTMLElement): Animation[] {
           { opacity: 1, transform: "translateY(0)" },
         ],
         {
-          duration: ENTER_DURATION,
-          delay: Math.min(delay, MAX_DELAY),
-          easing: PAGE_EASE,
+          ...(scopedMotion ? motionTiming(element) : { duration: ENTER_DURATION, easing: PAGE_EASE }),
+          delay: Math.min(delay, scopedMotion ? 140 : MAX_DELAY),
           fill: "backwards",
         },
       ),
@@ -3425,6 +3427,7 @@ function revealPage(root: HTMLElement): Animation[] {
   };
 
   if (prefersReducedMotion()) {
+    if (scopedMotion) return animations;
     animations.push(
       root.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" }),
     );
@@ -3436,11 +3439,11 @@ function revealPage(root: HTMLElement): Animation[] {
     let delay = 0;
     root
       .querySelectorAll(
-        ".assistant-top, .assistant-intro > .section-kicker, .assistant-intro > h1, .assistant-intro > p, .conversation, .composer",
+        ".assistant-top, .assistant-intro > .section-kicker, .assistant-intro > h1, .assistant-intro > p, .composer",
       )
       .forEach((element) => {
         reveal(element, delay, element.matches(".composer") ? 14 : ENTER_OFFSET);
-        delay += SECTION_STAGGER;
+        delay += 35;
       });
     return animations;
   }
@@ -3459,6 +3462,11 @@ function revealPage(root: HTMLElement): Animation[] {
   const sections: Element[] = [];
   Array.from(content.children).forEach((child) => {
     if (child === heading || child.matches(NEVER_ANIMATE)) return;
+    if (content.classList.contains("schedules-view") && child.matches(".sched-list")) {
+      const listHead = child.querySelector(".sched-list-head");
+      if (listHead) reveal(listHead, 0);
+      return;
+    }
     if (child.matches(SECTION_GROUPS)) sections.push(...Array.from(child.children));
     else sections.push(child);
   });

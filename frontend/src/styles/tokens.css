@@ -10,6 +10,11 @@
  * Monochrome ↔ Color Mode automatically.
  */
 :root {
+  --motion-stagger: 35ms;
+  --motion-press: 100ms;
+  --motion-small: 200ms;
+  --motion-panel: 300ms;
+  --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
   /* Surfaces — graded, dark-mode friendly. --bg stays the app's true black. */
   --bg: #000000;
   --surface-1: #111116; /* cards */
