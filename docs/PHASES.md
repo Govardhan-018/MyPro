@@ -1275,3 +1275,4 @@ See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, noti
 
 ### MyPro three-phase mobile upgrade (Dec 2026)
 - Phase 1 — scheduler: server push, validation, transactional writes, run journal and form fixes implemented; staging/hosted SQL and physical phone are separate release gates. See [verification](UPGRADE_PHASE_1.md).
+- Phase 2 — player & notes: compact transport and separate Notes tab, drag-only preview/undo, protected gestures, replay, locked note timestamps, search/edit/delete/undo and saved drafts. Offline note changes use the existing outbox. Automated web tests passed; real media and phone gestures remain a release check.

@@ -1,0 +1,30 @@
+import type { NoteItem } from '../../types/library';
+import type { OutboxOp } from '../../lib/outbox';
+export type EpisodeDraft = { text:string; at:number|null; editId?:string|null; editText?:string };
+export const EMPTY_DRAFT: EpisodeDraft = {text:'',at:null};
+export function updateEpisodeDraft(draft:EpisodeDraft,text:string,position:number):EpisodeDraft {
+  return {...draft,text,at:text.length ? draft.at??Math.round(Math.max(0,position)) : null};
+}
+export function episodeNotesKey(id:string) {
+  let user='guest';
+  try {user=JSON.parse(localStorage.getItem('mypro.session')??'null')?.user?.id??user;}catch{}
+  return `mypro.podcast.${user}.${encodeURIComponent(id)}`;
+}
+export function readEpisodeValue<T>(key:string,fallback:T):T {
+  try {const value=localStorage.getItem(key);return value?JSON.parse(value) as T:fallback;}catch{return fallback;}
+}
+export function writeEpisodeValue(key:string,value:unknown):boolean {
+  try {localStorage.setItem(key,JSON.stringify(value));return true;}catch{return false;}
+}
+/** Replay local operations over a fresh server snapshot without losing an offline note. */
+export function overlayEpisodeNotes(server:NoteItem[],ops:OutboxOp[]):NoteItem[] {
+  let notes=[...server];
+  for(const op of ops){
+    if(op.kind==='annotation.create'&&op.body.kind==='note'){
+      const item:NoteItem={id:op.body.id,page:Number(op.body.page??0),text:String(op.body.body??''),createdAt:op.at};
+      if(!notes.some(n=>n.id===item.id))notes=[item,...notes];
+    }else if(op.kind==='annotation.update')notes=notes.map(n=>n.id===op.annotationId?{...n,text:op.body.body}:n);
+    else if(op.kind==='annotation.delete')notes=notes.filter(n=>n.id!==op.annotationId);
+  }
+  return notes;
+}

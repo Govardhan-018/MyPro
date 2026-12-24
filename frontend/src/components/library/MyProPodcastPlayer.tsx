@@ -1,4 +1,9 @@
 import { useState, useEffect, useRef } from "react";
+import { DeliberateSeekBar } from './DeliberateSeekBar';
+import { formatPlaybackTime } from './seekGesture';
+import { EMPTY_DRAFT, episodeNotesKey, overlayEpisodeNotes, readEpisodeValue, updateEpisodeDraft, writeEpisodeValue, type EpisodeDraft } from './podcastNotes';
+import { outbox, uuid, isUuid } from '../../lib/outbox';
+import './podcast-player.css';
 import {
   Headphones,
   Maximize2,
@@ -22,6 +27,8 @@ import {
   Info,
   Video,
   ChevronDown,
+  Search,
+  Undo2,
 } from "lucide-react";
 import type { LibraryItem, NoteItem } from "../../types/library";
 import { extractVideoId } from "../../lib/youtube";
@@ -60,6 +67,7 @@ interface MyProPodcastPlayerProps {
     durationSeconds: number,
   ) => void;
   onSavePodcastDetails: (updatedPodcast: LibraryItem) => void;
+  onNotesChange?: (notes:NoteItem[])=>void;
   colorMode?: boolean;
   /** When false the player is minimised to the persistent mini bar. */
   expanded?: boolean;
@@ -76,6 +84,7 @@ export function MyProPodcastPlayer({
   onClose,
   onUpdateProgress,
   onSavePodcastDetails,
+  onNotesChange,
   colorMode = false,
   expanded = true,
   onExpandedChange,
@@ -96,12 +105,30 @@ export function MyProPodcastPlayer({
   // library item — the same table the reader writes to — so they survive a
   // reload and show up in Knowledge, with `page` holding the timestamp in
   // seconds rather than a page number.
-  const [notes, setNotes] = useState<NoteItem[]>(podcast.notes ?? []);
-  const [noteDraft, setNoteDraft] = useState("");
-  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
-  const [noteEditDraft, setNoteEditDraft] = useState("");
+  const itemId = podcast.id;
+  const canSync = isApiConfigured && !!itemId;
+  const notesKey = useRef(episodeNotesKey(itemId ?? podcast.title)).current;
+  const [notes, setNotes] = useState<NoteItem[]>(()=>readEpisodeValue(notesKey+'.notes',podcast.notes??[]));
+  const notesRef=useRef(notes);
+  const [draft, setDraft] = useState<EpisodeDraft>(()=>readEpisodeValue(notesKey+'.draft',EMPTY_DRAFT));
+  const draftRef=useRef(draft);
+  const [draftSaved,setDraftSaved]=useState(true);
   const [notesError, setNotesError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState("");
+  const [tab,setTab] = useState<'player'|'notes'>('player');
+  const [query,setQuery] = useState('');
+  const [undoSeek,setUndoSeek] = useState<number|null>(null);
+  const [deleted,setDeleted] = useState<{note:NoteItem;index:number}|null>(null);
+  const deletion=useRef<{note:NoteItem;index:number}|null>(null);
+  const deleteTimer=useRef<number|undefined>(undefined);
+  const mutationVersion=useRef(0);
+  const [syncStatus,setSyncStatus]=useState(()=>outbox.status());
+  useEffect(()=>outbox.subscribe(setSyncStatus),[]);
+  const persistDraft=(next:EpisodeDraft)=>{
+    draftRef.current=next;setDraft(next);
+    const saved=writeEpisodeValue(notesKey+'.draft',next);setDraftSaved(saved);
+    if(!saved)setNotesError('Draft could not be stored on this device. Keep the player open until you save.');
+  };
 
   // Edit Metadata state
   // Every field here is the episode's own. The old placeholders meant an
@@ -117,17 +144,7 @@ export function MyProPodcastPlayer({
   const [artworkUrl, setArtworkUrl] = useState(podcast.image || "");
   const [description, setDescription] = useState(podcast.description || "");
 
-  // Format seconds to HH:MM:SS or MM:SS
-  const formatTime = (seconds: number) => {
-    const s = Math.max(0, Math.floor(seconds));
-    const hrs = Math.floor(s / 3600);
-    const mins = Math.floor((s % 3600) / 60);
-    const secs = s % 60;
-    if (hrs > 0) {
-      return `${hrs}:${mins < 10 ? "0" : ""}${mins}:${secs < 10 ? "0" : ""}${secs}`;
-    }
-    return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
-  };
+  const formatTime = formatPlaybackTime;
 
   const videoId = extractVideoId(youtubeUrl);
 
@@ -155,6 +172,25 @@ export function MyProPodcastPlayer({
   const currentTime = totalDuration
     ? Math.min(playback.currentTime, totalDuration)
     : playback.currentTime;
+  const finished = playback.ended || (!isPlaying && totalDuration>0 && currentTime>=totalDuration-0.5);
+  const togglePlayback=()=>{
+    if(finished){playback.seekTo(0);playback.play();}
+    else playback.toggle();
+  };
+  const seekWithUndo=(seconds:number)=>{
+    setUndoSeek(Math.round(currentTime));
+    playback.seekTo(seconds);
+  };
+  const revertSeek=()=>{
+    if(undoSeek===null)return;
+    playback.seekTo(undoSeek);setUndoSeek(null);
+  };
+  const undoSeekTimer=useRef<number|undefined>(undefined);
+  useEffect(()=>{
+    if(undoSeek===null)return;
+    undoSeekTimer.current=window.setTimeout(()=>setUndoSeek(null),7000);
+    return ()=>window.clearTimeout(undoSeekTimer.current);
+  },[undoSeek]);
   // Each stretch of playback becomes a listening session (week/month stats).
   useListeningLog(podcast.id, isPlaying, currentTime);
 
@@ -254,7 +290,7 @@ export function MyProPodcastPlayer({
     duration: totalDuration,
     position: currentTime,
     playbackRate: playbackSpeed,
-    onPlay: () => playback.play(),
+    onPlay: () => {if(finished)playback.seekTo(0);playback.play();},
     onPause: () => playback.pause(),
     onSeekBackward: () => playback.skip(-15),
     onSeekForward: () => playback.skip(15),
@@ -263,121 +299,83 @@ export function MyProPodcastPlayer({
     onSeekTo: (seconds) => playback.seekTo(seconds),
   });
 
-  /* ----- Notes ----------------------------------------------------------
-   * Two places have to agree: the library item in memory (which is what
-   * Knowledge derives from when there is no backend) and the annotations
-   * table (which is what survives a reload). Both are written here.
-   *
-   * The in-memory write used to be the only one, and it was keyed by the
-   * *edited* episode title — so it matched no row and the note was gone the
-   * moment the component re-rendered.
-   * -------------------------------------------------------------------- */
-  const itemId = podcast.id;
-  const canSync = isApiConfigured && !!itemId;
-
-  /**
-   * Mirror the notes onto the library item.
-   *
-   * Deliberately *not* the metadata: this used to send the whole edit form
-   * back, so typing a note silently renamed the library row to the episode
-   * title and rewrote its show, host and artwork. Renaming is what the
-   * "Save Details" button is for.
-   */
-  const mirrorToItem = (updated: NoteItem[]) => {
-    setNotes(updated);
-    onSavePodcastDetails({
-      ...podcast,
-      notes: updated,
-      currentTimeSeconds: Math.round(currentTime),
-      durationSeconds: totalDuration,
-      playbackSpeed,
-    });
+  /* Notes use the same durable per-user outbox as the reader. The local
+     snapshot is never overwritten by a response that predates a local edit. */
+  const mirrorToItem=(updated:NoteItem[])=>{
+    mutationVersion.current++;
+    notesRef.current=updated;setNotes(updated);
+    if(!writeEpisodeValue(notesKey+'.notes',updated))setNotesError('Local note cache could not be saved.');
+    if(onNotesChange)onNotesChange(updated);
+    else onSavePodcastDetails({...podcast,notes:updated,currentTimeSeconds:Math.round(currentTime),durationSeconds:totalDuration,playbackSpeed});
   };
+  useEffect(()=>{
+    if(!canSync||!itemId)return;
+    let active=true;const version=mutationVersion.current;
+    api.reader.annotations(itemId).then(rows=>{
+      if(!active||version!==mutationVersion.current)return;
+      const server=rows.filter(row=>row.kind==='note').map(row=>({id:row.id,page:row.page??0,text:row.body??row.anchor_text??'',createdAt:row.created_at}));
+      const merged=overlayEpisodeNotes(server,outbox.pendingFor(itemId));
+      notesRef.current=merged;setNotes(merged);writeEpisodeValue(notesKey+'.notes',merged);
+    }).catch(()=>{if(active)setNotesError('Saved notes could not be refreshed. Showing the device copy.');});
+    return ()=>{active=false;};
+  },[canSync,itemId,notesKey]);
 
-  // Load the episode's saved notes when it opens.
-  useEffect(() => {
-    if (!canSync || !itemId) return;
-    let active = true;
-    api.reader
-      .annotations(itemId)
-      .then((rows) => {
-        if (!active) return;
-        setNotes(
-          rows
-            .filter((row) => row.kind === "note")
-            .map((row) => ({
-              id: row.id,
-              page: row.page ?? 0,
-              text: row.body ?? row.anchor_text ?? "",
-              createdAt: row.created_at,
-            })),
-        );
-      })
-      .catch(() => {
-        if (active) setNotesError("Saved notes could not be loaded.");
-      });
-    return () => {
-      active = false;
-    };
-  }, [canSync, itemId]);
-
-  const addNote = async () => {
-    const text = noteDraft.trim();
-    if (!text) return;
-    const at = Math.round(currentTime);
-    const local: NoteItem = {
-      id: `pn-${Date.now()}`,
-      page: at,
-      text,
-      createdAt: new Date().toISOString(),
-    };
-    mirrorToItem([local, ...notes]);
-    setNoteDraft("");
-    setNotesError(null);
-    triggerToast("Note saved to Knowledge");
-    if (!canSync || !itemId) return;
-    try {
-      // `page` carries the timestamp in seconds; `paragraph` is unused here.
-      const row = await api.reader.createAnnotation(itemId, {
-        kind: "note",
-        page: at,
-        paragraph: 0,
-        body: text,
-      });
-      // Swap the temporary id for the server's, so edit and delete can find it.
-      setNotes((cur) => cur.map((n) => (n.id === local.id ? { ...n, id: row.id } : n)));
-    } catch {
-      setNotesError("That note is saved on this device but not synced yet.");
+  const addNote=()=>{
+    const text=draftRef.current.text.trim();
+    if(!text)return;
+    if(text.length>50000){setNotesError('Keep notes within 50,000 characters.');return;}
+    const note:NoteItem={id:uuid(),page:draftRef.current.at??Math.round(currentTime),text,createdAt:new Date().toISOString()};
+    if(canSync&&itemId&&!outbox.push({kind:'annotation.create',itemId,body:{id:note.id,kind:'note',page:note.page,paragraph:0,body:text}})){
+      setNotesError('Could not queue note for sync. Your draft is still here.');return;
     }
+    mirrorToItem([note,...notesRef.current]);
+    persistDraft({...draftRef.current,text:'',at:null});
+    setNotesError(null);triggerToast(canSync?'Note queued for Knowledge':'Note saved on this device');
   };
-
-  const saveNoteEdit = async (id: string) => {
-    const text = noteEditDraft.trim();
-    setEditingNoteId(null);
-    if (!text) return;
-    mirrorToItem(notes.map((n) => (n.id === id ? { ...n, text } : n)));
-    if (!canSync || id.startsWith("pn-")) return;
-    try {
-      await api.reader.updateAnnotation(id, { body: text });
-    } catch {
-      setNotesError("That edit is not synced yet.");
+  const saveNoteEdit=(id:string)=>{
+    const text=draftRef.current.editText?.trim()??'';
+    if(!text||text.length>50000){setNotesError('Enter a note of 1–50,000 characters.');return;}
+    if(canSync&&itemId&&isUuid(id)&&!outbox.push({kind:'annotation.update',itemId,annotationId:id,body:{body:text}})){
+      setNotesError('Could not queue edit; draft retained.');return;
     }
+    mirrorToItem(notesRef.current.map(n=>n.id===id?{...n,text}:n));
+    persistDraft({...draftRef.current,editId:null,editText:''});setNotesError(null);
   };
-
-  const deleteNote = async (id: string) => {
-    mirrorToItem(notes.filter((n) => n.id !== id));
-    if (!canSync || id.startsWith("pn-")) return;
-    try {
-      await api.reader.deleteAnnotation(id);
-    } catch {
-      setNotesError("That note was removed here but not on the server.");
+  // Wait out the Undo window before deleting the actual annotation, so Undo
+  // preserves the original row id, timestamp, tags and creation date.
+  const commitDeletion=()=>{
+    const entry=deletion.current;if(!entry)return;
+    deletion.current=null;window.clearTimeout(deleteTimer.current);
+    if(canSync&&itemId&&isUuid(entry.note.id)&&!outbox.push({kind:'annotation.delete',itemId,annotationId:entry.note.id})){
+      const restored=[...notesRef.current];restored.splice(entry.index,0,entry.note);mirrorToItem(restored);
+      setNotesError('Delete could not be queued; the note was restored.');
     }
+    setDeleted(null);
   };
+  const deleteNote=(id:string)=>{
+    if(deletion.current)commitDeletion();
+    const index=notesRef.current.findIndex(n=>n.id===id);if(index<0)return;
+    const entry={note:notesRef.current[index],index};
+    deletion.current=entry;setDeleted(entry);
+    mirrorToItem(notesRef.current.filter(n=>n.id!==id));
+    if(draftRef.current.editId===id)persistDraft({...draftRef.current,editId:null,editText:''});
+    deleteTimer.current=window.setTimeout(commitDeletion,7000);
+  };
+  const undoDelete=()=>{
+    const entry=deletion.current;if(!entry)return;
+    window.clearTimeout(deleteTimer.current);deletion.current=null;setDeleted(null);
+    const restored=[...notesRef.current];restored.splice(entry.index,0,entry.note);mirrorToItem(restored);
+  };
+  useEffect(()=>()=>{window.clearTimeout(deleteTimer.current);
+    const entry=deletion.current;
+    if(entry&&canSync&&itemId&&isUuid(entry.note.id))outbox.push({kind:'annotation.delete',itemId,annotationId:entry.note.id});
+  },[canSync,itemId]);
 
   // Save Metadata Changes
   const handleSaveMetadata = () => {
     const updated: LibraryItem = {
       ...podcast,
+      notes:notesRef.current,
       title: episodeTitle,
       episodeTitle,
       podcastName,
@@ -425,16 +423,17 @@ export function MyProPodcastPlayer({
   return (
     <div
       className={`modal-backdrop podcast-backdrop ${expanded ? "" : "collapsed"}`}
-      onMouseDown={expanded ? collapse : undefined}
+      data-no-tab-swipe
     >
       <div
         className={`mypro-podcast-modal glass-card ${colorMode ? "color-mode" : ""} ${
           expanded ? "" : "collapsed"
         }`}
-        onMouseDown={(e) => e.stopPropagation()}
+        data-no-tab-swipe
+        onPointerDown={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal={expanded}
-        aria-labelledby="podcast-player-title"
+        aria-label={episodeTitle||"Podcast player"}
       >
         {/* Mini bar — the persistent player shown when minimised. */}
         <div
@@ -443,13 +442,13 @@ export function MyProPodcastPlayer({
           tabIndex={0}
           onClick={expand}
           onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") expand();
+            if (e.target===e.currentTarget&&(e.key === "Enter" || e.key === " ")) {e.preventDefault();expand();}
           }}
           aria-label="Open podcast player"
         >
           <div className="mini-thumb">
-            {podcast.image ? (
-              <img src={podcast.image} alt="" />
+            {(artworkUrl||podcast.image) ? (
+              <img src={artworkUrl||podcast.image} alt="" />
             ) : (
               <Headphones size={16} />
             )}
@@ -463,9 +462,9 @@ export function MyProPodcastPlayer({
             className="mini-play"
             onClick={(e) => {
               e.stopPropagation();
-              playback.toggle();
+              togglePlayback();
             }}
-            aria-label={isPlaying ? "Pause" : "Play"}
+            aria-label={finished ? "Replay" : isPlaying ? "Pause" : "Play"}
           >
             {isPlaying ? (
               <Pause size={18} fill="currentColor" />
@@ -490,11 +489,7 @@ export function MyProPodcastPlayer({
         {/* Modal Top Header */}
         <div className="podcast-modal-header">
           <div className="header-meta">
-            <span className="section-kicker">MYPRO AUDIO ENVIRONMENT</span>
-            <div className="header-status-pill">
-              <Headphones size={13} />
-              <span>Personal Listening</span>
-            </div>
+            <h2 className="podcast-title-header"><Headphones size={17}/> Listening</h2>
           </div>
 
           <div className="header-actions">
@@ -503,6 +498,7 @@ export function MyProPodcastPlayer({
               className={`icon-button edit-toggle ${isEditingMeta ? "active" : ""}`}
               onClick={() => setIsEditingMeta((v) => !v)}
               title="Edit Episode & YouTube details"
+              aria-label="Edit episode"
             >
               <Pencil size={15} />
             </button>
@@ -525,6 +521,14 @@ export function MyProPodcastPlayer({
             </button>
           </div>
         </div>
+
+        {expanded&&!isEditingMeta&&(
+          <div className="podcast-tabs" role="tablist" aria-label="Episode sections">
+            <button type="button" role="tab" id="podcast-tab-player" aria-selected={tab==='player'} aria-controls="podcast-panel-player" onClick={()=>setTab('player')}>Player</button>
+            <button type="button" role="tab" id="podcast-tab-notes" aria-selected={tab==='notes'} aria-controls="podcast-panel-notes" onClick={()=>setTab('notes')}>Notes <span>{notes.length}</span></button>
+            <span className="podcast-tab-indicator" style={{transform:tab==='notes'?'translateX(100%)':'translateX(0)'}} aria-hidden="true"/>
+          </div>
+        )}
 
         {/* ================= METADATA EDITOR VIEW ================= */}
         {isEditingMeta && (
@@ -627,8 +631,10 @@ export function MyProPodcastPlayer({
           1px sliver instead, the same trick "Audio Only" already used.
         */}
         <div
-          className={`podcast-player-content ${isEditingMeta ? "stowed" : ""}`}
-          aria-hidden={isEditingMeta || !expanded}
+          className={`podcast-player-content ${isEditingMeta || !expanded || tab==='notes' ? "stowed" : ""}`}
+          id="podcast-panel-player" role="tabpanel" aria-labelledby="podcast-tab-player"
+          inert={isEditingMeta || !expanded || tab==='notes'}
+          aria-hidden={isEditingMeta || !expanded || tab==='notes'}
         >
             {/* Main Stage: Artwork / Embedded Player.
                 One player instance serves both modes — "Audio Only" shrinks it
@@ -657,9 +663,9 @@ export function MyProPodcastPlayer({
                   <div
                     className={`artwork-container ${isPlaying ? "playing" : ""}`}
                   >
-                    {podcast.image ? (
+                    {(artworkUrl||podcast.image) ? (
                       <img
-                        src={podcast.image}
+                        src={artworkUrl||podcast.image}
                         alt={episodeTitle}
                         className="artwork-img"
                       />
@@ -668,8 +674,7 @@ export function MyProPodcastPlayer({
                         <Headphones size={48} />
                       </div>
                     )}
-                    <div className="vinyl-groove-ring" />
-                    <div className="vinyl-center-dot" />
+
                   </div>
                 </div>
               )}
@@ -686,23 +691,7 @@ export function MyProPodcastPlayer({
 
             {/* ================= TIMELINE & PROGRESS ================= */}
             <div className="playback-timeline-section">
-              <div className="timeline-scrubber-bar">
-                <input
-                  type="range"
-                  min={0}
-                  max={totalDuration || 1}
-                  value={Math.round(currentTime)}
-                  onChange={(e) => playback.seekTo(Number(e.target.value))}
-                  disabled={!totalDuration}
-                  aria-label="Seek"
-                  className="timeline-slider"
-                />
-                <div
-                  className="timeline-fill"
-                  style={{ width: `${progressPercent}%` }}
-                />
-              </div>
-
+              <DeliberateSeekBar current={currentTime} duration={totalDuration} disabled={!playerReady} onSeek={seekWithUndo}/>
               <div className="timeline-labels">
                 <span className="time-current">{formatTime(currentTime)}</span>
                 <span className="time-progress-stat">
@@ -712,6 +701,7 @@ export function MyProPodcastPlayer({
                   {totalDuration ? `-${formatTime(remainingSeconds)}` : "--:--"}
                 </span>
               </div>
+              {undoSeek!==null&&<button type="button" className="seek-undo" onClick={revertSeek}><Undo2 size={14}/> Undo seek to {formatTime(undoSeek)}</button>}
             </div>
 
             {/*
@@ -755,11 +745,12 @@ export function MyProPodcastPlayer({
               <button
                 type="button"
                 className="master-play-btn"
-                onClick={playback.toggle}
-                disabled={!videoId}
-                title={isPlaying ? "Pause" : "Play inside MyPro"}
+                onClick={togglePlayback}
+                disabled={!videoId||!playerReady}
+                aria-label={finished?"Replay":isPlaying?"Pause":"Play"}
+                title={finished?"Replay":isPlaying?"Pause":"Play inside MyPro"}
               >
-                {isPlaying ? (
+                {finished ? <RotateCcw size={24}/> : isPlaying ? (
                   <Pause size={24} fill="currentColor" />
                 ) : (
                   <Play size={24} fill="currentColor" className="play-triangle" />
@@ -795,6 +786,7 @@ export function MyProPodcastPlayer({
 
             </div>
 
+            {finished&&<p className="player-finished-label">Episode complete · Replay</p>}
             <div className="player-options-row">
               {/* Speed selector */}
               <button
@@ -832,85 +824,49 @@ export function MyProPodcastPlayer({
               </button>
             </div>
 
-            {/* ================= NOTES ================= */}
+        </div>
+
+        {expanded&&!isEditingMeta&&tab==='notes'&&(
+          <div className="podcast-notes-panel" id="podcast-panel-notes" role="tabpanel" aria-labelledby="podcast-tab-notes" data-no-tab-swipe>
+            <div className="notes-mini-player">
+              <button type="button" className="mini-play" onClick={togglePlayback} disabled={!videoId||!playerReady} aria-label={finished?'Replay':isPlaying?'Pause':'Play'}>{finished?<RotateCcw size={18}/>:isPlaying?<Pause size={18} fill="currentColor"/>:<Play size={18} fill="currentColor"/>}</button>
+              <div className="mini-meta"><strong>{episodeTitle}</strong><span>{formatTime(currentTime)} / {formatTime(totalDuration)}</span></div>
+              <button type="button" className="icon-button" aria-label="Back 15 seconds" onClick={handleSkipBackward}><RotateCcw size={18}/></button>
+              <button type="button" className="icon-button" aria-label="Forward 15 seconds" onClick={handleSkipForward}><RotateCw size={18}/></button>
+              <div className="mini-progress" style={{width:`${progressPercent}%`}}/>
+            </div>
             <div className="podcast-notes-section">
-              <div className="podcast-notes-head">
-                <span className="section-kicker">NOTES</span>
-                <span className="podcast-notes-count">
-                  {notes.length} {notes.length === 1 ? "note" : "notes"} · saved to Knowledge
-                </span>
-              </div>
-              {notesError && (
-                <p className="composer-error" role="alert">
-                  {notesError}
-                </p>
-              )}
-
+              <div className="podcast-notes-head"><strong>{notes.length} {notes.length===1?'note':'notes'}</strong>
+                <span className="podcast-notes-count">{canSync&&syncStatus.pending?'Sync pending':'Knowledge'}</span></div>
+              {notesError&&<p className="composer-error" role="alert">{notesError}</p>}
+              {canSync&&syncStatus.lastError&&<p className="composer-error" role="status">Sync pending: {syncStatus.lastError}</p>}
               <div className="podcast-note-composer">
-                <textarea
-                  rows={2}
-                  value={noteDraft}
-                  onChange={(e) => setNoteDraft(e.target.value)}
-                  placeholder={`Jot a note at ${formatTime(currentTime)}…`}
-                />
-                <button
-                  type="button"
-                  className="primary-button add-note-btn"
-                  onClick={addNote}
-                  disabled={!noteDraft.trim()}
-                >
-                  <Save size={14} /> Add note
-                </button>
+                <label className="note-at"><Clock size={14}/> {draft.at===null?'Current position': 'Timestamp locked'} · {formatTime(draft.at??currentTime)}</label>
+                <textarea rows={3} value={draft.text} aria-label="New episode note" onChange={e=>persistDraft(updateEpisodeDraft(draftRef.current,e.target.value,currentTime))} placeholder="Write a note…"/>
+                <div className="notes-composer-actions"><small>{draft.text?(draftSaved?'Draft autosaved on this device':'Draft not saved') : ''}</small><button type="button" className="primary-button add-note-btn" onClick={addNote} disabled={!draft.text.trim()}><Save size={14}/> Add note</button></div>
               </div>
-
+              <label className="podcast-note-search"><Search size={16}/><input aria-label="Search notes" placeholder="Search notes or timestamp" value={query} onChange={e=>setQuery(e.target.value)}/></label>
+              {deleted&&<div className="note-undo" role="status"><span>Note deleted</span><button type="button" onClick={undoDelete}><Undo2 size={14}/> Undo</button></div>}
               <div className="podcast-notes-list">
-                {notes.length === 0 && (
-                  <p className="podcast-notes-empty">
-                    Notes appear here and in your Knowledge.
-                  </p>
-                )}
-                {notes.map((note) => (
-                  <div className="podcast-note-card" key={note.id}>
-                    {editingNoteId === note.id ? (
-                      <textarea
-                        className="podcast-note-edit"
-                        autoFocus
-                        value={noteEditDraft}
-                        onChange={(e) => setNoteEditDraft(e.target.value)}
-                        onBlur={() => saveNoteEdit(note.id)}
-                      />
-                    ) : (
-                      <p className="podcast-note-text">{note.text}</p>
-                    )}
+                {notes.length===0&&<p className="podcast-notes-empty">Notes appear here and in your Knowledge.</p>}
+                {notes.length>0&&!notes.some(n=>(n.text+' '+formatTime(n.page)).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))&&<p className="podcast-notes-empty">No matching notes.</p>}
+                {notes.filter(n=>(n.text+' '+formatTime(n.page)).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(note=>(
+                  <article className="podcast-note-card" key={note.id}>
+                    {draft.editId===note.id?<><textarea className="podcast-note-edit" aria-label="Edit note text" autoFocus value={draft.editText??''} onChange={e=>persistDraft({...draftRef.current,editText:e.target.value})}/>
+                      <div className="notes-edit-actions"><button type="button" className="secondary-button" onClick={()=>persistDraft({...draftRef.current,editId:null,editText:''})}>Cancel</button><button type="button" className="primary-button" onClick={()=>saveNoteEdit(note.id)}>Save</button></div></>:<p className="podcast-note-text">{note.text}</p>}
                     <div className="podcast-note-foot">
-                      <span className="podcast-note-stamp">
-                        <Clock size={11} /> {formatTime(note.page)}
-                      </span>
+                      <button type="button" className="podcast-note-stamp" disabled={!playerReady} onClick={()=>{seekWithUndo(note.page);setTab('player');}} aria-label={`Jump to ${formatTime(note.page)}`}><Clock size={13}/> {formatTime(note.page)}</button>
                       <div className="podcast-note-actions">
-                        <button
-                          type="button"
-                          aria-label="Edit note"
-                          onClick={() => {
-                            setEditingNoteId(note.id);
-                            setNoteEditDraft(note.text);
-                          }}
-                        >
-                          <Pencil size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Delete note"
-                          onClick={() => deleteNote(note.id)}
-                        >
-                          <X size={14} />
-                        </button>
+                        <button type="button" aria-label="Edit note" onClick={()=>persistDraft({...draftRef.current,editId:note.id,editText:note.text})}><Pencil size={15}/></button>
+                        <button type="button" aria-label="Delete note" onClick={()=>deleteNote(note.id)}><X size={16}/></button>
                       </div>
                     </div>
-                  </div>
+                  </article>
                 ))}
               </div>
             </div>
-        </div>
+          </div>
+        )}
 
         {/* Toast */}
         {toastMessage && (

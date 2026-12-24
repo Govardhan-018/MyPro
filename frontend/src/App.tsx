@@ -4601,6 +4601,7 @@ function AppShell({
             updatePodcastProgress(playerKeyRef.current ?? itemKey(player), seconds, duration)
           }
           onSavePodcastDetails={savePodcastDetails}
+          onNotesChange={(notes)=>updateItem(playerKeyRef.current ?? itemKey(player),item=>({...item,notes}))}
           queue={podcastQueue}
           onSelectEpisode={openPodcast}
         />

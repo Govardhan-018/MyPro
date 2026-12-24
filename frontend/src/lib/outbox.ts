@@ -24,7 +24,8 @@ import { isApiConfigured } from './env';
 export type OutboxOp =
   | { id: string; kind: 'library.patch'; itemId: string; body: Record<string, unknown>; at: string }
   | { id: string; kind: 'annotation.create'; itemId: string; body: Record<string, unknown> & { id: string }; at: string }
-  | { id: string; kind: 'annotation.delete'; annotationId: string; at: string }
+  | { id: string; kind: 'annotation.update'; itemId: string; annotationId: string; body: { body: string }; at: string }
+  | { id: string; kind: 'annotation.delete'; annotationId: string; itemId?: string; at: string }
   | { id: string; kind: 'bookmark.create'; itemId: string; body: { id: string; page: number; title?: string }; at: string }
   | { id: string; kind: 'bookmark.delete'; bookmarkId: string; at: string }
   | {
@@ -79,7 +80,7 @@ export function enqueue(queue: OutboxOp[], op: OutboxOp): OutboxOp[] {
       return next;
     }
   }
-  if (op.kind === 'annotation.delete') {
+  if (op.kind === 'annotation.delete' && !op.itemId) {
     const i = queue.findIndex((q) => q.kind === 'annotation.create' && q.body.id === op.annotationId);
     if (i !== -1) return queue.filter((_, n) => n !== i);
   }
@@ -191,13 +192,14 @@ function readQueue(uid: string | null): OutboxOp[] {
   }
 }
 
-function writeQueue(uid: string | null, ops: OutboxOp[]): void {
-  if (!uid) return;
+function writeQueue(uid: string | null, ops: OutboxOp[]): boolean {
+  if (!uid) return false;
   try {
     if (ops.length) localStorage.setItem(keyFor(uid), JSON.stringify(ops));
     else localStorage.removeItem(keyFor(uid));
+    return true;
   } catch {
-    /* storage full: the in-flight op still sends; the rest retry from memory */
+    return false;
   }
 }
 
@@ -207,6 +209,8 @@ function sendOp(op: OutboxOp): Promise<unknown> {
       return api.library.update(op.itemId, op.body);
     case 'annotation.create':
       return api.reader.createAnnotation(op.itemId, op.body as never);
+    case 'annotation.update':
+      return api.reader.updateAnnotation(op.annotationId,op.body);
     case 'annotation.delete':
       return api.reader.deleteAnnotation(op.annotationId);
     case 'bookmark.create':
@@ -246,13 +250,14 @@ function publish(patch: Partial<OutboxStatus>) {
 
 export const outbox = {
   /** Queue a change and try to send it shortly. */
-  push(op: NewOutboxOp): void {
+  push(op: NewOutboxOp): boolean {
     const uid = currentUserId();
-    if (!uid || !isApiConfigured) return;
+    if (!uid || !isApiConfigured) return false;
     const full = { ...op, id: uuid(), at: new Date().toISOString() } as OutboxOp;
-    writeQueue(uid, enqueue(readQueue(uid), full));
+    if (!writeQueue(uid, enqueue(readQueue(uid), full))) return false;
     publish({});
     outbox.flushSoon();
+    return true;
   },
 
   /** Ops waiting for a given item (so a fresh load does not hide local edits). */
@@ -262,7 +267,7 @@ export const outbox = {
 
   pendingItemIds(): Set<string> {
     const ids = new Set<string>();
-    for (const op of readQueue(currentUserId())) if ('itemId' in op) ids.add(op.itemId);
+    for (const op of readQueue(currentUserId())) if ('itemId' in op && op.itemId) ids.add(op.itemId);
     return ids;
   },
 

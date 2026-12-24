@@ -13,6 +13,7 @@ export interface YouTubePlayback {
   /** Attach to the element the player should replace. */
   containerRef: (node: HTMLDivElement | null) => void;
   ready: boolean;
+  ended: boolean;
   playing: boolean;
   /** Seconds, from the player while it plays. */
   currentTime: number;
@@ -40,6 +41,7 @@ export function useYouTubePlayer({
   onEnded?: () => void;
 }): YouTubePlayback {
   const [ready, setReady] = useState(false);
+  const [ended, setEnded] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(startAt);
   const [duration, setDuration] = useState(0);
@@ -63,6 +65,8 @@ export function useYouTubePlayer({
     let cancelled = false;
     setReady(false);
     setPlaying(false);
+    setEnded(false);
+    setError(null);
     if (!videoId || !nodeRef.current) return;
 
     void loadYouTubeApi()
@@ -92,7 +96,12 @@ export function useYouTubePlayer({
             onStateChange: ({ data }) => {
               if (cancelled) return;
               setPlaying(data === api.PlayerState.PLAYING);
-              if (data === api.PlayerState.ENDED) endedRef.current?.();
+              if (data === api.PlayerState.ENDED) {
+                setEnded(true);
+                const end=playerRef.current?.getDuration();
+                if(end) setCurrentTime(end);
+                endedRef.current?.();
+              } else if(data===api.PlayerState.PLAYING) setEnded(false);
               // Duration is 0 until the media is actually loaded.
               const player = playerRef.current;
               if (player) {
@@ -149,7 +158,11 @@ export function useYouTubePlayer({
   }, [playing]);
 
   const seekTo = useCallback((seconds: number) => {
-    const target = Math.max(0, seconds);
+    const player=playerRef.current;
+    if(!player) return;
+    const length=player.getDuration();
+    const target = Math.max(0, length ? Math.min(length,seconds) : seconds);
+    setEnded(false);
     playerRef.current?.seekTo(target, true);
     setCurrentTime(target);
   }, []);
@@ -179,6 +192,7 @@ export function useYouTubePlayer({
   return {
     containerRef,
     ready,
+    ended,
     playing,
     currentTime,
     duration,
