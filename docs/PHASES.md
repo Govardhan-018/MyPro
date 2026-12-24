@@ -162,6 +162,16 @@ the latest run, run history with results. Execution and retry rules:
 *Note:* PATCH validates a **whole** schedule, so `rowToInput()` rebuilds the
 row before a one-field edit.
 
+**Schedules and chat UI polish (Dec 24):** Phase 1 — schedule summary,
+type-specific cards, upcoming countdowns, compact expandable completed and
+other inactive cards, refresh and skeleton feedback. Existing schedule
+operations are unchanged. Phase 2 — chat: compact header and composer effort
+selector, history skeletons, date dividers, scheduled task cards, copy/jump
+controls and five-line input. UI-only loading locks and request deadlines,
+explicit retry, deferred background refresh during a send; no backend or
+model/context changes. Both phases implemented, Android visual verification
+still needed.
+
 ### ✅ Phase 6 — Notifications that actually reach you
 **Goal:** when the companion has something to say, it arrives — whether or not
 the app is open.

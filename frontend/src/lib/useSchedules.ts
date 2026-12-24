@@ -226,7 +226,7 @@ export interface SchedulesState {
   loading: boolean;
   error: string | null;
   configured: boolean;
-  reload: () => void;
+  reload: () => Promise<void>;
   create: (input: ScheduleInput) => Promise<void>;
   update: (id: string, input: ScheduleInput) => Promise<void>;
   setEnabled: (row: ScheduleRow, enabled: boolean) => Promise<void>;
@@ -293,7 +293,7 @@ export function useSchedules(enabled: boolean): SchedulesState {
     loading,
     error,
     configured,
-    reload: () => void load(),
+    reload: load,
     create: (input) => run(() => api.schedules.create(input), 'Could not create that schedule.'),
     update: (id, input) =>
       run(() => api.schedules.update(id, input), 'Could not update that schedule.'),

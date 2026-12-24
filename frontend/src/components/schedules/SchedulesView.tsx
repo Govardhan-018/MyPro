@@ -11,14 +11,16 @@
  * Mobile first: one column, only the fields the chosen mode needs, native
  * date and time pickers, and every field scrolled into view above the keyboard.
  */
-import { useEffect, useMemo, useRef, useState, type FocusEvent } from "react";
-import { Loading } from "../ui";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent } from "react";
+import { EmptyState, Loading, SkeletonBlock, SkeletonLine } from "../ui";
+import { countdown, groupSchedules } from "./scheduleDisplay";
 import {
   Bell,
   Bot,
   CalendarClock,
   Check,
   ChevronDown,
+  Clock3,
   History,
   Mail,
   Pause,
@@ -52,7 +54,12 @@ const MODES: {
   Icon: typeof Bell;
 }[] = [
   { id: "notify", label: "Remind me", hint: "A notification at that time", Icon: Bell },
-  { id: "chat_message", label: "AI message", hint: "The AI does it and replies in chat", Icon: Bot },
+  {
+    id: "chat_message",
+    label: "AI message",
+    hint: "The AI does it and replies in chat",
+    Icon: Bot,
+  },
   { id: "email", label: "Email", hint: "The AI writes and sends it", Icon: Mail },
 ];
 
@@ -125,7 +132,8 @@ function cadence(row: ScheduleRow): string {
 function summary(row: ScheduleRow): string {
   const p = row.action_payload ?? {};
   const text = (k: string) => (typeof p[k] === "string" ? (p[k] as string) : "");
-  if (row.action_type === "notify") return text("body") || text("text") || text("prompt") || row.name;
+  if (row.action_type === "notify")
+    return text("body") || text("text") || text("prompt") || row.name;
   if (row.action_type === "email") return text("prompt");
   return text("prompt") || text("text") || row.name;
 }
@@ -137,7 +145,8 @@ function status(row: ScheduleRow): { label: string; tone: string; detail?: strin
     return { label: `Retrying · ${when(row.next_run_at)}`, tone: "warn", detail: last?.detail };
   }
   if (row.enabled && row.next_run_at) {
-    if (last?.status === "failed") return { label: "Last run failed", tone: "bad", detail: last.detail };
+    if (last?.status === "failed")
+      return { label: "Last run failed", tone: "bad", detail: last.detail };
     return { label: "Scheduled", tone: "ok" };
   }
   if (!last) {
@@ -145,9 +154,19 @@ function status(row: ScheduleRow): { label: string; tone: string; detail?: strin
     return { label: row.recurrence === "once" ? "Cancelled" : "Paused", tone: "muted" };
   }
   const tone =
-    last.status === "success" ? "ok" : last.status === "failed" ? "bad" : last.status === "skipped" ? "muted" : "warn";
+    last.status === "success"
+      ? "ok"
+      : last.status === "failed"
+        ? "bad"
+        : last.status === "skipped"
+          ? "muted"
+          : "warn";
   if (!row.enabled && row.recurrence !== "once") return { label: "Paused", tone: "muted" };
-  return { label: RUN_LABEL[last.status] ?? last.status, tone, detail: last.status === "success" ? null : last.detail };
+  return {
+    label: RUN_LABEL[last.status] ?? last.status,
+    tone,
+    detail: last.status === "success" ? null : last.detail,
+  };
 }
 
 /** Keep a focused field visible above the on-screen keyboard. */
@@ -175,6 +194,38 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const formRef = useRef<HTMLElement>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [refreshing, setRefreshing] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const timer = window.setInterval(tick, 15_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
+
+  const refresh = async () => {
+    if (refreshing || schedules.loading) return;
+    setRefreshing(true);
+    try {
+      await schedules.reload();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const toggleExpanded = (id: string) => {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!success) return;
@@ -184,7 +235,10 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
 
   const set = <K extends keyof ScheduleForm>(key: K, value: ScheduleForm[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
-    if (formError?.field === key || (formError?.field === "when" && (key === "date" || key === "time"))) {
+    if (
+      formError?.field === key ||
+      (formError?.field === "when" && (key === "date" || key === "time"))
+    ) {
       setFormError(null);
     }
   };
@@ -193,13 +247,19 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
     setForm(emptyScheduleForm());
     setFormError(null);
     setEditing("new");
-    window.setTimeout(() => formRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }), 50);
+    window.setTimeout(
+      () => formRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }),
+      50,
+    );
   };
   const openEdit = (row: ScheduleRow) => {
     setForm(formFromRow(row));
     setFormError(null);
     setEditing(row);
-    window.setTimeout(() => formRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }), 50);
+    window.setTimeout(
+      () => formRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }),
+      50,
+    );
   };
   const close = () => {
     setEditing(null);
@@ -209,7 +269,9 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
   const toggleDay = (day: number) =>
     set(
       "days",
-      form.days.includes(day) ? form.days.filter((d) => d !== day) : [...form.days, day].sort((a, b) => a - b),
+      form.days.includes(day)
+        ? form.days.filter((d) => d !== day)
+        : [...form.days, day].sort((a, b) => a - b),
     );
 
   const submit = async () => {
@@ -253,18 +315,10 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
     }
   };
 
-  const sorted = useMemo(
-    () =>
-      [...schedules.items].sort((a, b) => {
-        // Upcoming first (soonest on top), then finished/paused, newest last run first.
-        const an = a.enabled && a.next_run_at ? Date.parse(a.next_run_at) : Infinity;
-        const bn = b.enabled && b.next_run_at ? Date.parse(b.next_run_at) : Infinity;
-        if (an !== bn) return an - bn;
-        return Date.parse(b.last_run_at ?? "0") - Date.parse(a.last_run_at ?? "0");
-      }),
-    [schedules.items],
-  );
-  const activeCount = schedules.items.filter((row) => row.enabled).length;
+  const groups = useMemo(() => groupSchedules(schedules.items), [schedules.items]);
+  const loading = schedules.loading || (refreshing && !schedules.items.length);
+  const showStats =
+    !loading && (!schedules.error || schedules.items.length > 0) && schedules.configured;
   const isEdit = Boolean(editing && editing !== "new");
 
   return (
@@ -276,12 +330,52 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
           <p>A reminder, an AI task or an email — at the time you pick.</p>
         </div>
         {!editing && (
-          <button className="primary-button sched-new" onClick={openNew} disabled={!schedules.configured}>
+          <button
+            className="primary-button sched-new"
+            onClick={openNew}
+            disabled={!schedules.configured}
+          >
             <Plus size={17} />
             New
           </button>
         )}
       </header>
+
+      <section
+        className="sched-summary glass-card"
+        aria-label="Schedule summary"
+        aria-busy={loading}
+      >
+        <div className="sched-stat">
+          <span>Upcoming</span>
+          {loading ? (
+            <SkeletonLine width={28} height={28} />
+          ) : (
+            <strong>{showStats ? groups.upcoming.length : "—"}</strong>
+          )}
+        </div>
+        <div className="sched-stat">
+          <span>Done</span>
+          {loading ? (
+            <SkeletonLine width={28} height={28} />
+          ) : (
+            <strong>{showStats ? groups.done.length : "—"}</strong>
+          )}
+        </div>
+        <div className="sched-stat sched-stat-next">
+          <span>Next run</span>
+          {loading ? (
+            <>
+              <SkeletonLine width="85%" height={12} />
+              <SkeletonLine width="58%" height={12} />
+            </>
+          ) : (
+            <time dateTime={groups.next ?? undefined}>
+              {!showStats ? "—" : groups.next ? when(groups.next) : "None scheduled"}
+            </time>
+          )}
+        </div>
+      </section>
 
       {!schedules.configured && (
         <div className="data-banner" role="status">
@@ -291,7 +385,12 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
       {schedules.error && !editing && (
         <div className="data-banner data-banner-error" role="alert">
           {schedules.error}
-          <button type="button" className="sched-link" onClick={schedules.reload}>
+          <button
+            type="button"
+            className="sched-link"
+            onClick={() => void refresh()}
+            disabled={refreshing || schedules.loading}
+          >
             Try again
           </button>
         </div>
@@ -316,10 +415,20 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
       )}
 
       {editing && (
-        <section className="glass-card sched-form" ref={formRef} aria-label={isEdit ? "Edit schedule" : "New schedule"}>
+        <section
+          className="glass-card sched-form"
+          ref={formRef}
+          aria-label={isEdit ? "Edit schedule" : "New schedule"}
+        >
           <div className="sched-form-head">
             <h2>{isEdit ? "Edit schedule" : "New schedule"}</h2>
-            <button type="button" className="icon-button" aria-label="Close" onClick={close} disabled={saving}>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Close"
+              onClick={close}
+              disabled={saving}
+            >
               <X size={17} />
             </button>
           </div>
@@ -348,7 +457,13 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
                 >
                   <mode.Icon size={18} />
                   <strong>{mode.label}</strong>
-                  <small>{locked ? (gmail.loading ? "Checking Gmail…" : "Connect Gmail first") : mode.hint}</small>
+                  <small>
+                    {locked
+                      ? gmail.loading
+                        ? "Checking Gmail…"
+                        : "Connect Gmail first"
+                      : mode.hint}
+                  </small>
                 </button>
               );
             })}
@@ -484,14 +599,17 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
               />
               <span>
                 <strong>Let me approve it first</strong>
-                <small>The AI drafts it at that time and waits in your approvals instead of sending.</small>
+                <small>
+                  The AI drafts it at that time and waits in your approvals instead of sending.
+                </small>
               </span>
             </label>
           )}
 
           <p className="sched-note">
             Times are in {browserTimezone()}.
-            {form.mode === "chat_message" && " The reply appears in your AI chat and you’ll get a notification."}
+            {form.mode === "chat_message" &&
+              " The reply appears in your AI chat and you’ll get a notification."}
             {form.mode === "email" && canEmail && " Sent from your connected Gmail."}
           </p>
 
@@ -517,170 +635,287 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
         </section>
       )}
 
-      <section className="glass-card sched-list" aria-busy={schedules.loading}>
+      <section className="sched-list" aria-busy={loading || refreshing}>
         <div className="sched-list-head">
           <h2>Your schedules</h2>
-          {schedules.items.length > 0 && (
-            <span>
-              {activeCount} upcoming
-              <button
-                type="button"
-                className="icon-button sched-refresh"
-                aria-label="Refresh"
-                onClick={schedules.reload}
-              >
-                <RotateCw size={14} />
-              </button>
-            </span>
-          )}
+          <button
+            type="button"
+            className={`icon-button sched-refresh ${loading || refreshing ? "is-refreshing" : ""}`}
+            aria-label={loading || refreshing ? "Refreshing schedules" : "Refresh"}
+            disabled={loading || refreshing || !schedules.configured}
+            onClick={() => void refresh()}
+          >
+            <RotateCw size={17} />
+          </button>
         </div>
 
-        {schedules.loading && (
-          <div className="sched-empty" aria-live="polite">
-            <Loading variant="inline" size={18} text="Loading your schedules…" />
-          </div>
-        )}
-
-        {!schedules.loading && !schedules.error && !schedules.items.length && (
-          <div className="sched-empty">
-            <CalendarClock size={20} />
-            <div>
-              <strong>Nothing scheduled yet</strong>
-              <p>Set a reminder, have the AI do something later, or schedule an email.</p>
-              {!editing && schedules.configured && (
-                <button type="button" className="secondary-button" onClick={openNew}>
-                  <Plus size={15} /> New schedule
-                </button>
-              )}
+        {loading ? (
+          <div className="sched-group" role="status" aria-label="Loading your schedules">
+            <div className="sched-section-head">
+              <SkeletonLine width={90} height={18} />
+              <SkeletonLine width={20} height={14} />
+            </div>
+            <div className="sched-rows">
+              {[0, 1].map((index) => (
+                <div className="glass-card sched-row sched-skeleton-card" key={index}>
+                  <div className="sched-row-top">
+                    <SkeletonBlock width={40} height={40} />
+                    <SkeletonLine width="32%" height={15} />
+                    <SkeletonLine width={70} height={20} radius={20} />
+                  </div>
+                  <SkeletonLine width="92%" height={18} />
+                  <SkeletonLine width="60%" height={18} />
+                  <SkeletonLine width="58%" height={14} />
+                  <SkeletonBlock width={98} height={26} radius={20} />
+                  <div className="sched-row-actions">
+                    <SkeletonBlock width={66} height={36} radius={20} />
+                    <SkeletonBlock width={82} height={36} radius={20} />
+                    <SkeletonBlock width={82} height={36} radius={20} />
+                    <SkeletonBlock width={36} height={36} radius={20} />
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
-        )}
-
-        <ul className="sched-rows">
-          {sorted.map((row) => {
-            const meta = TYPE_META[row.action_type] ?? TYPE_META.notify;
-            const chip = status(row);
-            const rowRuns = runs[row.id];
-            const busy = busyId === row.id;
-            const finishedOnce = row.recurrence === "once" && !row.next_run_at;
-            return (
-              <li key={row.id} className={`sched-row ${row.enabled ? "" : "paused"}`}>
-                <div className="sched-row-top">
-                  <span className={`sched-type type-${row.action_type}`}>
-                    <meta.Icon size={13} />
-                    {meta.label}
-                  </span>
-                  <span className={`sched-chip tone-${chip.tone}`}>{chip.label}</span>
+        ) : !schedules.items.length && !schedules.error && schedules.configured ? (
+          <div className="glass-card sched-empty">
+            <EmptyState
+              icon={<CalendarClock size={30} />}
+              message="Nothing scheduled yet. Plan a reminder, AI task or email for later."
+              actionLabel={!editing ? "New schedule" : undefined}
+              onAction={!editing ? openNew : undefined}
+            />
+          </div>
+        ) : (
+          [
+            { key: "upcoming", label: "Upcoming", rows: groups.upcoming },
+            { key: "done", label: "Done", rows: groups.done },
+            { key: "other", label: "Other schedules", rows: groups.other },
+          ]
+            .filter(
+              (group) =>
+                group.rows.length || (group.key === "upcoming" && schedules.items.length > 0),
+            )
+            .map((group) => (
+              <section
+                className="sched-group"
+                key={group.key}
+                aria-labelledby={`sched-group-${group.key}`}
+              >
+                <div className="sched-section-head">
+                  <h3 id={`sched-group-${group.key}`}>{group.label}</h3>
+                  <span>{group.rows.length}</span>
                 </div>
-                <p className="sched-row-text">{summary(row)}</p>
-                <div className="sched-row-meta">
-                  <span>
-                    {row.recurrence === "once" ? (finishedOnce ? `Was ${cadence(row)}` : cadence(row)) : cadence(row)}
-                  </span>
-                  {row.recurrence !== "once" && row.enabled && row.next_run_at && (
-                    <span>Next {when(row.next_run_at)}</span>
-                  )}
-                  {row.action_type === "email" && typeof row.action_payload?.to === "string" && (
-                    <span>To {row.action_payload.to as string}</span>
-                  )}
-                </div>
-                {chip.detail && <p className="sched-row-detail">{chip.detail}</p>}
-
-                <div className="sched-row-actions">
-                  {isFormEditable(row) && (
-                    <button type="button" className="sched-action" onClick={() => openEdit(row)} disabled={busy}>
-                      <Pencil size={14} /> {finishedOnce ? "Reschedule" : "Edit"}
-                    </button>
-                  )}
-                  {!finishedOnce && (
-                    <button
-                      type="button"
-                      className="sched-action"
-                      disabled={busy}
-                      onClick={async () => {
-                        setBusyId(row.id);
-                        try {
-                          await schedules.setEnabled(row, !row.enabled);
-                        } catch {
-                          /* surfaced by the hook's error banner */
-                        } finally {
-                          setBusyId(null);
-                        }
-                      }}
-                    >
-                      {row.enabled ? <Pause size={14} /> : <Play size={14} />}
-                      {row.enabled ? (row.recurrence === "once" ? "Cancel" : "Pause") : "Resume"}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="sched-action"
-                    aria-expanded={openRuns === row.id}
-                    onClick={() => void showRuns(row.id)}
-                  >
-                    <History size={14} /> History
-                    <ChevronDown size={13} className={openRuns === row.id ? "rotated" : ""} />
-                  </button>
-                  {confirmDelete === row.id ? (
-                    <span className="sched-confirm">
-                      <button
-                        type="button"
-                        className="sched-action danger"
-                        disabled={busy}
-                        onClick={async () => {
-                          setBusyId(row.id);
-                          try {
-                            await schedules.remove(row.id);
-                          } catch {
-                            /* surfaced by the hook's error banner */
-                          } finally {
-                            setBusyId(null);
-                            setConfirmDelete(null);
-                          }
-                        }}
-                      >
-                        {busy ? <Loading variant="inline" size={13} /> : <Trash2 size={14} />} Delete
-                      </button>
-                      <button type="button" className="sched-action" onClick={() => setConfirmDelete(null)}>
-                        Keep
-                      </button>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="sched-action"
-                      aria-label={`Delete ${row.name}`}
-                      onClick={() => setConfirmDelete(row.id)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  )}
-                </div>
-
-                {openRuns === row.id && (
-                  <div className="sched-runs">
-                    {!rowRuns && <Loading variant="inline" size={14} text="Loading…" />}
-                    {rowRuns === "error" && <small>Could not load the history.</small>}
-                    {Array.isArray(rowRuns) && !rowRuns.length && <small>It hasn’t run yet.</small>}
-                    {Array.isArray(rowRuns) &&
-                      rowRuns.map((run) => (
-                        <div className={`sched-run status-${run.status}`} key={run.id}>
-                          <span className="sched-run-dot" aria-hidden="true" />
-                          <span className="sched-run-when">{when(run.ran_at)}</span>
-                          <span className="sched-run-status">{RUN_LABEL[run.status] ?? run.status}</span>
-                          {(run.detail || run.result) && (
-                            <span className="sched-run-detail">
-                              {[run.result, run.detail].filter(Boolean).join(" — ")}
-                            </span>
-                          )}
-                        </div>
-                      ))}
+                {!group.rows.length && (
+                  <div className="glass-card sched-group-empty">
+                    <CalendarClock size={18} /> No upcoming schedules
                   </div>
                 )}
-              </li>
-            );
-          })}
-        </ul>
+                <ul className="sched-rows">
+                  {group.rows.map((row, index) => {
+                    const meta = TYPE_META[row.action_type] ?? TYPE_META.notify;
+                    const chip = status(row);
+                    const rowRuns = runs[row.id];
+                    const busy = busyId === row.id;
+                    const finishedOnce = row.recurrence === "once" && !row.next_run_at;
+                    const compact = group.key !== "upcoming";
+                    const isExpanded = !compact || expanded.has(row.id);
+                    const scheduleTime =
+                      row.recurrence === "once" && finishedOnce
+                        ? `Was ${cadence(row)}`
+                        : cadence(row);
+                    const header = (
+                      <>
+                        <span className="sched-type-tile">
+                          <meta.Icon size={20} />
+                        </span>
+                        <span className="sched-card-title">
+                          <span className="sched-type">{meta.label}</span>
+                          {compact && (
+                            <>
+                              <span className="sched-card-preview">{summary(row)}</span>
+                              <span className="sched-compact-time">{scheduleTime}</span>
+                            </>
+                          )}
+                        </span>
+                        <span className={`sched-chip tone-${chip.tone}`}>{chip.label}</span>
+                        {compact && (
+                          <ChevronDown
+                            size={17}
+                            className={`sched-expand-icon ${isExpanded ? "rotated" : ""}`}
+                          />
+                        )}
+                      </>
+                    );
+                    return (
+                      <li
+                        key={row.id}
+                        className={`glass-card sched-row type-${row.action_type} ${compact ? "is-compact" : "is-upcoming"} ${isExpanded ? "is-expanded" : ""}`}
+                        style={{ "--sched-delay": `${Math.min(index, 7) * 45}ms` } as CSSProperties}
+                      >
+                        {compact ? (
+                          <button
+                            type="button"
+                            className="sched-row-top sched-card-toggle"
+                            aria-expanded={isExpanded}
+                            aria-controls={`sched-details-${row.id}`}
+                            onClick={() => toggleExpanded(row.id)}
+                          >
+                            {header}
+                          </button>
+                        ) : (
+                          <div className="sched-row-top">{header}</div>
+                        )}
+                        <div
+                          id={`sched-details-${row.id}`}
+                          className="sched-card-details"
+                          inert={!isExpanded}
+                          aria-hidden={!isExpanded}
+                        >
+                          <div className="sched-card-details-inner">
+                            <p className="sched-row-text">{summary(row)}</p>
+                            <div className="sched-row-meta">
+                              {!compact && <span>{scheduleTime}</span>}
+                              {row.recurrence !== "once" && row.enabled && row.next_run_at && (
+                                <span>Next {when(row.next_run_at)}</span>
+                              )}
+                              {row.action_type === "email" &&
+                                typeof row.action_payload?.to === "string" && (
+                                  <span>To {row.action_payload.to as string}</span>
+                                )}
+                            </div>
+                            {!compact && (
+                              <div className="sched-countdown">
+                                <Clock3 size={14} /> {countdown(row.next_run_at, now)}
+                              </div>
+                            )}
+                            {chip.detail && <p className="sched-row-detail">{chip.detail}</p>}
+
+                            <div className="sched-row-actions">
+                              {isFormEditable(row) && (
+                                <button
+                                  type="button"
+                                  className="sched-action"
+                                  onClick={() => openEdit(row)}
+                                  disabled={busy}
+                                >
+                                  <Pencil size={14} /> {finishedOnce ? "Reschedule" : "Edit"}
+                                </button>
+                              )}
+                              {!finishedOnce && (
+                                <button
+                                  type="button"
+                                  className="sched-action"
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    setBusyId(row.id);
+                                    try {
+                                      await schedules.setEnabled(row, !row.enabled);
+                                    } catch {
+                                      /* surfaced by the hook's error banner */
+                                    } finally {
+                                      setBusyId(null);
+                                    }
+                                  }}
+                                >
+                                  {row.enabled ? <Pause size={14} /> : <Play size={14} />}
+                                  {row.enabled
+                                    ? row.recurrence === "once"
+                                      ? "Cancel"
+                                      : "Pause"
+                                    : "Resume"}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="sched-action"
+                                aria-expanded={openRuns === row.id}
+                                onClick={() => void showRuns(row.id)}
+                              >
+                                <History size={14} /> History
+                                <ChevronDown
+                                  size={13}
+                                  className={openRuns === row.id ? "rotated" : ""}
+                                />
+                              </button>
+                              {confirmDelete === row.id ? (
+                                <span className="sched-confirm">
+                                  <button
+                                    type="button"
+                                    className="sched-action danger"
+                                    disabled={busy}
+                                    onClick={async () => {
+                                      setBusyId(row.id);
+                                      try {
+                                        await schedules.remove(row.id);
+                                      } catch {
+                                        /* surfaced by the hook's error banner */
+                                      } finally {
+                                        setBusyId(null);
+                                        setConfirmDelete(null);
+                                      }
+                                    }}
+                                  >
+                                    {busy ? (
+                                      <Loading variant="inline" size={13} />
+                                    ) : (
+                                      <Trash2 size={14} />
+                                    )}{" "}
+                                    Delete
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="sched-action"
+                                    onClick={() => setConfirmDelete(null)}
+                                  >
+                                    Keep
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="sched-action"
+                                  aria-label={`Delete ${row.name}`}
+                                  onClick={() => setConfirmDelete(row.id)}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
+                            </div>
+
+                            {openRuns === row.id && (
+                              <div className="sched-runs">
+                                {!rowRuns && <Loading variant="inline" size={14} text="Loading…" />}
+                                {rowRuns === "error" && <small>Could not load the history.</small>}
+                                {Array.isArray(rowRuns) && !rowRuns.length && (
+                                  <small>It hasn’t run yet.</small>
+                                )}
+                                {Array.isArray(rowRuns) &&
+                                  rowRuns.map((run) => (
+                                    <div className={`sched-run status-${run.status}`} key={run.id}>
+                                      <span className="sched-run-dot" aria-hidden="true" />
+                                      <span className="sched-run-when">{when(run.ran_at)}</span>
+                                      <span className="sched-run-status">
+                                        {RUN_LABEL[run.status] ?? run.status}
+                                      </span>
+                                      {(run.detail || run.result) && (
+                                        <span className="sched-run-detail">
+                                          {[run.result, run.detail].filter(Boolean).join(" — ")}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ))
+        )}
       </section>
     </div>
   );
