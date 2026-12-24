@@ -7452,3 +7452,66 @@ button.learning-thumbnail {
     scale: 1;
   }
 }
+
+/* Full-screen reader: the shell is portal-isolated, always opaque, and never
+   transformed. Only inner content fades after the first page is painted. */
+.reader-surface {
+  position: fixed; inset: 0; z-index: 1500; isolation: isolate;
+  background: #111113; color: #fff; overflow: hidden; overscroll-behavior: none;
+}
+.app-shell.reader-active { visibility: hidden; }
+.reader-surface > .mypro-dark-reader {
+  position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1;
+  opacity: 1; transform: none; animation: none;
+  background: #111113; --reader-glass: #17171b;
+  --reader-bar: calc(58px + env(safe-area-inset-top, 0px));
+  --reader-dock-space: calc(80px + env(safe-area-inset-bottom, 0px));
+}
+.reader-surface > .mypro-dark-reader.color-mode {
+  background: #111113;
+}
+.reader-surface .reader-top-toolbar {
+  background: #17171b; box-shadow: none; padding-top: env(safe-area-inset-top, 0px);
+}
+.reader-surface .book-opening-overlay {
+  background: #111113;
+}
+.reader-surface .turning-book { filter: none; }
+.reader-surface > .mypro-dark-reader .reader-main-canvas {
+  inset-block-end: var(--reader-dock-space); padding-bottom: 24px;
+  scroll-padding-bottom: 16px; background: #111113;
+  overscroll-behavior: contain;
+}
+.reader-surface > .mypro-dark-reader.sepia-theme .reader-main-canvas { background: #211b16; }
+.reader-surface > .mypro-dark-reader.original-theme .reader-main-canvas { background: #1c1c20; }
+.reader-surface > .mypro-dark-reader .reader-page-sheet.dark { background: #17171b; }
+.reader-surface > .mypro-dark-reader .reader-page-sheet.sepia { background: #f4e8d3; }
+.reader-surface > .mypro-dark-reader .reader-page-sheet.original { background: #fbfbfa; }
+.reader-surface > .mypro-dark-reader .reader-page-sheet { box-shadow: none; }
+.reader-surface .reader-page-sheet.spread-left::after,
+.reader-surface .reader-page-sheet.spread-right::after { display: none; }
+.reader-surface .reader-sidebar,
+.reader-surface .reading-settings-menu,
+.reader-surface .reader-bottom-dock,
+.reader-surface .reader-more-menu,
+.reader-surface .reader-ask,
+.reader-surface .reader-bottom-dock.glass-card {
+  background: #17171b; box-shadow: none; backdrop-filter: none;
+}
+.reader-surface .reader-bottom-dock { bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+.reader-surface .reader-swipe-stage { bottom: var(--reader-dock-space); }
+.reader-surface.reader-ready > .mypro-dark-reader .reader-top-toolbar,
+.reader-surface.reader-ready > .mypro-dark-reader .reader-body {
+  animation: reader-content-in 220ms var(--motion-ease) both;
+}
+@keyframes reader-content-in { from {opacity: .35} to {opacity: 1} }
+@media (max-width: 767px) {
+  .reader-surface > .mypro-dark-reader {
+    --reader-bar: calc(52px + env(safe-area-inset-top, 0px));
+    --reader-dock-space: calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reader-surface.reader-ready > .mypro-dark-reader .reader-top-toolbar,
+  .reader-surface.reader-ready > .mypro-dark-reader .reader-body { animation: none; }
+}

@@ -758,7 +758,7 @@
 .hl-episode-info strong { color:#eee; font-weight:500; }
 .hl-timeline-heading { display:flex; align-items:center; justify-content:space-between; font:600 17px var(--font-heading); margin:18px 0 14px; }
 .hl-timeline-heading span { color:#a0a0aa; font:11px var(--font-mono); }
-.hl-timeline { margin:0 0 0 5px; padding:0 0 0 17px; border-left:1px solid #43434b; display:grid; gap:18px; list-style:none; transform-origin:top; animation:hl-expand .32s cubic-bezier(.2,.7,.2,1) both; }
+.hl-timeline { margin:0 0 0 5px; padding:0 0 0 17px; border-left:1px solid #43434b; display:grid; gap:18px; list-style:none;  }
 .hl-timeline > li { position:relative; min-width:0; }
 .hl-timeline-date { font:600 12px var(--font-mono); color:#ddd; margin-bottom:8px; display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .hl-timeline-date > span:last-child { color:#a0a0aa; font-size:10px; font-weight:400; }
@@ -793,6 +793,27 @@
 .hl-med-edit .hw-med-top { align-items:end; }
 .hl-med-edit .hw-med-top label { flex:1; }
 .hl-timeline-new { animation:hl-update-in .4s cubic-bezier(.2,.8,.2,1) both; }
-@keyframes hl-expand { from { opacity:0; clip-path:inset(0 -8px 100% -8px); } to { opacity:1; clip-path:inset(0 -8px 0 -8px); } }
+@keyframes hl-expand { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
 @keyframes hl-update-in { from { opacity:0; transform:translateY(18px); } to { opacity:1; transform:translateY(0); } }
 @media (prefers-reduced-motion:reduce) { .hl-timeline,.hl-timeline-new,.hl-recovery-form { animation:none; } }
+
+/* Stable panel geometry; the sheet's WAAPI driver is its only animation.
+   The whole timeline is not repainted through a clip-path or blurred layer. */
+.hl-detail-layer .hl-timeline-sheet {
+  height: calc(100dvh - 16px); max-height: calc(100dvh - 16px);
+  animation: none; box-shadow: none; backdrop-filter: none;
+}
+.hl-detail-layer .hw-backdrop { animation: none; backdrop-filter: none; }
+.hl-detail-layer .hl-timeline { animation: none; }
+.hl-grip {
+  height: 28px; flex: none; width: 100%; display: grid; place-items: center;
+  border: 0; background: transparent; touch-action: none; cursor: grab;
+}
+.hl-grip span { width: 40px; height: 4px; border-radius: 999px; background: #57575d; }
+.hl-grip:active { cursor: grabbing; }
+.hl-loading-timeline { color: #a5a5ad; font-size: 12px; padding: 14px 0; }
+.hl-timeline .hl-update-card { content-visibility: auto; contain-intrinsic-size: auto 300px; }
+@media (min-width:761px) {
+  .hl-detail-layer .hl-timeline-sheet { height: min(86dvh,860px); max-height: min(86dvh,860px); }
+  .hl-grip { display: none; }
+}

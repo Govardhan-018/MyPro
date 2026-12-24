@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { AnimatedNumber } from "./components/ui/AnimatedNumber";
 import { useRowSwipe } from "./lib/useRowSwipe";
 import {
@@ -3668,6 +3669,22 @@ function AppShell({
   const [articleItem, setArticleItem] = useState<LibraryItem | null>(null);
   const [bookOptions, setBookOptions] = useState<LibraryItem | null>(null);
 
+  const readerExclusive = Boolean(reader || bookOpening);
+  useLayoutEffect(() => {
+    if (!readerExclusive) return;
+    const body = document.body, html = document.documentElement;
+    const bodyOverflow = body.style.overflow, htmlOverflow = html.style.overflow;
+    const scroll = scrollRef.current;
+    const viewOverflow = scroll?.style.overflow;
+    body.style.overflow = html.style.overflow = "hidden";
+    if (scroll) scroll.style.overflow = "hidden";
+    return () => {
+      body.style.overflow = bodyOverflow;
+      html.style.overflow = htmlOverflow;
+      if (scroll) scroll.style.overflow = viewOverflow ?? "";
+    };
+  }, [readerExclusive]);
+
   const clearReader = useCallback(() => {
     openingToken.current += 1;
     openingLocked.current = false;
@@ -4218,7 +4235,8 @@ function AppShell({
     <div
       className={`app-shell dark-app ${colorMode ? "color-mode" : ""} ${
         player && !playerExpanded ? "mini-player-active" : ""
-      }`}
+      } ${readerExclusive ? "reader-active" : ""}`}
+      inert={readerExclusive}
     >
       <aside className="sidebar">
         <div className="sidebar-top">
@@ -4456,23 +4474,27 @@ function AppShell({
         remount: fresh state, and the old YouTube player torn down by its own
         effect cleanup, which is what stops the previous episode.
       */}
-      {reader && (
-        <MyProDarkReader
-          key={`${itemKey(reader)}:${readerAttempt}`}
-          book={reader}
-          isOpen
-          colorMode={colorMode}
-          openAt={readerJump}
-          onClose={closeReader}
-          onFirstPageRendered={readerRendered}
-          onLoadProgress={readerLoadProgress}
-          onLoadError={readerFailed}
-          onSaveProgress={saveReaderProgress}
-        />
-      )}
-      {bookOpening && (
-        <BookOpeningOverlay state={bookOpening} onCancel={closeReader} onRetry={retryReader} />
-      )}
+      {readerExclusive && createPortal(
+        <div className={`reader-surface dark-app ${colorMode ? "color-mode" : ""} ${bookOpening ? "" : "reader-ready"}`}
+          role="dialog" aria-modal="true" aria-label={reader?.title ?? "Opening book"} data-no-tab-swipe>
+          {reader && (
+            <MyProDarkReader
+              key={`${itemKey(reader)}:${readerAttempt}`}
+              book={reader}
+              isOpen
+              colorMode={colorMode}
+              openAt={readerJump}
+              onClose={closeReader}
+              onFirstPageRendered={readerRendered}
+              onLoadProgress={readerLoadProgress}
+              onLoadError={readerFailed}
+              onSaveProgress={saveReaderProgress}
+            />
+          )}
+          {bookOpening && (
+            <BookOpeningOverlay state={bookOpening} onCancel={closeReader} onRetry={retryReader} />
+          )}
+        </div>, document.body)}
       {player && (
         <MyProPodcastPlayer
           key={itemKey(player)}

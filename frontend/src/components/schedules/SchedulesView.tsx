@@ -697,7 +697,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
       )}
       {success && (
         <div className="data-banner sched-success" role="status">
-          <Check size={15} /> {success}
+          <span className="sched-success-check"><Check size={15} /></span> {success}
         </div>
       )}
 

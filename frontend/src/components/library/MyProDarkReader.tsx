@@ -1985,15 +1985,14 @@ const key = `${page}-${idx}`;
             </button>
 
             {/*
-              Portalled to <body> on purpose.
+              Portalled to the reader root, outside the toolbar.
 
               The toolbar carries `backdrop-filter`, and a filtered element
               becomes the containing block for any `position: fixed`
               descendant — which pinned this sheet to the toolbar's own 52px
               box, so on a phone it opened above the top of the screen. Taking
-              it out of the toolbar lets the bar keep its glass and lets the
-              sheet belong to the viewport, which is what both of its layouts
-              assume.
+              it out of the toolbar keeps the settings above the page and
+              inside the reader modal, without escaping its stacking context.
             */}
             {isSettingsOpen && createPortal(
               /*
@@ -2168,7 +2167,7 @@ const key = `${page}-${idx}`;
                   </div>
                 </div>
               </div>,
-              document.body,
+              readerContainerRef.current ?? document.body,
             )}
           </div>
 

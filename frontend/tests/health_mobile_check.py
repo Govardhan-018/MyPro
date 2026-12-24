@@ -1,7 +1,7 @@
 """Playwright 390px fixture test. No network calls to a real account or API."""
 import json, os
 from datetime import date, timedelta
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 
 ROOT=os.environ.get("MYPRO_TEST_URL","http://127.0.0.1:8453")
 SN=os.environ.get("MYPRO_SCREENSHOTS","/mnt/data/MyPro-health")
@@ -81,7 +81,7 @@ with sync_playwright() as p:
     assert "1 ongoing · 2 logged" in page.locator(".page-meta").inner_text()
     shot("01-health-episodes-390px")
     page.get_by_role("button",name="Throt infection: timeline").click()
-    assert page.locator(".hl-timeline > li").count()==3
+    expect(page.locator(".hl-timeline > li")).to_have_count(3)
     shot("02-episode-timeline-390px")
     page.get_by_role("button",name="Close",exact=True).click()
     page.get_by_role("button",name="Log a sickness").click()
@@ -98,7 +98,7 @@ with sync_playwright() as p:
     page.get_by_label("What changed? (optional)",exact=True).fill("Feeling better today.")
     page.get_by_role("button",name="Save update").click()
     page.locator(".hl-timeline-new").wait_for()
-    assert page.locator(".hl-timeline > li").count()==4
+    expect(page.locator(".hl-timeline > li")).to_have_count(4)
     assert page.locator(".hl-timeline-new").inner_text().find("Feeling better today.")>=0
     shot("04-new-update-390px")
     page.get_by_role("button",name="Mark recovered").click()
@@ -114,7 +114,7 @@ with sync_playwright() as p:
     page.locator(".hl-reopen input").check()
     page.get_by_role("button",name="Save update").click()
     page.locator(".hl-timeline-new").wait_for()
-    assert page.locator(".hl-timeline > li").count()==5
+    expect(page.locator(".hl-timeline > li")).to_have_count(5)
     page.emulate_media(reduced_motion="reduce")
     assert page.locator(".hl-timeline-new").evaluate("(el)=>getComputedStyle(el).animationName")=="none"
     page.get_by_role("button",name="Close",exact=True).click()

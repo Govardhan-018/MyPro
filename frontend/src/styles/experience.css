@@ -9,8 +9,8 @@
 .dark-app .bottom-nav .mobile-nav-tabs button.active:not(.assistant-tab),.color-mode.dark-app .bottom-nav .mobile-nav-tabs button.active:not(.assistant-tab){background:transparent;box-shadow:none}
 .dark-app .bottom-nav .mobile-nav-tabs button.active:not(.assistant-tab)::before{display:none}
 .dark-app .bottom-nav .mobile-nav-tabs .assistant-tab>span,.color-mode.dark-app .bottom-nav .mobile-nav-tabs .assistant-tab>span{background:var(--accent);color:#101010;box-shadow:none}
-.brand-logo-color{filter:grayscale(1)}
-.rolling-cubes-color{filter:grayscale(1)}
+.color-mode .brand img,.brand-color-active .brand-logo-color{filter:drop-shadow(0 0 9px color-mix(in srgb,var(--accent) 28%,transparent))}
+.rolling-cubes-color,.rolling-cubes-mono,.color-mode .rolling-cubes-color,.color-mode .rolling-cubes-mono{filter:none}
 .podcast-backdrop:not(.collapsed){background:rgba(0,0,0,.72);backdrop-filter:none}
 .mypro-podcast-modal,.mypro-podcast-modal.color-mode{background:#171717!important;box-shadow:none;backdrop-filter:none}
 .mypro-podcast-modal::before,.mypro-podcast-modal::after{display:none}
@@ -67,5 +67,54 @@ button:focus-visible,[role=button]:focus-visible{outline:2px solid var(--accent)
 .health-record-summary-row>div:first-child{display:flex;align-items:center;justify-content:space-between;font-size:13px;margin-bottom:6px}
 .health-record-summary-row strong{font-variant-numeric:tabular-nums}
 
-.dark-app .quote-card::after{display:none}
+.dark-app .quote-card{border:1px solid transparent;box-shadow:none}
+.dark-app .quote-card .quote-kicker{color:var(--quote-accent)}
 .dark-app .habits-add,.dark-app .hsheet-save{background:var(--accent);color:#101010;box-shadow:none}
+
+.hw-layer.hl-detail-layer .hl-timeline-sheet,
+.hw-layer.hl-detail-layer .hw-backdrop { animation: none; }
+
+/* Decorative gradients and glow are deliberately limited to the approved
+   reward/brand/transport surfaces. Other accents are a flat fill or border. */
+.dark-app .assistant-main,.assistant-main { background: transparent; }
+.dark-app .nav-indicator,.sidebar nav button.active { background: color-mix(in srgb,var(--accent) 12%,#171717); }
+.dark-app .orb { background: #202024; box-shadow: none; }
+.dark-app .book-cover-art { background: var(--cover-deep); }
+.dark-app .book-cover-spine { background: color-mix(in srgb,var(--cover-accent) 22%,var(--cover-deep)); }
+.book-cover-text strong { text-shadow: none; }
+.book-sheet,.book-sheet.color-mode,.reading-stats,.color-mode .reading-stats,
+.book-text-search,.library-rings,.color-mode .library-rings { background: #141414; }
+.filter-sheet,.notification-panel,.notif-card { background: #171717; box-shadow: none; }
+.loading-message .message-avatar { animation: none; box-shadow: none; }
+.chat-polish .loading-message .message-avatar::after,
+.chat-polish .ds-shimmer::after,.chat-polish .rolling-cubes-placeholder::after,
+.sched .ds-shimmer::after { display: none; }
+.ds-shimmer,.rolling-cubes-placeholder,.revision-skeleton div,.habits-skeleton i,.hcoach-skeleton i {
+  background: #252525; animation: ui-fade 1.2s ease-in-out infinite alternate;
+}
+.ds-ribbing { background-image: none; animation: none; }
+.hb-track { background: #18181d; }
+.hb-fill { background: var(--hc); }
+.bo-slider::-webkit-slider-runnable-track,.color-mode .bo-slider::-webkit-slider-runnable-track { background: #38383e; }
+.dark-app .bottom-nav .mobile-nav-tabs .assistant-tab>span,
+.color-mode.dark-app .bottom-nav .mobile-nav-tabs .assistant-tab>span {
+  background: var(--accent); box-shadow: 0 0 17px color-mix(in srgb,var(--accent) 24%,transparent);
+}
+.mobile-active-indicator { box-shadow: 0 0 10px color-mix(in srgb,var(--accent) 12%,transparent); }
+.mypro-podcast-modal .master-play-btn[aria-label="Pause"],
+.mypro-podcast-modal .mini-play[aria-label="Pause"],
+.mypro-podcast-modal .artwork-container.playing {
+  box-shadow: 0 0 20px color-mix(in srgb,var(--accent) 23%,transparent);
+}
+.habit-done-note.positive .habit-done-note-mark,.sched-success-check { position: relative; flex: none; }
+.habit-done-note.positive .habit-done-note-mark::after,.sched-success-check::after {
+  content:""; position:absolute; inset:0; border-radius:inherit;
+  box-shadow:0 0 15px 3px color-mix(in srgb,var(--accent) 32%,transparent);
+  pointer-events:none; opacity:0; animation:reward-glow 700ms ease-out;
+}
+.sched-success-check { display:grid;place-items:center;border-radius:50%; }
+@keyframes reward-glow { 0%,100% {opacity:0} 35% {opacity:1} }
+@media(prefers-reduced-motion:reduce) {
+  .habit-done-note.positive .habit-done-note-mark::after,.sched-success-check::after {animation:none}
+  .ds-shimmer,.rolling-cubes-placeholder,.revision-skeleton div,.habits-skeleton i,.hcoach-skeleton i {animation:none}
+}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { pickIndex, pickQuote, QUOTE_BACKGROUNDS } from './QuoteCard';
+import { pickIndex, pickQuote, QUOTE_LOOK } from './QuoteCard';
 import { QUOTES } from '../data/quotes';
 
 describe('quotes', () => {
@@ -11,9 +11,11 @@ describe('quotes', () => {
     }
   });
 
-  it('there are 8–10 backgrounds', () => {
-    expect(QUOTE_BACKGROUNDS.length).toBeGreaterThanOrEqual(8);
-    expect(QUOTE_BACKGROUNDS.length).toBeLessThanOrEqual(10);
+  it('restores the historic pink and indigo preset, including the pink label and a border-box gradient', () => {
+    expect(QUOTE_LOOK.background).toContain('rgba(244,114,182,0.20)');
+    expect(QUOTE_LOOK.background).toContain('rgba(99,102,241,0.20)');
+    expect(QUOTE_LOOK.background).toContain('border-box');
+    expect(QUOTE_LOOK.accent).toBe('#f5a9cf');
   });
 });
 

@@ -1,11 +1,12 @@
 /** One card per illness episode. Its updates are independent, ordered snapshots. */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, memo } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronRight, HeartPulse, Lock, Pencil, Pill, Plus, Stethoscope, Trash, X } from "lucide-react";
 import type { HealthRecordRow, HealthUpdateRow } from "@mypro/shared";
 import { useHealth } from "../../lib/useHealth";
 import { AnimatedNumber } from "../ui/AnimatedNumber";
 import { ProgressBar } from "../ui/Progress";
+import { useTimelineSheetMotion } from "./useTimelineSheetMotion";
 import { HealthWizard } from "./HealthWizard";
 import { EpisodeUpdateForm } from "./EpisodeUpdateForm";
 import { SEVERITY, editBadge, episodeDay, latestUpdate, medLabel, shortDate, sortRecords, statusLabel, timeline } from "./healthModel";
@@ -90,37 +91,44 @@ function HealthDetail({record:r,now,today,newUpdateId,onClose,onContinue,onEdit,
   const [recovering,setRecovering]=useState(false), [end,setEnd]=useState(today);
   const [confirm,setConfirm]=useState<string|null>(null), [busy,setBusy]=useState(false), [error,setError]=useState("");
   const latestRef=useRef<HTMLLIElement>(null);
+  const motion=useTimelineSheetMotion(onClose,busy);
+  const [visibleCount,setVisibleCount]=useState(0);
+  // The slide is painted with a stable-height light shell. Populate incrementally
+  // only after it has finished; at most one update (and its medicines) per task.
   useEffect(()=>{
+    if(!motion.ready||visibleCount>=history.length)return;
+    let timer=0;
+    const frame=requestAnimationFrame(()=>{timer=window.setTimeout(()=>setVisibleCount(n=>Math.min(history.length,n+1)),0);});
+    return()=>{cancelAnimationFrame(frame);clearTimeout(timer);};
+  },[motion.ready,visibleCount,history.length]);
+  useLayoutEffect(()=>{
     const prev=document.body.style.overflow;document.body.style.overflow="hidden";
-    const key=(e:KeyboardEvent)=>{if(e.key==="Escape"&&!busy)onClose();};window.addEventListener("keydown",key);
-    return()=>{document.body.style.overflow=prev;window.removeEventListener("keydown",key);};
-  },[onClose,busy]);
-  useEffect(()=>{if(newUpdateId&&latestRef.current)latestRef.current.scrollIntoView({block:"nearest",behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth"});},[newUpdateId]);
+    const scroll=document.querySelector<HTMLElement>(".view-scroll"),viewOverflow=scroll?.style.overflow;
+    if(scroll)scroll.style.overflow="hidden";
+    return()=>{document.body.style.overflow=prev;if(scroll)scroll.style.overflow=viewOverflow??"";};
+  },[]);
+  useEffect(()=>{
+    const key=(e:KeyboardEvent)=>{if(e.key==="Escape"&&!busy)motion.dismiss();};window.addEventListener("keydown",key);
+    return()=>window.removeEventListener("keydown",key);
+  },[motion.dismiss,busy]);
+  useEffect(()=>{if(newUpdateId&&latestRef.current)latestRef.current.scrollIntoView({block:"nearest",behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth"});},[newUpdateId,visibleCount]);
   const run=async(action:()=>Promise<void>)=>{setBusy(true);setError("");try{await action();setConfirm(null);}catch(e){setError(e instanceof Error?e.message:"Could not save change.");}finally{setBusy(false);}};
   const deleteItem=(id:string,fn:()=>Promise<void>)=>{if(confirm===id)void run(fn);else setConfirm(id);};
-  return createPortal(<div className="hw-layer" data-no-tab-swipe="true">
-    <div className="hw-backdrop" onClick={()=>!busy&&onClose()}/>
-    <section className="hw-sheet hl-timeline-sheet" role="dialog" aria-modal="true" aria-label="Episode timeline" data-severity={r.severity??"none"}>
-      <div className="hw-grip"/>
-      <header className="hw-head"><div><span className="hw-kicker">{r.ended_on?"Recovered":"Ongoing"} · Day {episodeDay(r.started_on,r.ended_on??today)}</span><h2>{r.name}</h2></div><button className="hw-close" disabled={busy} onClick={onClose} aria-label="Close"><X size={18}/></button></header>
+  const deleteUpdate=useCallback((id:string)=>deleteItem(id,()=>onDeleteUpdate(id)),[confirm,onDeleteUpdate]);
+
+  return createPortal(<div className="hw-layer hl-detail-layer" data-no-tab-swipe="true" data-motion-owned>
+    <div ref={motion.backdrop} className="hw-backdrop" onClick={motion.dismiss}/>
+    <section ref={motion.sheet} className="hw-sheet hl-timeline-sheet" role="dialog" aria-modal="true" aria-label="Episode timeline" data-severity={r.severity??"none"}>
+      <button className="hl-grip" type="button" aria-label="Drag to close" disabled={busy} {...motion.grip} onClick={e=>{if(e.detail===0)motion.dismiss();}}><span/></button>
+      <header className="hw-head"><div><span className="hw-kicker">{r.ended_on?"Recovered":"Ongoing"} · Day {episodeDay(r.started_on,r.ended_on??today)}</span><h2>{r.name}</h2></div><button className="hw-close" disabled={busy} onClick={motion.dismiss} aria-label="Close"><X size={18}/></button></header>
       <div className="hw-body">
         <div className="hl-episode-info"><span>Started <strong>{shortDate(r.started_on)}</strong></span><span>{r.ended_on?<>Recovered <strong>{shortDate(r.ended_on)}</strong></>:<strong>Still ongoing</strong>}</span></div>
         <h3 className="hl-timeline-heading">Timeline <span>{history.length} {history.length===1?"update":"updates"}</span></h3>
-        <ol className="hl-timeline">{history.map((u,i)=><li key={u.id} ref={u.id===newUpdateId?latestRef:undefined} className={u.id===newUpdateId?"hl-timeline-new":""} data-severity={u.severity??"none"}>
-          <div className="hl-timeline-date"><span className="hl-timeline-dot"/>{shortDate(u.update_on)} <span>{i===0?"Started":i===history.length-1?"Latest update":`Update ${i+1}`}</span></div>
-          <div className="hl-update-card">
-            <div className="hl-update-title"><h3>{u.name}</h3>{u.severity&&<span className="hl-sev">{SEVERITY[u.severity].label}</span>}</div>
-            <div className="hl-update-line"><span><Stethoscope size={14}/> Doctor</span><strong>{u.doctor|| (u.doctor_visited===true?"Visited":u.doctor_visited===false?"Not visited":"Not recorded")}</strong></div>
-            {(u.hospital_location||u.consultation_on)&&<p className="hl-update-sub">{[u.hospital_location,shortDate(u.consultation_on)].filter(Boolean).join(" · ")}</p>}
-            <div className="hl-update-line"><span><Pill size={14}/> Medicines</span><strong>{u.health_medications?.length??0}</strong></div>
-            {!!u.health_medications?.length&&<ul className="hl-timeline-meds">{u.health_medications.map((m,j)=><li key={m.id??j}>{m.name}{[medLabel(m),m.dosage,m.frequency,m.reason,m.observations].filter(Boolean).length>0&&<small>{[medLabel(m),m.dosage,m.frequency,m.reason,m.observations].filter(Boolean).join(" · ")}</small>}</li>)}</ul>}
-            {!!u.health_symptoms?.length&&<p className="hl-update-sub">Symptoms: {u.health_symptoms.map(s=>[s.name,s.severity,s.notes].filter(Boolean).join(" · ")).join("; ")}</p>}
-            {u.diagnosis&&<p className="hl-update-sub">Diagnosis: {u.diagnosis}</p>}
-            {u.notes&&<p className="hl-notes">{u.notes}</p>}
-            {u.recovery_days!=null&&<p className="hl-update-sub">Recovery recorded: {u.recovery_days} days</p>}
-            {badge.editable&&<div className="hl-update-actions"><button disabled={busy} onClick={()=>onEdit(u)}><Pencil size={14}/> Edit</button>{i>0&&<button disabled={busy} onClick={()=>deleteItem(u.id,()=>onDeleteUpdate(u.id))}><Trash size={14}/> {confirm===u.id?"Confirm delete":"Delete update"}</button>}</div>}
-          </div>
-        </li>)}</ol>
+        {visibleCount>0&&<ol className="hl-timeline">{history.slice(0,visibleCount).map((u,i)=>
+          <TimelineUpdate key={u.id} u={u} i={i} total={history.length} newUpdate={u.id===newUpdateId} latestRef={latestRef}
+            editable={badge.editable} busy={busy} confirmDelete={confirm===u.id} onEdit={onEdit} onDelete={deleteUpdate}/>
+        )}</ol>}
+        {visibleCount<history.length&&<p className="hl-loading-timeline" role="status">Loading timeline…</p>}
         {recovering&&<div className="hl-recovery-form"><label className="hw-field"><span>End date</span><input type="date" value={end} min={latestUpdate(r).update_on} max={today} onChange={e=>setEnd(e.target.value)}/></label><p className="hw-hint">This closes the entire episode. Its 10-day edit window starts on this date.</p>
           <div className="hw-actions"><button className="hw-back" disabled={busy} onClick={()=>setRecovering(false)}>Cancel</button><button className="hw-next" disabled={busy} onClick={()=>{if(!end||end<latestUpdate(r).update_on||end>today)return setError("Choose an end date between the latest update and today.");void run(async()=>{await onRecover(end);setRecovering(false);});}}>Confirm recovery</button></div></div>}
       </div>
@@ -133,3 +141,27 @@ function HealthDetail({record:r,now,today,newUpdateId,onClose,onContinue,onEdit,
     </section>
   </div>,document.querySelector(".app-shell")??document.body);
 }
+
+
+// Memoized updates: appending the next chunk does not rebuild the medicine
+// lists already committed to the document.
+const TimelineUpdate=memo(function TimelineUpdate({u,i,total,newUpdate,latestRef,editable,busy,confirmDelete,onEdit,onDelete}:{
+  u:HealthUpdateRow;i:number;total:number;newUpdate:boolean;latestRef:React.RefObject<HTMLLIElement|null>;
+  editable:boolean;busy:boolean;confirmDelete:boolean;onEdit:(u:HealthUpdateRow)=>void;onDelete:(id:string)=>void;
+}) {
+  return <li ref={newUpdate?latestRef:undefined} className={newUpdate?"hl-timeline-new":""} data-severity={u.severity??"none"}>
+          <div className="hl-timeline-date"><span className="hl-timeline-dot"/>{shortDate(u.update_on)} <span>{i===0?"Started":i===total-1?"Latest update":`Update ${i+1}`}</span></div>
+          <div className="hl-update-card">
+            <div className="hl-update-title"><h3>{u.name}</h3>{u.severity&&<span className="hl-sev">{SEVERITY[u.severity].label}</span>}</div>
+            <div className="hl-update-line"><span><Stethoscope size={14}/> Doctor</span><strong>{u.doctor|| (u.doctor_visited===true?"Visited":u.doctor_visited===false?"Not visited":"Not recorded")}</strong></div>
+            {(u.hospital_location||u.consultation_on)&&<p className="hl-update-sub">{[u.hospital_location,shortDate(u.consultation_on)].filter(Boolean).join(" · ")}</p>}
+            <div className="hl-update-line"><span><Pill size={14}/> Medicines</span><strong>{u.health_medications?.length??0}</strong></div>
+            {!!u.health_medications?.length&&<ul className="hl-timeline-meds">{u.health_medications.map((m,j)=><li key={m.id??j}>{m.name}{[medLabel(m),m.dosage,m.frequency,m.reason,m.observations].filter(Boolean).length>0&&<small>{[medLabel(m),m.dosage,m.frequency,m.reason,m.observations].filter(Boolean).join(" · ")}</small>}</li>)}</ul>}
+            {!!u.health_symptoms?.length&&<p className="hl-update-sub">Symptoms: {u.health_symptoms.map(s=>[s.name,s.severity,s.notes].filter(Boolean).join(" · ")).join("; ")}</p>}
+            {u.diagnosis&&<p className="hl-update-sub">Diagnosis: {u.diagnosis}</p>}
+            {u.notes&&<p className="hl-notes">{u.notes}</p>}
+            {u.recovery_days!=null&&<p className="hl-update-sub">Recovery recorded: {u.recovery_days} days</p>}
+            {editable&&<div className="hl-update-actions"><button disabled={busy} onClick={()=>onEdit(u)}><Pencil size={14}/> Edit</button>{i>0&&<button disabled={busy} onClick={()=>onDelete(u.id)}><Trash size={14}/> {confirmDelete?"Confirm delete":"Delete update"}</button>}</div>}
+          </div>
+        </li>;
+});

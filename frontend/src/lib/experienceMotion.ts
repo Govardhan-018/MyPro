@@ -13,8 +13,8 @@ export function animateChange(el: HTMLElement | SVGElement, frames: Keyframe[], 
 }
 
 const LISTS = ".habit-bars,.habit-strip,.knowledge-list,.podcast-notes-list,.learning-list,.hl-cards,.agenda-list,.notif-history-list";
-const DETAILS = ".hw-sheet,.hsheet,.event-modal,.mypro-podcast-modal:not(.collapsed),.book-options-modal,.article-reader-modal,.habit-detail,.revision-reading-card";
-const CARDS = ".hl-open,.habit-orb,.habit-bar,.knowledge-group-card,.book-row,.learning-card,.library-card,.knowledge-card";
+const DETAILS = ".hw-sheet:not(.hl-timeline-sheet),.hsheet,.event-modal,.mypro-podcast-modal:not(.collapsed),.book-options-modal,.article-reader-modal,.habit-detail,.revision-reading-card";
+const CARDS = ".habit-orb,.habit-bar,.knowledge-group-card,.book-row,.learning-card,.library-card,.knowledge-card";
 
 /** Only direct list children are measured, and only on DOM additions/removals.
  * Moving real nodes retains focus, selection and event handlers. */
@@ -69,13 +69,15 @@ export function installExperienceMotion() {
   const click = (e: MouseEvent) => {
     const item = (e.target as Element | null)?.closest(CARDS);
     if (item) source = { rect: item.getBoundingClientRect(), at: performance.now() };
+    else source = null;
   };
   const observer = new MutationObserver(records => {
-    for(const record of records){
+    const external = records.filter(record => !(record.target instanceof Element && record.target.closest("[data-motion-owned]")));
+    for(const record of external){
       const el=record.target instanceof HTMLElement?record.target:null;
       if(el?.matches(LISTS))dirty.add(el);
     }
-    if (records.some(r => r.addedNodes.length || r.removedNodes.length) && !frame) frame = requestAnimationFrame(measure);
+    if (external.some(r => r.addedNodes.length || r.removedNodes.length) && !frame) frame = requestAnimationFrame(measure);
   });
   document.addEventListener("click", click, true);
   observer.observe(document.body, { childList: true, subtree: true });
