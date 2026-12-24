@@ -20,6 +20,8 @@ beforeAll(() => {
     SUPABASE_SECRET_KEY: 'sb_secret_xxxxxxxxxxxxxxxxxxxxxxxxxx',
     INTERNAL_SERVICE_TOKEN: 'x'.repeat(40),
     SCHEDULER_ENABLED: 'true',
+    CORS_ORIGINS: 'http://localhost',
+    GROQ_API_KEY: 'test-key-123456',
     PORT: '8787',
   });
 });
@@ -106,7 +108,7 @@ function schedule(over: Row): Row {
 async function makeService(tables: Record<string, Row[]>, over: Partial<Record<string, unknown>> = {}) {
   const { SchedulerService } = await import('../src/scheduler/scheduler.service');
   const db = fakeDb(tables);
-  const push = { send: vi.fn(async () => 'n1'),queueSchedule:vi.fn(async()=>({id:'j1'})),dispatch:vi.fn(async()=>({status:'sent',reason:'accepted'})) };
+  const push = { drain: vi.fn(async () => undefined), send: vi.fn(async () => 'n1'),queueSchedule:vi.fn(async()=>({id:'j1'})),dispatch:vi.fn(async()=>({status:'sent',reason:'accepted'})) };
   const mail = {
     configured: () => true,
     send: vi.fn(async () => ({ ok: true as const, id: 'gm1', from: 'me@gmail.com' })),
@@ -133,6 +135,37 @@ async function makeService(tables: Record<string, Row[]>, over: Partial<Record<s
 
 const runOne = (svc: unknown, row: Row) =>
   (svc as { runOne: (r: Row) => Promise<void> }).runOne(structuredClone(row));
+
+describe('scheduler startup with an unavailable database', () => {
+  it('a missing notification_jobs schema does not fail boot or consume a pending reminder', async () => {
+    const row = schedule({ action_type: 'notify', action_payload: { title: 'Study', body: 'Read' } });
+    const tables = { assistant_schedules: [structuredClone(row)] };
+    const { svc, push } = await makeService(tables);
+    push.drain.mockRejectedValueOnce(new Error("Could not find the table 'public.notification_jobs' in the schema cache"));
+    await expect(svc.onModuleInit()).resolves.toBeUndefined();
+    expect(push.queueSchedule).not.toHaveBeenCalled();
+    expect(push.dispatch).not.toHaveBeenCalled();
+    expect(tables.assistant_schedules[0]).toEqual(row);
+    // A later normal tick recovers automatically; no restart or direct-send fallback.
+    await expect(svc.tick()).resolves.toBeUndefined();
+    expect(push.drain).toHaveBeenCalledTimes(2);
+    expect(push.queueSchedule).toHaveBeenCalledTimes(1);
+    expect(push.dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('a persistent database outage never sends or advances schedules and retries on the next tick', async () => {
+    const row = schedule({ action_type: 'notify', action_payload: { title: 'Study' } });
+    const tables = { assistant_schedules: [structuredClone(row)] };
+    const { svc, push } = await makeService(tables);
+    push.drain.mockRejectedValue(new Error('database unavailable'));
+    await expect(svc.onModuleInit()).resolves.toBeUndefined();
+    await expect(svc.tick()).resolves.toBeUndefined();
+    expect(push.drain).toHaveBeenCalledTimes(2);
+    expect(push.send).not.toHaveBeenCalled();
+    expect(push.queueSchedule).not.toHaveBeenCalled();
+    expect(tables.assistant_schedules[0]).toEqual(row);
+  });
+});
 
 describe('claim before execute', () => {
   it('two ticks racing draft exactly one approval, never send', async () => {

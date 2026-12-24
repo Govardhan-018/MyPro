@@ -54,3 +54,18 @@ describe('durable notification delivery',()=>{
     expect(x.gateway).toHaveBeenCalledTimes(3);expect(JSON.parse((x.gateway.mock.calls as any)[2][1].body).to).toBe('ExponentPushToken[two]');
   });
 });
+
+describe('queue recovery failures',()=>{
+  it('fails closed before querying or dispatching jobs if the durable table is unavailable',async()=>{
+    const failure={data:null,error:{message:"Could not find the table 'public.notification_jobs' in the schema cache"}};
+    const lt=vi.fn(async()=>failure);
+    const select=vi.fn();
+    const from=vi.fn(()=>({update:()=>({eq:()=>({lt})}),select}));
+    const service=new PushService({admin:{from}} as never);
+    const dispatch=vi.spyOn(service,'dispatch');
+    await expect(service.drain()).rejects.toThrow('Notification queue recovery failed');
+    expect(lt).toHaveBeenCalledOnce();
+    expect(select).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+});
