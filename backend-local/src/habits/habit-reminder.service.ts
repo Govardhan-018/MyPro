@@ -148,7 +148,7 @@ export class HabitReminderService {
         p.timezone || 'UTC',
       ]),
     );
-    const zoneOf = (id: string) => zones.get(id) ?? 'UTC';
+    const zoneOf = (id: string) => 'Asia/Kolkata';
 
     // Only habits whose time has arrived need their logs read.
     const ripe = habits.filter((h) => {
@@ -177,18 +177,8 @@ export class HabitReminderService {
 
     let sent = 0;
     for (const nudge of pickNudges(ripe, zoneOf, (id) => byHabit.get(id) ?? [], now)) {
-      // Claim before sending: only the update that moves last_notified_date
-      // to today may send, so an overlapping tick can never double-nudge.
-      const claim = await db
-        .from('habits')
-        .update({ last_notified_date: nudge.today })
-        .eq('id', nudge.habit.id)
-        .or(`last_notified_date.is.null,last_notified_date.neq.${nudge.today}`)
-        .select('id');
-      if (claim.error || !(claim.data ?? []).length) continue;
-
       const text = nudgeText(nudge);
-      await this.push.send(nudge.habit.user_id, {
+      const id=await this.push.send(nudge.habit.user_id, {
         title: text.title,
         body: text.body,
         deeplink: '/habits',
@@ -196,8 +186,8 @@ export class HabitReminderService {
         // For the phone's "Done" button: which habit, and the day it is for
         // (the server refuses any day but today, so a stale tap is harmless).
         data: { habit_id: nudge.habit.id, date: nudge.today },
-      });
-      sent++;
+      },{automatic:true,category:"habit_nudge",key:`habit:${nudge.habit.id}:${nudge.today}`});
+      if(id){await db.from("habits").update({last_notified_date:nudge.today}).eq("id",nudge.habit.id);sent++;}
     }
     if (sent) this.logger.log(`sent ${sent} habit nudge${sent === 1 ? '' : 's'}`);
     return sent;

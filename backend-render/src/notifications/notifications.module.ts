@@ -16,6 +16,7 @@ const registerDevice = z.object({
    * reminder is never shown twice. Needs migration 0022; ignored without it.
    */
   armed_at: z.string().datetime().optional(),
+  armed_occurrences: z.array(z.string().max(200)).max(500).optional(),
 });
 
 @Injectable()
@@ -90,8 +91,8 @@ export class NotificationsService {
     const first = await upsert(input);
     // Before migration 0022 the column does not exist; register without it
     // rather than losing push entirely.
-    if (first.error && input.armed_at && /armed_at/.test(first.error.message)) {
-      const { armed_at: _ignored, ...rest } = input;
+    if (first.error && /armed_at|armed_occurrences/.test(first.error.message)) {
+      const { armed_at: _ignored, armed_occurrences: _occurrences, ...rest } = input;
       return one(await upsert(rest));
     }
     return one(first);

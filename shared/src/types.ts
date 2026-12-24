@@ -120,6 +120,8 @@ export type DisplayBlock =
         url: string;
         publisher?: string;
         published_at?: string;
+        published_at_local?: string;
+        fetched_at_local?: string;
         snippet?: string;
       }[];
     }
@@ -131,6 +133,9 @@ export type DisplayBlock =
         home: string;
         away: string;
         starts_at?: string;
+        starts_at_local?: string;
+        format?: string;
+        source_url?: string;
         /** No confirmed kickoff — never render midnight as a time. */
         time_unknown?: boolean;
         venue?: string;

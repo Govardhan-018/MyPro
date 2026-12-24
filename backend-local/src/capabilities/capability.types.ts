@@ -15,6 +15,7 @@ export type CapabilityCategory =
   | 'calendar'
   | 'tasks'
   | 'memory'
+  | 'habits'
   | 'library'
   | 'knowledge'
   | 'health'

@@ -115,8 +115,8 @@ describe('deviceHoldsLocalCopy (no duplicate reminders)', () => {
   it('a phone that armed before the edit does not (it holds the old time) — push it', () => {
     expect(deviceHoldsLocalCopy('2026-11-23T19:00:00Z', { dueAt: due, scheduleUpdatedAt: edited })).toBe(false);
   });
-  it('outside the 48h armed window, or never armed — push it', () => {
-    expect(deviceHoldsLocalCopy('2026-11-21T07:00:00Z', { dueAt: due, scheduleUpdatedAt: new Date(0) })).toBe(
+  it('outside the seven-day armed window, or never armed — push it', () => {
+    expect(deviceHoldsLocalCopy('2026-11-14T07:00:00Z', { dueAt: due, scheduleUpdatedAt: new Date(0) })).toBe(
       false,
     );
     expect(deviceHoldsLocalCopy(null, { dueAt: due, scheduleUpdatedAt: edited })).toBe(false);

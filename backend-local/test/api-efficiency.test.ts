@@ -245,7 +245,7 @@ describe('normalisation helpers', () => {
     expect(bucketDays(undefined)).toBeUndefined();
   });
 
-  it('keeps undated articles inside any window', () => {
+  it('excludes undated articles from a recent-news window', () => {
     const now = Date.parse('2026-11-29T12:00:00Z');
     const out = withinDays(
       [
@@ -256,7 +256,7 @@ describe('normalisation helpers', () => {
       2,
       now,
     );
-    expect(out.map((s) => s.title)).toEqual(['a', 'c']);
+    expect(out.map((s) => s.title)).toEqual(['a']);
   });
 
   it('rounds a fixtures window to the hour and the day', () => {

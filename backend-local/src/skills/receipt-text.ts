@@ -31,6 +31,18 @@ export function forPeople(error: string): string {
 }
 
 const FAILED: Record<string, string> = {
+  search_library:"Couldn't check your library",
+  search_knowledge:"Couldn't check your knowledge base",
+  list_events:"Couldn't check your calendar",
+  list_tasks:"Couldn't check your tasks",
+  list_habits:"Couldn't check your habits",
+  list_schedules:"Couldn't check your schedules",
+  create_event:"Couldn't add the event",
+  update_event:"Couldn't update the event",
+  create_task:"Couldn't add the task",
+  update_task:"Couldn't update the task",
+  send_notification:"Couldn't deliver the notification",
+  cancel_notifications:"Couldn't cancel the notification",
   get_weather: "Couldn't get the weather",
   news_search: "Couldn't fetch the news",
   web_search: "Couldn't search the web",
@@ -45,5 +57,5 @@ const FAILED: Record<string, string> = {
 
 /** The receipt title when a skill failed. */
 export function failedSummary(skill: string): string {
-  return FAILED[skill] ?? `Couldn't ${skill.replace(/_/g, ' ')}`;
+  return FAILED[skill] ?? 'Could not complete that action';
 }

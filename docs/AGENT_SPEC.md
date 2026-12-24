@@ -361,3 +361,8 @@ In addition to `docs/AI_SYSTEM.md` §19:
    pass each have a failure path that still answers the user.
 6. **New skill → new metadata entry**, or the registry test fails.
 7. **No magic numbers outside `effort.ts`.** A new limit belongs in the budget.
+
+
+## Reliability review branch (2026-12-24)
+
+See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, notification control/delivery and capability changes, safety contract, model/cost assessment, tests and outstanding deployment gates. These changes are proposed; no production migration, merge or deployment has been performed.

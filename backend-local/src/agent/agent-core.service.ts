@@ -1,3 +1,6 @@
+import { notificationCommand } from '../notifications/notification-intent';
+import { localTime } from '../reliability/time';
+import { authorizesWrite, capabilityQuestion, capabilityDescription, explicitlyMutating, requiredActions, requiredReads, prohibited } from '../reliability/intent';
 import { Injectable, Logger } from '@nestjs/common';
 import type { LlmMessage, LlmTool } from '../llm/llm.service';
 import type { AuthUser } from '../common/auth.guard';
@@ -71,28 +74,52 @@ export class AgentCoreService {
     mode: EffortMode;
     /** One line of situational context for the planner (time, timezone). */
     context?: string;
+    now?: Date;
+    requestId?: string;
   }): Promise<AgentRun> {
     const budget = budgetFor(params.mode);
     let modelCalls = 0;
 
     /* ---- 1. what is available, 2. what this needs ---- */
     const available = await this.registry.forUser(params.user);
+    if (capabilityQuestion(params.request)) return {text: capabilityDescription(available), receipts: [], blocks: [], mode: params.mode, plan: null, outcomes: [], capabilities: [], modelCalls: 0};
+    const notification=notificationCommand(params.request,params.now??new Date());
+    if(notification.kind!=='none'){
+      const empty={mode:params.mode,plan:null,outcomes:[],blocks:[],capabilities:[],modelCalls:0};
+      if(notification.kind==='clarify')return {...empty,text:notification.question,receipts:[]};
+      const {kind,...args}=notification;
+      const name=kind==='cancel'?'cancel_notifications':'send_notification';
+      const result=await this.execution.directNotification(params.user,name,args,{conversationId:params.conversationId,timezone:params.timezone,userMessage:params.request,now:params.now,requestId:params.requestId});
+      let text=result.receipt.error??'Could not complete the notification request.';
+      if(!result.isError){
+        const data=JSON.parse(result.content);
+        text=kind==='cancel'?data.reason:data.status==='sent'?'Notification accepted for delivery: '+data.title:
+          (data.reason?.includes('retry')?'Notification recorded, but delivery failed; I will retry. ':'Notification scheduled for '+localTime(data.due_at)+'. ')+data.title;
+      }
+      return {...empty,text,receipts:[result.receipt],capabilities:[name]};
+    }
     const route = await this.router.route({
       text: params.request,
       capabilities: available,
       budget,
-      model: params.model,
+      model: params.model, context: params.context,
     });
     if (route.viaModel) modelCalls += 1;
 
-    const selected = available.filter((c) => route.capabilities.includes(c.name));
-    const tools = this.toolPayload(selected, route.capabilities);
+    const reads = requiredReads(params.request);
+    const actions = requiredActions(params.request);
+    const required = [...reads, ...actions.flat()];
+    const selected = available.filter(c => required.includes(c.name) || route.capabilities.includes(c.name))
+      .filter(c => prohibited(params.request) ? c.name === 'cancel_notifications' || c.permission === 'read' :
+        c.permission === 'read' || authorizesWrite(c.name,params.request));
+    const selectedNames = selected.map(c => c.name);
+    const tools = this.toolPayload(selected, selectedNames);
     const permissions = new Map<string, SideEffect>(selected.map((c) => [c.name, c.permission]));
 
     /* ---- 3. plan, if the request is worth one ---- */
     const decision = decidePlan(params.request, selected, { allowed: budget.plan });
     let plan: AgentPlan | null = null;
-    if (decision.plan) {
+    if (decision.plan || (explicitlyMutating(params.request) && !prohibited(params.request))) {
       plan = await this.planner.plan({
         text: params.request,
         capabilities: selected,
@@ -103,6 +130,7 @@ export class AgentCoreService {
       modelCalls += 1;
     }
 
+    if (plan?.clarification) return {text: plan.clarification, receipts: [], blocks: [], mode: params.mode, plan: null, outcomes: [], capabilities: selectedNames, modelCalls};
     const planId = plan
       ? await this.plans.open({
           user: params.user,
@@ -134,13 +162,14 @@ export class AgentCoreService {
       // The user's own words this turn — the only thing that may pre-approve
       // an outward action (skills/consent.ts). Never model output.
       userMessage: params.request,
+      now: params.now, requestId: params.requestId, required: [...reads.map(r => [r]), ...actions, ...(plan?.steps.filter(s => s.capability !== 'get_now').map(s => [s.capability]) ?? [])],
     });
     modelCalls += run.steps;
 
     /* ---- 5. verify against the receipts ---- */
-    const outcomes = plan && budget.verify ? reconcile(plan, run.receipts) : [];
+    const outcomes = plan ? reconcile(plan, run.receipts) : [];
     const clean = fullyDelivered(outcomes);
-    const needsFinalPass = run.exhausted || !run.text.trim() || (outcomes.length > 0 && !clean);
+    const needsFinalPass = !run.terminal && (run.exhausted || !run.text.trim() || (outcomes.length > 0 && !clean));
 
     let text = run.text;
     if (needsFinalPass) {
@@ -176,6 +205,10 @@ export class AgentCoreService {
       }
     }
 
+    const unfinished=outcomes.filter(o=>o.status==='not_attempted');
+    if(unfinished.length)text+=(text?'\n':'')+'Not completed: '+unfinished.map(o=>o.step.goal).join('; ')+'.';
+    text=text.replace(/(?:^|\n|(?<=\. ))(?:I (?:missed|forgot) (?:grabbing|checking|calling|using|to check)|I (?:used|called) (?:the )?(?:internal |tool|function)|(?:System|Tool) instructions:)[^.!?\n]*[.!?]?\s*/gi,'').trim();
+    if(!text)text='I could not verify a reliable answer this time.';
     if (planId) {
       await this.plans.close({
         user: params.user,
@@ -190,9 +223,9 @@ export class AgentCoreService {
       receipts: run.receipts,
       blocks: run.blocks,
       mode: params.mode,
-      plan,
+      plan: plan && plan.steps.length > 1 && decision.reason==='multi_clause' ? plan : null,
       outcomes,
-      capabilities: route.capabilities,
+      capabilities: selectedNames,
       modelCalls,
     };
   }
@@ -221,7 +254,7 @@ export class AgentCoreService {
       '',
       'Work through all of it in this turn. Use the tools — do not assume a result.',
       'If a step turns out to be unnecessary or impossible, say so in your reply',
-      'rather than leaving it unmentioned.',
+      'only if it affects what the user asked for; never mention internal steps.',
       plan.clarification
         ? `One thing is genuinely unclear: ${plan.clarification} — do what you can, then ask.`
         : '',

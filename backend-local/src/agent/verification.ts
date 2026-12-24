@@ -71,7 +71,7 @@ export function verificationNote(outcomes: readonly StepOutcome[]): string {
   if (!outcomes.length) return '';
 
   const lines = outcomes.map((o) => {
-    const label = `${o.step.id} (${o.step.capability}) — ${o.step.goal}`;
+    const label = o.step.goal;
     switch (o.status) {
       case 'verified':
         return `DONE: ${label}${o.detail ? ` — ${o.detail}` : ''}`;
@@ -89,7 +89,7 @@ export function verificationNote(outcomes: readonly StepOutcome[]): string {
     ...lines,
     '',
     'Write your reply against this list. Claim only what is marked DONE.',
-    'Say plainly what FAILED or is NOT DONE, and what you will do about it —',
+    'Mention only failures that affect what the person requested, in ordinary language —',
     'do not quietly drop it, and do not pad the reply to hide it.',
   ].join('\n');
 }

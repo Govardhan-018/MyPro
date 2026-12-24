@@ -21,12 +21,13 @@ function when(iso?: string, timeKnown = true): string {
   if (Number.isNaN(date.getTime())) return "date to be confirmed";
 
   const day = date.toLocaleDateString(undefined, {
+    timeZone: "Asia/Kolkata",
     weekday: "short",
     day: "numeric",
     month: "short",
   });
   if (!timeKnown) return `${day} · time TBC`;
-  return `${day}, ${date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+  return `${day}, ${date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" })}`;
 }
 
 function published(iso?: string): string | null {
@@ -58,7 +59,8 @@ function SourcesBlock({ block }: { block: Extract<DisplayBlock, { kind: "sources
             <span className="source-title">{item.title}</span>
             <span className="source-meta">
               {item.publisher ?? hostOf(item.url)}
-              {published(item.published_at) && <> · {published(item.published_at)}</>}
+              {(item.published_at_local || published(item.published_at)) && <> · {item.published_at_local ?? published(item.published_at)}</>}
+              {item.fetched_at_local && <> · Checked {item.fetched_at_local}</>}
               <ExternalLink size={11} aria-hidden="true" />
             </span>
           </a>
@@ -89,7 +91,9 @@ function FixturesBlock({ block }: { block: Extract<DisplayBlock, { kind: "fixtur
               {f.home} <i>v</i> {f.away}
             </span>
             <span className="fixture-meta">
-              {when(f.starts_at, !f.time_unknown)}
+              {f.starts_at_local ?? when(f.starts_at, !f.time_unknown)}
+              {f.format && <> · {f.format}</>}
+              {!f.format && <> · Format unverified</>}
               {f.venue && <> · {f.venue}</>}
               {f.score && <> · {f.score}</>}
               {f.status && /^live|postponed|cancel|abandon|suspend/i.test(f.status) && (

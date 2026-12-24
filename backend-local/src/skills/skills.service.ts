@@ -9,8 +9,12 @@ import type { AuthUser } from '../common/auth.guard';
 import { SKILLS } from './definitions';
 import { failedSummary, forPeople } from './receipt-text';
 import type { InvocationReceipt, Skill, SkillContext } from './types';
+import { PushService } from '../notifications/push.service';
+import { Optional } from '@nestjs/common';
 import { RenderMailService } from '../gmail/render-mail.service';
-import { consentCovers } from './consent';
+import { ASSISTANT_ZONE } from '../reliability/time';
+import { blockedSkill, DESTRUCTIVE, classifyFailure, normalizeResult, runRead, runWrite, verifyWrite } from '../reliability/results';
+import { authorizesWrite, notificationRequested, prohibited } from '../reliability/intent';
 
 export interface ToolDefinition {
   name: string;
@@ -97,6 +101,7 @@ export class SkillsService {
     private readonly research: ResearchService,
     private readonly fitness: StravaClientService,
     private readonly mail: RenderMailService,
+    @Optional() private readonly push?: PushService,
   ) {}
 
   /**
@@ -105,8 +110,7 @@ export class SkillsService {
    * asking for something it is not allowed to have.
    */
   async toolsFor(user: AuthUser): Promise<ToolDefinition[]> {
-    const healthOk = await this.hasHealthGrant(user.id);
-    return SKILLS.filter((s) => !s.requiresGrant || (s.requiresGrant === 'health' && healthOk)).map(
+    return SKILLS.filter(s => !blockedSkill(s.name) && !s.requiresGrant).map(
       (s) => ({
         name: s.name,
         description: s.description,
@@ -123,7 +127,7 @@ export class SkillsService {
     user: AuthUser,
     name: string,
     rawArgs: unknown,
-    context: { conversationId?: string; timezone: string; budget?: EffortBudget; userMessage?: string },
+    context: { conversationId?: string; timezone: string; budget?: EffortBudget; userMessage?: string; now?: Date; requestId?: string; approved?: boolean; allowed?: ReadonlySet<string> },
   ): Promise<ExecutionOutcome> {
     const started = Date.now();
     const skill = this.byName.get(name);
@@ -132,6 +136,11 @@ export class SkillsService {
       return this.failure(user, name, 'read', {}, `Unknown skill "${name}"`, context, 0);
     }
 
+    if (context.allowed && !context.allowed.has(name)) return this.failure(user,name,skill.sideEffect,{},'Not authorized for this request',context,0);
+    const properties = TOOL_SCHEMAS.get(name)?.properties as Record<string, unknown> | undefined;
+    if (rawArgs && typeof rawArgs === 'object' && properties && Object.keys(rawArgs).some(k => !(k in properties))) {
+      return this.failure(user, name, skill.sideEffect, {}, 'Invalid arguments: unknown field', context, 0);
+    }
     const parsed = skill.schema.safeParse(rawArgs ?? {});
     if (!parsed.success) {
       const detail = parsed.error.issues
@@ -149,128 +158,35 @@ export class SkillsService {
     }
     const args = parsed.data as Record<string, unknown>;
 
-    // Grants are re-checked at call time, not just at tool-listing time.
-    if (skill.requiresGrant === 'health' && !(await this.hasHealthGrant(user.id))) {
-      const receipt = await this.record(user, skill, args, {
-        status: 'denied',
-        error: 'no active health grant',
-        context,
-        durationMs: Date.now() - started,
-        summary: 'Health access is not granted',
-      });
-      return {
-        content: 'Denied: the user has not granted health access. Ask them to enable it.',
-        isError: true,
-        receipt,
-      };
+    if (blockedSkill(name) || skill.requiresGrant) {
+      return this.failure(user,name,skill.sideEffect,args,'Private health and fitness data are off-limits',context,0);
     }
-
-    // Outward actions never run on the model's say-so.
-    if (skill.sideEffect === 'outward') {
+    if (!context.approved && skill.sideEffect !== 'read' && context.userMessage !== undefined &&
+        !authorizesWrite(name,context.userMessage)) {
+      return this.failure(user,name,skill.sideEffect,args,'Action was not requested',context,0);
+    }
+    if (context.userMessage && prohibited(context.userMessage) && skill.sideEffect !== 'read' && name !== 'cancel_notifications') {
+      return this.failure(user,name,skill.sideEffect,args,'Action blocked by your instruction not to send',context,0);
+    }
+    if(name==='create_schedule'&&args.action_type==='notify'&&!notificationRequested(context.userMessage??''))return this.failure(user,name,skill.sideEffect,args,'Notification was not requested',context,0);
+    if (name === 'send_notification' && !notificationRequested(context.userMessage ?? '')) {
+      return this.failure(user,name,skill.sideEffect,args,'Notification was not requested',context,0);
+    }
+    if ((name === 'remember' || name === 'open_thread') && /health|medical|medication|symptom|diagnos|strava|fitness/i.test(JSON.stringify(args))) {
+      return this.failure(user,name,skill.sideEffect,args,'Private health data are off-limits',context,0);
+    }
+    // Email content and irreversible changes always need a separate user approval.
+    if (skill.sideEffect === 'outward' || (DESTRUCTIVE(name,args) && !context.approved)) {
       const summary = this.summarise(skill, args, null);
-
-      // …but the user can approve in the same breath: "email x@y.com …, send
-      // it directly". Read from the user's own message only, and only when it
-      // names this exact recipient (skills/consent.ts).
-      if (skill.name === 'send_email' && consentCovers(context.userMessage, String(args.to ?? ''))) {
-        const sent = await this.mail.send({
-          userId: user.id,
-          to: String(args.to),
-          subject: String(args.subject ?? ''),
-          body: String(args.body ?? ''),
-        });
-        if (sent.ok) {
-          const receipt = await this.record(user, skill, args, {
-            status: 'success',
-            result: { sent: true, id: sent.id, from: sent.from, approval: 'in your message' },
-            context,
-            durationMs: Date.now() - started,
-            summary: `Sent to ${String(args.to)} (approved in your message)`,
-          });
-          await this.supabase.admin.from('pending_actions').insert({
-            user_id: user.id,
-            invocation_id: receipt.id,
-            skill: skill.name,
-            args,
-            summary,
-            state: 'approved',
-            resolved_at: new Date().toISOString(),
-            result: `Sent from ${sent.from || 'your mailbox'} (Gmail id ${sent.id}) — approved in your message.`,
-          });
-          await this.audit.record({
-            userId: user.id,
-            actor: 'assistant',
-            action: 'email.send',
-            targetType: 'skill_invocation',
-            targetId: receipt.id,
-            detail: { to: args.to, approval: 'message' },
-          });
-          return {
-            content: `Sent — the email to ${String(args.to)} went out from ${sent.from || 'their mailbox'} (the user approved sending in their message).`,
-            isError: false,
-            receipt,
-          };
-        }
-        if (sent.ambiguous) {
-          const receipt = await this.record(user, skill, args, {
-            status: 'failed',
-            error: sent.reason,
-            context,
-            durationMs: Date.now() - started,
-            summary: `Unclear whether the email to ${String(args.to)} was sent`,
-          });
-          return {
-            content: `It is unclear whether it was sent: ${sent.reason} Tell the user to check their Sent folder before trying again.`,
-            isError: true,
-            receipt,
-          };
-        }
-        // Certainly not sent: fall through to the approval card, with the
-        // reason, so the user can fix it (reconnect, edit) and press Send.
-        const receipt = await this.record(user, skill, args, {
-          status: 'needs_approval',
-          error: sent.reason,
-          context,
-          durationMs: Date.now() - started,
-          summary,
-        });
-        await this.supabase.admin.from('pending_actions').insert({
-          user_id: user.id,
-          invocation_id: receipt.id,
-          skill: skill.name,
-          args,
-          summary,
-          result: `Not sent: ${sent.reason}`,
-        });
-        return {
-          content:
-            `NOT sent: ${sent.reason}. It is waiting in the approvals list so the user can fix it and send. ` +
-            `Tell them plainly.`,
-          isError: true,
-          receipt,
-        };
-      }
-
       const receipt = await this.record(user, skill, args, {
-        status: 'needs_approval',
-        context,
-        durationMs: Date.now() - started,
-        summary,
+        status: 'needs_approval', context, durationMs: Date.now() - started, summary,
       });
-      await this.supabase.admin.from('pending_actions').insert({
-        user_id: user.id,
-        invocation_id: receipt.id,
-        skill: skill.name,
-        args,
-        summary,
+      const queued = await this.supabase.admin.from('pending_actions').insert({
+        user_id: user.id, invocation_id: receipt.id === 'unrecorded' ? null : receipt.id,
+        skill: skill.name, args, summary,
       });
-      return {
-        content:
-          `Queued for approval — NOT done yet. The user must approve "${summary}" before it happens. ` +
-          `Tell them plainly that it is waiting on them.`,
-        isError: false,
-        receipt,
-      };
+      if (queued.error) return this.failure(user, name, skill.sideEffect,args,'Could not queue approval',context,Date.now()-started);
+      return { content: 'Waiting for your approval. Nothing has been sent or removed.', isError: false, receipt };
     }
 
     try {
@@ -278,15 +194,18 @@ export class SkillsService {
         user,
         db: this.supabase.forUser(user.token),
         admin: this.supabase.admin,
-        now: new Date(),
-        timezone: context.timezone,
+        now: context.now ?? new Date(),
+        timezone: ASSISTANT_ZONE,
         research: this.research,
         fitness: this.fitness,
         mail: this.mail,
         budget: context.budget,
         userMessage: context.userMessage,
+        push:this.push, requestId:context.requestId,
       };
-      const result = await skill.run(parsed.data, ctx);
+      const raw = skill.sideEffect === 'read' ? await runRead(() => skill.run(parsed.data, ctx)) : await runWrite(()=>skill.run(parsed.data,ctx));
+      const result = normalizeResult(name, raw);
+      if (skill.sideEffect === 'write') await verifyWrite(name, args, raw, ctx);
       const receipt = await this.record(user, skill, args, {
         status: 'success',
         result,
@@ -294,7 +213,7 @@ export class SkillsService {
         durationMs: Date.now() - started,
         summary: this.summarise(skill, args, result),
       });
-      return { content: JSON.stringify(result ?? { ok: true }), isError: false, receipt };
+      return { content: JSON.stringify(result), isError: false, receipt };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.warn(`skill ${name} failed: ${message}`);
@@ -312,25 +231,13 @@ export class SkillsService {
 
   // ---- helpers ----------------------------------------------------------
 
-  private async hasHealthGrant(userId: string): Promise<boolean> {
-    const { data } = await this.supabase.admin
-      .from('health_access_grants')
-      .select('id')
-      .eq('user_id', userId)
-      .eq('grantee', 'assistant')
-      .is('revoked_at', null)
-      .gt('expires_at', new Date().toISOString())
-      .limit(1);
-    return Boolean(data?.length);
-  }
-
   private async failure(
     user: AuthUser,
     name: string,
     sideEffect: Skill['sideEffect'],
     args: Record<string, unknown>,
     error: string,
-    context: { conversationId?: string },
+    context: { conversationId?: string; requestId?: string },
     durationMs: number,
   ): Promise<ExecutionOutcome> {
     // The model gets the whole message (it steers what it says next); the
@@ -354,7 +261,7 @@ export class SkillsService {
       error?: string;
       summary: string;
       durationMs: number;
-      context: { conversationId?: string };
+      context: { conversationId?: string; requestId?: string };
     },
   ): Promise<InvocationReceipt> {
     const row = {
@@ -367,13 +274,14 @@ export class SkillsService {
       status: opts.status,
       error: opts.error ?? null,
       duration_ms: opts.durationMs,
+      ...(opts.context.requestId ? { request_id: opts.context.requestId, failure_category: opts.error ? classifyFailure(opts.error) : null } : {}),
     };
 
-    const { data, error } = await this.supabase.admin
-      .from('skill_invocations')
-      .insert(row)
-      .select('id')
-      .single();
+    let { data, error } = await this.supabase.admin.from('skill_invocations').insert(row).select('id').single();
+    if (error && /request_id|failure_category/.test(error.message)) {
+      const { request_id: _r, failure_category: _f, ...legacy } = row;
+      ({ data, error } = await this.supabase.admin.from('skill_invocations').insert(legacy).select('id').single());
+    }
 
     if (error) this.logger.error(`receipt write failed: ${error.message}`);
 
@@ -412,7 +320,7 @@ export class SkillsService {
       case 'update_event':
         return `Updated "${title ?? 'event'}"`;
       case 'delete_event':
-        return 'Deleted an event';
+        return 'Delete event (confirmation required)';
       case 'create_task':
         return `Added task "${title ?? ''}"`.trim();
       case 'update_task':
@@ -426,11 +334,15 @@ export class SkillsService {
       case 'save_note':
         return 'Saved a note';
       case 'send_notification':
-        return `Notified: "${title ?? ''}"`.trim();
+        return pick(result,'status') === 'scheduled' ? `Scheduled notification: ${title ?? ''}` : `Notification: ${title ?? ''}`;
+      case 'cancel_notifications':
+        return 'Stopped the matching future notifications';
+      case 'complete_habit': return 'Marked '+(title??'habit')+' complete today';
+      case 'update_schedule': return (args.enabled?'Resumed ':'Paused ')+(title??'schedule');
       case 'create_schedule':
         return `Created schedule "${title ?? ''}"`.trim();
       case 'delete_schedule':
-        return 'Removed a schedule';
+        return 'Remove schedule (confirmation required)';
       case 'web_search':
         return `Searched the web for "${pick(args, 'query') ?? ''}"`.trim();
       case 'news_search':
@@ -456,7 +368,7 @@ export class SkillsService {
       case 'send_email':
         return `Send email to ${pick(args, 'to') ?? 'recipient'} — "${pick(args, 'subject') ?? ''}"`;
       default:
-        return skill.name.replace(/_/g, ' ');
+        return 'Completed the requested lookup or action';
     }
   }
 }

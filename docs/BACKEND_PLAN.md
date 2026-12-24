@@ -858,3 +858,8 @@ The questions this document originally ended with, and how they were answered:
 ---
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+
+## Reliability review branch (2026-12-24)
+
+See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, notification control/delivery and capability changes, safety contract, model/cost assessment, tests and outstanding deployment gates. These changes are proposed; no production migration, merge or deployment has been performed.

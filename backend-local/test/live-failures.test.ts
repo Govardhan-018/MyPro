@@ -236,6 +236,6 @@ describe('receipt cards speak to people, not to the model', () => {
 
   it('titles a failed receipt in plain words', () => {
     expect(failedSummary('get_weather')).toBe("Couldn't get the weather");
-    expect(failedSummary('create_event')).toBe("Couldn't create event");
+    expect(failedSummary('create_event')).toBe("Couldn't add the event");
   });
 });

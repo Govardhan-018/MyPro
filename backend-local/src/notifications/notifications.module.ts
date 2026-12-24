@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { NotificationPreferencesController } from './preferences.controller';
 import { PushService } from './push.service';
 
 /**
@@ -7,6 +8,7 @@ import { PushService } from './push.service';
  * actually runs.
  */
 @Module({
+  controllers:[NotificationPreferencesController],
   providers: [PushService],
   exports: [PushService],
 })

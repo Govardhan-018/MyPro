@@ -60,6 +60,7 @@ function fakeDb(tables: Record<string, Row[]>) {
       in: () => b,
       gte: () => b,
       lte: () => b,
+      lt: () => b,
       order: () => b,
       limit: () => b,
       maybeSingle: async () => {
@@ -105,7 +106,7 @@ function schedule(over: Row): Row {
 async function makeService(tables: Record<string, Row[]>, over: Partial<Record<string, unknown>> = {}) {
   const { SchedulerService } = await import('../src/scheduler/scheduler.service');
   const db = fakeDb(tables);
-  const push = { send: vi.fn(async () => 'n1') };
+  const push = { send: vi.fn(async () => 'n1'),queueSchedule:vi.fn(async()=>({id:'j1'})),dispatch:vi.fn(async()=>({status:'sent',reason:'accepted'})) };
   const mail = {
     configured: () => true,
     send: vi.fn(async () => ({ ok: true as const, id: 'gm1', from: 'me@gmail.com' })),
@@ -134,7 +135,7 @@ const runOne = (svc: unknown, row: Row) =>
   (svc as { runOne: (r: Row) => Promise<void> }).runOne(structuredClone(row));
 
 describe('claim before execute', () => {
-  it('two ticks racing on the same due email send it exactly once', async () => {
+  it('two ticks racing draft exactly one approval, never send', async () => {
     const row = schedule({ action_type: 'email', action_payload: { to: 'bob@example.com', prompt: 'thank Bob' } });
     const tables = {
       assistant_schedules: [structuredClone(row)],
@@ -142,7 +143,8 @@ describe('claim before execute', () => {
     };
     const { svc, mail } = await makeService(tables);
     await Promise.all([runOne(svc, row), runOne(svc, row)]);
-    expect(mail.send).toHaveBeenCalledTimes(1);
+    expect(mail.send).not.toHaveBeenCalled();
+    expect((tables as any).pending_actions).toHaveLength(1);
     expect(tables.assistant_schedules[0].enabled).toBe(false); // a one-off is done
   });
 });
@@ -179,7 +181,7 @@ describe('AI message', () => {
 describe('email', () => {
   const payload = { to: 'bob@example.com', prompt: 'thank Bob for lunch' };
 
-  it('writes the email with the AI and sends it from the connected Gmail', async () => {
+  it('writes the email with AI and parks it for approval', async () => {
     const row = schedule({ action_type: 'email', action_payload: payload });
     const tables = {
       assistant_schedules: [structuredClone(row)],
@@ -188,43 +190,28 @@ describe('email', () => {
     };
     const { svc, mail } = await makeService(tables);
     await runOne(svc, row);
-    expect(mail.send).toHaveBeenCalledWith(
-      expect.objectContaining({ to: 'bob@example.com', subject: 'Thanks', body: 'Hi Bob, thank you.' }),
-    );
-    expect(tables.schedule_runs[0]).toMatchObject({ status: 'success' });
+    expect(mail.send).not.toHaveBeenCalled();
+    expect((tables as any).pending_actions[0].args).toMatchObject({to:'bob@example.com',subject:'Thanks',body:'Hi Bob, thank you.'});
+    expect(tables.schedule_runs[0]).toMatchObject({status:'pending_confirmation'});
   });
 
-  it('a send that certainly never reached the mail service is retried', async () => {
-    const row = schedule({ action_type: 'email', action_payload: payload });
-    const tables = {
-      assistant_schedules: [structuredClone(row)],
-      gmail_accounts: [{ id: 'g1', user_id: 'u1', email: 'me@gmail.com', scopes: SEND }],
-      schedule_runs: [] as Row[],
-    };
-    const { svc } = await makeService(tables, {
-      mail: { send: vi.fn(async () => ({ ok: false, reason: 'waking up', retryable: true })) },
-    });
-    await runOne(svc, row);
-    expect(tables.schedule_runs[0]).toMatchObject({ status: 'retrying' });
-    expect(tables.assistant_schedules[0].enabled).toBe(true);
+  it('a draft model outage retries without sending mail',async()=>{
+    const row=schedule({action_type:'email',action_payload:payload});
+    const tables={assistant_schedules:[structuredClone(row)],gmail_accounts:[{id:'g1',user_id:'u1',email:'me@gmail.com',scopes:SEND}],schedule_runs:[] as Row[]};
+    const {svc,mail,llm}=await makeService(tables);
+    llm.generate.mockRejectedValueOnce(new Error('model unavailable'));
+    await runOne(svc,row);
+    expect(mail.send).not.toHaveBeenCalled();
+    expect(tables.schedule_runs[0]).toMatchObject({status:'retrying'});
   });
-
-  it('a timeout (may have sent) is not retried — no duplicate email', async () => {
-    const row = schedule({ action_type: 'email', action_payload: payload });
-    const tables = {
-      assistant_schedules: [structuredClone(row)],
-      gmail_accounts: [{ id: 'g1', user_id: 'u1', email: 'me@gmail.com', scopes: SEND }],
-      schedule_runs: [] as Row[],
-    };
-    const { svc, push } = await makeService(tables, {
-      mail: { send: vi.fn(async () => ({ ok: false, reason: 'timeout', retryable: false })) },
-    });
-    await runOne(svc, row);
-    expect(tables.schedule_runs[0]).toMatchObject({ status: 'failed' });
-    expect(tables.assistant_schedules[0].enabled).toBe(false);
-    expect(push.send).toHaveBeenCalledWith('u1', expect.objectContaining({ title: expect.stringMatching(/failed/) }));
+  it('legacy direct-send flag cannot bypass approval even when gateway would time out',async()=>{
+    const row=schedule({action_type:'email',action_payload:payload,requires_confirmation:false});
+    const tables={assistant_schedules:[structuredClone(row)],gmail_accounts:[{id:'g1',user_id:'u1',email:'me@gmail.com',scopes:SEND}],schedule_runs:[] as Row[]};
+    const {svc,mail}=await makeService(tables,{mail:{send:vi.fn(async()=>({ok:false,reason:'timeout',retryable:false}))}});
+    await runOne(svc,row);
+    expect(mail.send).not.toHaveBeenCalled();
+    expect(tables.schedule_runs[0]).toMatchObject({status:'pending_confirmation'});
   });
-
   it('with no send-capable mailbox it fails clearly and does not retry', async () => {
     const row = schedule({ action_type: 'email', action_payload: payload });
     const tables = {
@@ -261,9 +248,7 @@ describe('remind me', () => {
     const tables = { assistant_schedules: [structuredClone(row)], schedule_runs: [] as Row[] };
     const { svc, push } = await makeService(tables);
     await runOne(svc, row);
-    expect(push.send).toHaveBeenCalledWith(
-      'u1',
-      expect.objectContaining({ title: 'Stretch', body: 'Two minutes', localCopy: expect.any(Object) }),
-    );
+    expect(push.queueSchedule).toHaveBeenCalledWith(expect.objectContaining({id:'s1'}),null,expect.objectContaining({title:'Stretch',body:'Two minutes'}));
+    expect(push.dispatch).toHaveBeenCalledWith('j1');
   });
 });

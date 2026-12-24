@@ -1,8 +1,9 @@
+import { DateTime } from 'luxon';
 import { z } from 'zod';
 import { languageCode } from '../research/languages';
 import { defineSkill, type Skill, type SkillContext } from './types';
 import { computeNextRun } from '../schedules/recurrence';
-import { consentCovers } from './consent';
+import { isInstant, localDayWindow, localTime } from '../reliability/time';
 
 /**
  * Every capability the companion has. These mirror the features of the web
@@ -12,7 +13,7 @@ import { consentCovers } from './consent';
  * Results are kept deliberately small — the model has to read them.
  */
 
-const iso = z.string().describe('ISO-8601 timestamp, e.g. 2026-05-04T09:00:00Z');
+const iso = z.string().refine(isInstant, 'Provide a valid ISO timestamp with timezone offset').describe('ISO-8601 timestamp, e.g. 2026-05-04T09:00:00Z');
 
 /** Supabase errors become plain throws so the executor can record them. */
 function check<T>(res: { data: T | null; error: { message: string } | null }): T {
@@ -52,7 +53,7 @@ const getNow = defineSkill({
     return {
       iso: ctx.now.toISOString(),
       timezone: ctx.timezone,
-      local: ctx.now.toLocaleString('en-GB', { timeZone: ctx.timezone }),
+      local: localTime(ctx.now),
     };
   },
 });
@@ -68,21 +69,32 @@ const listEvents = defineSkill({
     'time, or see whether something is already booked.',
   sideEffect: 'read',
   schema: z.object({
-    from: iso.optional().describe('defaults to now'),
+    from: iso.optional().describe('defaults to the start of today in IST'),
     to: iso.optional().describe('defaults to 7 days ahead'),
   }),
   async run(args, ctx) {
-    const from = args.from ?? ctx.now.toISOString();
-    const to = args.to ?? new Date(ctx.now.getTime() + 7 * 864e5).toISOString();
-    return check(
-      await ctx.db
-        .from('calendar_events')
-        .select('id, title, starts_at, ends_at, all_day, location')
-        .gte('starts_at', from)
-        .lte('starts_at', to)
-        .order('starts_at')
-        .limit(100),
-    );
+    const question=ctx.userMessage??'';
+    const day=/\btomorrow\b/i.test(question)?localDayWindow(ctx.now,1):/\btoday\b/i.test(question)?localDayWindow(ctx.now):undefined;
+    const from=day?.from??args.from??localDayWindow(ctx.now).from;
+    const to=day?.to??args.to??localDayWindow(ctx.now,7).to;
+    if(Date.parse(to)<=Date.parse(from))throw new Error('Invalid date range');
+    const [events,schedules,jobs]=await Promise.all([
+      ctx.db.from('calendar_events').select('id,title,starts_at,ends_at,all_day,location').lt('starts_at',to).or('ends_at.gt.'+from+',and(ends_at.is.null,starts_at.gte.'+from+')').order('starts_at').limit(100),
+      ctx.db.from('assistant_schedules').select('id,name,run_at,next_run_at,recurrence,time_of_day,day_of_month,cron_expr,timezone,assistant_schedule_days(day_of_week)').eq('enabled',true).eq('action_type','notify').lt('next_run_at',to).limit(100),
+      ctx.db.from('notification_jobs').select('id,payload,due_at').eq('status','scheduled').gte('due_at',from).lt('due_at',to).limit(100),
+    ]);
+    const es=check(events)??[],ss=check(schedules)??[],js=check(jobs)??[];
+    const reminders:Record<string,unknown>[]=[];
+    for(const sch of ss){
+      let at=new Date(sch.next_run_at);
+      for(let n=0;n<100&&at.getTime()<Date.parse(to);n++){
+        if(at.getTime()>=Date.parse(from))reminders.push({id:sch.id,title:sch.name,starts_at:at.toISOString(),kind:'reminder'});
+        const next=computeNextRun({...sch,days:(sch.assistant_schedule_days??[]).map((d:{day_of_week:number})=>d.day_of_week)},new Date(at.getTime()+1000));
+        if(!next||next<=at)break;at=next;
+      }
+    }
+    return [...es,...reminders,...js.map(j=>({id:j.id,title:j.payload.title,starts_at:j.due_at,kind:'reminder'}))].sort((a,b)=>Date.parse(String(a.starts_at))-Date.parse(String(b.starts_at)));
+
   },
 });
 
@@ -139,7 +151,8 @@ const deleteEvent = defineSkill({
   sideEffect: 'write',
   schema: z.object({ id: z.string().uuid() }),
   async run({ id }, ctx) {
-    check(await ctx.db.from('calendar_events').delete().eq('id', id).select('id'));
+    const rows = check(await ctx.db.from('calendar_events').delete().eq('id', id).select('id'));
+    if (!rows?.length) throw new Error('Event not found');
     return { deleted: id };
   },
 });
@@ -262,7 +275,8 @@ const forget = defineSkill({
   sideEffect: 'write',
   schema: z.object({ key: z.string().min(1).max(80) }),
   async run(args, ctx) {
-    check(await ctx.db.from('assistant_memory').delete().eq('key', args.key).select('key'));
+    const rows = check(await ctx.db.from('assistant_memory').delete().eq('key', args.key).select('key'));
+    if (!rows?.length) throw new Error('Fact not found');
     return { forgotten: args.key };
   },
 });
@@ -349,26 +363,12 @@ const closeThread = defineSkill({
 /* ------------------------------------------------------------------ */
 
 const searchLibrary = defineSkill({
-  name: 'search_library',
-  description:
-    'Search the personal library — books, podcasts, articles and notes. ' +
-    'Use for "that book about X" or "what am I reading".',
-  sideEffect: 'read',
-  schema: z.object({
-    query: z.string().max(200).optional(),
-    type: z.enum(['book', 'podcast', 'article', 'note']).optional(),
-    status: z.enum(['in_progress', 'completed', 'want', 'favorite']).optional(),
-  }),
-  async run(args, ctx) {
-    let q = ctx.db
-      .from('library_items')
-      .select('id, type, title, creator, status, progress, accessed_at')
-      .order('accessed_at', { ascending: false, nullsFirst: false })
-      .limit(40);
-    if (args.type) q = q.eq('type', args.type);
-    if (args.status) q = q.eq('status', args.status);
-    if (args.query) q = q.or(orIlike(args.query, ['title', 'creator']));
-    return check(await q);
+  name:'search_library',description:'Find synced books, podcasts, articles and notes by partial title or creator. For what to read today, use reading=true, which matches Today even if status is stale.',
+  sideEffect:'read',schema:z.object({query:z.string().max(200).optional(),type:z.enum(['book','podcast','article','note']).optional(),status:z.enum(['in_progress','completed','want','favorite']).optional(),reading:z.boolean().optional()}),
+  async run(args,ctx){
+    const reading=args.reading===true||args.status==='in_progress'||/\b(?:what|which)\b.*\b(?:should i read|am i reading|book.*read today|book.*continue|read next)\b/i.test(ctx.userMessage??'');
+    const readingQuestion=/\b(?:what|which)\b.*\b(?:should i read|am i reading|book.*read today|book.*continue|read next)\b/i.test(ctx.userMessage??'');
+    return check(await ctx.db.rpc('assistant_search_library',{p_query:readingQuestion?null:args.query?.trim()||null,p_type:args.type??null,p_status:reading?null:args.status??null,p_reading:reading}));
   },
 });
 
@@ -424,28 +424,9 @@ const updateReadingProgress = defineSkill({
 /* ------------------------------------------------------------------ */
 
 const searchKnowledge = defineSkill({
-  name: 'search_knowledge',
-  description:
-    'Search saved notes, highlights, quotes, summaries and questions across ' +
-    'everything the user has read. Use for "what did I write about X".',
-  sideEffect: 'read',
-  schema: z.object({
-    query: z.string().max(200).optional(),
-    kind: z.enum(['note', 'quote', 'summary', 'question', 'highlight']).optional(),
-    limit: z.number().int().min(1).max(50).optional(),
-  }),
-  async run(args, ctx) {
-    let q = ctx.db
-      .from('annotations')
-      .select('id, kind, page, chapter, title, body, anchor_text, created_at, library_items(title)')
-      .order('created_at', { ascending: false })
-      .limit(args.limit ?? 20);
-    if (args.kind) q = q.eq('kind', args.kind);
-    if (args.query) {
-      q = q.or(orIlike(args.query, ['title', 'body', 'anchor_text']));
-    }
-    return check(await q);
-  },
+  name:'search_knowledge',description:'Find saved notes, highlights, quotes, summaries and questions, including partial words, misspellings and the source book title.',
+  sideEffect:'read',schema:z.object({query:z.string().max(200).optional(),kind:z.enum(['note','quote','summary','question','highlight']).optional(),limit:z.number().int().min(1).max(50).optional()}),
+  async run(args,ctx){return check(await ctx.db.rpc('assistant_search_knowledge',{p_query:args.query?.trim()||null,p_kind:args.kind??null,p_limit:args.limit??20}));},
 });
 
 const saveNote = defineSkill({
@@ -540,23 +521,35 @@ const listHealthRecords = defineSkill({
 
 const sendNotification = defineSkill({
   name: 'send_notification',
-  description:
-    'Send the user a notification on their devices. Use for things worth ' +
-    'interrupting them for, not for ordinary chat replies.',
+  description: 'Send or schedule the exact notification explicitly requested by the user. Never use for ordinary replies.',
   sideEffect: 'write',
-  schema: z.object({
-    title: z.string().min(1).max(120),
-    body: z.string().max(500).optional(),
-  }),
-  async run(args, ctx) {
-    return check(
-      await ctx.db
-        .from('notifications')
-        .insert({ user_id: ctx.user.id, title: args.title, body: args.body, kind: 'assistant' })
-        .select('id, title, body')
-        .single(),
-    );
+  schema: z.object({ title:z.string().min(1).max(120),body:z.string().max(500),run_at:iso,recurrence:z.enum(['daily']).optional() }),
+  async run(args,ctx){
+    if(!ctx.push)throw new Error('Notification service unavailable');
+    const due=new Date(args.run_at);
+    if(due.getTime()<ctx.now.getTime()-5000)throw new Error('The notification time has already passed');
+    if(args.recurrence==='daily'){
+      const time=DateTime.fromJSDate(due,{zone:ctx.timezone}).toFormat('HH:mm:ss');
+      const row=check(await ctx.db.from('assistant_schedules').insert({user_id:ctx.user.id,name:args.title,
+        action_type:'notify',action_payload:{title:args.title,body:args.body},recurrence:'daily',time_of_day:time,
+        timezone:ctx.timezone,next_run_at:due.toISOString()}).select('id').single()) as {id:string}|null;
+      if(!row)throw new Error('Could not create daily reminder');
+      const verified=check(await ctx.db.from('assistant_schedules').select('id,enabled,next_run_at').eq('id',row.id).single()) as {enabled:boolean;next_run_at:string}|null;
+      if(!verified?.enabled||Date.parse(verified.next_run_at)!==due.getTime())throw new Error('Could not verify daily reminder');
+      return {id:row.id,status:'scheduled',due_at:due.toISOString(),title:args.title,reason:'Daily reminder scheduled'};
+    }
+    const job=await ctx.push.enqueue(ctx.user.id,{title:args.title,body:args.body,kind:'reminder',deeplink:'/schedules'},due,
+      {key:ctx.requestId??('explicit:'+args.run_at+':'+args.title),category:'reminder'});
+    const result=due<=ctx.now ? await ctx.push.dispatch(job.id):job;
+    if(!result)throw new Error('Notification outcome unavailable');
+    if(['failed','uncertain','cancelled','suppressed'].includes(result.status))throw new Error(result.reason??'Notification not delivered');
+    return {id:result.id,status:result.status,due_at:result.due_at,title:args.title,reason:result.reason};
   },
+});
+const cancelNotifications = defineSkill({
+  name:'cancel_notifications',description:'Stop explicitly identified future notifications or all notifications; never delete records.',
+  sideEffect:'write',schema:z.object({target:z.string().min(1).max(500)}),
+  async run({target},ctx){if(!ctx.push)throw new Error('Notification service unavailable');return ctx.push.cancel(ctx.user.id,target);},
 });
 
 /* ------------------------------------------------------------------ */
@@ -564,18 +557,47 @@ const sendNotification = defineSkill({
 /* ------------------------------------------------------------------ */
 
 const listSchedules = defineSkill({
-  name: 'list_schedules',
-  description: 'The recurring things the companion does — briefs, reminders, reports.',
-  sideEffect: 'read',
-  schema: z.object({}),
-  async run(_args, ctx) {
-    return check(
-      await ctx.db
-        .from('assistant_schedules')
-        .select('id, name, action_type, recurrence, time_of_day, next_run_at, enabled')
-        .order('next_run_at', { ascending: true, nullsFirst: false })
-        .limit(50),
-    );
+  name:'list_schedules',description:'List active and paused schedules, their next run, and queued explicit notifications.',
+  sideEffect:'read',schema:z.object({}),
+  async run(_args,ctx){
+    const [s,j]=await Promise.all([ctx.db.from('assistant_schedules').select('id,name,action_type,recurrence,time_of_day,timezone,next_run_at,enabled').order('next_run_at',{ascending:true,nullsFirst:false}).limit(100),
+      ctx.db.from('notification_jobs').select('id,payload,due_at,status,reason').eq('status','scheduled').order('due_at').limit(100)]);
+    return [...(check(s)??[]),...(check(j)??[]).map(r=>({id:r.id,name:r.payload.title,action_type:'notify',recurrence:'once',next_run_at:r.due_at,enabled:true,status:r.status}))];
+  },
+});
+const updateSchedule=defineSkill({
+  name:'update_schedule',description:'Pause or resume an existing schedule by ID after checking it. Does not delete it.',
+  sideEffect:'write',schema:z.object({id:z.string().uuid(),enabled:z.boolean()}),
+  async run({id,enabled},ctx){
+    const r=check(await ctx.db.from('assistant_schedules').select('*,assistant_schedule_days(day_of_week)').eq('id',id).single()) as any;
+    if(!r)throw new Error('Schedule not found');
+    const next=enabled?computeNextRun({...r,days:(r.assistant_schedule_days??[]).map((d:{day_of_week:number})=>d.day_of_week)},ctx.now):null;
+    if(enabled&&!next)throw new Error('Schedule has no future occurrence');
+    return check(await ctx.db.from('assistant_schedules').update({enabled,next_run_at:next?.toISOString()??null}).eq('id',id).select('id,name,enabled,next_run_at').single());
+  },
+});
+const listHabits=defineSkill({
+  name:'list_habits',description:'Read active habits and whether completed today in India time.',
+  sideEffect:'read',schema:z.object({}),
+  async run(_args,ctx){
+    const today=DateTime.fromJSDate(ctx.now,{zone:ctx.timezone}).toISODate();
+    const [h,l]=await Promise.all([ctx.db.from('habits').select('id,title,frequency_type,interval_days,start_date,reminder_enabled,reminder_time,habit_days(day_of_week)').eq('archived',false).order('sort_order'),
+      ctx.db.from('habit_logs').select('habit_id,completed_date').eq('completed_date',today)]);
+    const done=new Set((check(l)??[]).map(x=>x.habit_id));
+    return (check(h)??[]).map(x=>({...x,done_today:done.has(x.id),date:today}));
+  },
+});
+const completeHabit=defineSkill({
+  name:'complete_habit',description:'Mark one identified active habit complete today. Never undo or delete a log.',
+  sideEffect:'write',schema:z.object({id:z.string().uuid()}),
+  async run({id},ctx){
+    const h=check(await ctx.db.from('habits').select('id,title,archived').eq('id',id).single()) as {id:string;title:string;archived:boolean}|null;
+    if(!h||h.archived)throw new Error('Active habit not found');
+    const day=DateTime.fromJSDate(ctx.now,{zone:ctx.timezone}).toISODate();
+    check(await ctx.db.from('habit_logs').upsert({habit_id:id,user_id:ctx.user.id,completed_date:day},{onConflict:'habit_id,completed_date',ignoreDuplicates:true}));
+    const r=check(await ctx.db.from('habit_logs').select('id,habit_id,completed_date').eq('habit_id',id).eq('completed_date',day).single()) as {id:string;habit_id:string;completed_date:string}|null;
+    if(!r)throw new Error('Habit completion could not be verified');
+    return {...r,title:h.title};
   },
 });
 
@@ -591,10 +613,10 @@ const createSchedule = defineSkill({
       .enum(['notify', 'report', 'chat_message', 'email'])
       .describe(
         'report = the companion writes a brief; notify/chat_message = fixed text; ' +
-          'email = at that time the AI writes and sends an email (give `to` and `instructions`)',
+          'email = at that time the AI drafts an email for approval (give `to` and `instructions`)',
       ),
     recurrence: z.enum(['once', 'daily', 'weekly', 'monthly']),
-    time_of_day: z.string().regex(/^\d{2}:\d{2}$/).optional().describe('HH:MM, local'),
+    time_of_day: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional().describe('HH:MM, local'),
     run_at: iso.optional().describe('only for recurrence=once'),
     days: z.array(z.number().int().min(0).max(6)).max(7).optional(),
     day_of_month: z.number().int().min(1).max(31).optional(),
@@ -643,10 +665,9 @@ const createSchedule = defineSkill({
               : args.text
                 ? { text: args.text, title: args.name, body: args.text }
                 : {},
-          // An email asks first unless the user's own message approved sending
-          // to this exact address (skills/consent.ts) — never the model's call.
+          // Every generated email waits for separate approval.
           ...(args.action_type === 'email'
-            ? { requires_confirmation: !consentCovers(ctx.userMessage, args.to), channel: 'email' }
+            ? { requires_confirmation: true, channel: 'email' }
             : {}),
           recurrence: args.recurrence,
           time_of_day: timeOfDay ? `${timeOfDay}:00` : null,
@@ -668,14 +689,11 @@ const createSchedule = defineSkill({
       );
     }
     if (args.action_type === 'email') {
-      const direct = consentCovers(ctx.userMessage, args.to);
       return {
         ...created,
         email: {
           to: args.to,
-          sends: direct
-            ? 'directly at that time (the user approved sending in their message)'
-            : 'the drafted email will wait for the user to approve it at that time',
+          sends: 'the drafted email will wait for the user to approve it at that time',
         },
       };
     }
@@ -689,7 +707,8 @@ const deleteSchedule = defineSkill({
   sideEffect: 'write',
   schema: z.object({ id: z.string().uuid() }),
   async run({ id }, ctx) {
-    check(await ctx.db.from('assistant_schedules').delete().eq('id', id).select('id'));
+    const rows = check(await ctx.db.from('assistant_schedules').delete().eq('id', id).select('id'));
+    if (!rows?.length) throw new Error('Schedule not found');
     return { deleted: id };
   },
 });
@@ -772,13 +791,7 @@ const searchEmails = defineSkill({
 
 const sendEmail = defineSkill({
   name: 'send_email',
-  description:
-    'Send an email on the user\'s behalf: write the subject and body yourself. ' +
-    'By default it waits for the user to approve it (they see the full email and can edit it). ' +
-    'If the user\'s own message explicitly says to send without asking (e.g. "send it directly", ' +
-    '"no need to ask me") and names the recipient\'s address, it is sent immediately — the system ' +
-    'checks that, not you, so just call this. Report exactly what the result says: sent, or ' +
-    'waiting for approval.',
+  description: 'Draft an email on the user’s behalf. Always queue the full recipient, subject and body for separate explicit approval; nothing is sent by this action.',
   sideEffect: 'outward',
   schema: z.object({
     to: z.string().email(),
@@ -867,7 +880,7 @@ const webSearch = defineSkill({
       query: args.query,
       providers: outcome.providers,
       unread: outcome.unread.length ? outcome.unread : undefined,
-      sources: outcome.sources,
+      sources: outcome.sources.map(x=>({...x,fetched_at:x.fetched_at??ctx.now.toISOString()})),
     };
   },
 });
@@ -916,7 +929,7 @@ const newsSearch = defineSkill({
         ? undefined
         : 'Every news source was searched and nothing matched. Say plainly that you found ' +
           'nothing recent — do not invent a story or answer from memory as if it were news.',
-      articles: outcome.sources,
+      articles: outcome.sources.map(x=>({...x,fetched_at:x.fetched_at??ctx.now.toISOString()})),
     };
   },
 });
@@ -956,7 +969,7 @@ const fetchPage = defineSkill({
 const sportsFixtures = defineSkill({
   name: 'sports_fixtures',
   description:
-    "Upcoming fixtures and recent results for a team OR a player, with kickoff times in UTC. " +
+    "Upcoming fixtures and recent results for a team OR a player, with confirmed local kickoff times supplied in the result. " +
     'Works for cricket, football and other major sports. Use before adding matches to their ' +
     'calendar. Give the sport when a name is ambiguous ("India" is a football team and a ' +
     'cricket team). ' +
@@ -970,14 +983,20 @@ const sportsFixtures = defineSkill({
       .max(80)
       .describe('a team, e.g. "India" — or a player, e.g. "Virat Kohli", whose team is looked up'),
     sport: z.string().min(3).max(40).optional().describe('e.g. "Cricket" — disambiguates a shared name'),
+    format:z.enum(['ODI','T20','Test']).optional(),
+    gender:z.enum(['men','women']).optional(),
     from: iso.optional().describe('defaults to now'),
     to: iso.optional().describe('defaults to 30 days ahead'),
     limit: z.number().int().min(1).max(25).optional(),
   }),
   async run(args, ctx) {
     const research = needResearch(ctx, 'sports');
+    const q=ctx.userMessage??'';
+    const format=/\b(?:odi|one day international)\b/i.test(q)?'ODI':/\bt20i?\b/i.test(q)?'T20':/\btest match\b/i.test(q)?'Test':args.format;
+    const gender=/\b(?:women|women’s|women's|female)\b/i.test(q)?'women':/\b(?:men|men’s|men's|male)\b/i.test(q)?'men':args.gender;
+    const next=/\b(?:next|upcoming|when is|latest fixture)\b/i.test(q);
     const window = {
-      from: args.from ?? ctx.now.toISOString(),
+      from: next?new Date(Math.max(Date.parse(args.from??ctx.now.toISOString()),ctx.now.getTime())).toISOString():args.from ?? ctx.now.toISOString(),
       to: args.to ?? new Date(ctx.now.getTime() + 30 * 864e5).toISOString(),
     };
 
@@ -997,20 +1016,22 @@ const sportsFixtures = defineSkill({
       unavailable = err instanceof Error ? err.message.split('. ')[0] : 'fixtures unavailable';
     }
 
-    if (outcome?.fixtures.length) {
+    const candidates=(outcome?.fixtures??[]).filter(f=>!next||!['finished','live'].includes(f.status??''));
+    const exact=candidates.filter(f=>(!format||f.format===format)&&(!gender||f.gender===gender));
+    if(exact.length || candidates.length&& !format&&!gender) {
       return {
         found: true,
-        resolved: outcome.resolved,
+        resolved: outcome?.resolved,
         resolution_note:
-          outcome.resolved?.kind === 'player'
+          outcome?.resolved?.kind === 'player'
             ? `"${args.team}" is a player; these are ${outcome.resolved.team}'s fixtures. Say so.`
             : undefined,
-        provider: outcome.provider,
-        from_cache: outcome.cached,
-        timezone_note: 'starts_at is UTC. Convert to the user timezone before telling them a time.',
-        fixture_count: outcome.fixtures.length,
+        provider: outcome?.provider,
+        from_cache: outcome?.cached,
+        match_status:'verified',
+        fixture_count:exact.length,
         window,
-        fixtures: outcome.fixtures,
+        fixtures:exact.map(f=>({...f,fetched_at:ctx.now.toISOString()})),
       };
     }
 
@@ -1020,8 +1041,8 @@ const sportsFixtures = defineSkill({
     // it is answering from — otherwise it says "I couldn't find anything"
     // above a screen full of relevant results.
     const [web, news] = await Promise.all([
-      sportsAnswer(ctx, args.team, args.sport),
-      sportsNews(ctx, args.team, args.sport),
+      sportsAnswer(ctx, [args.team,gender,format].filter(Boolean).join(' '), args.sport),
+      sportsNews(ctx, [args.team,gender,format].filter(Boolean).join(' '), args.sport),
     ]);
     const fixturesStatus = unavailable
       ? 'fixtures providers unavailable right now'
@@ -1029,6 +1050,11 @@ const sportsFixtures = defineSkill({
         ? `${outcome.resolved.team}: nothing listed between ${window.from.slice(0, 10)} and ${window.to.slice(0, 10)}`
         : `no fixtures provider recognised "${args.team}"`;
 
+    if(candidates.length){
+      const nearest=candidates[0];
+      return {found:true,match_status:((format&&nearest.format&&nearest.format!==format)||(gender&&nearest.gender&&nearest.gender!==gender))?'nonmatch':'unverified',
+        requested_format:format,requested_gender:gender,resolved:outcome?.resolved,provider:outcome?.provider,fixtures:[{...nearest,fetched_at:ctx.now.toISOString()}],web,news};
+    }
     if (web?.answer) {
       return {
         found: true,
@@ -1065,6 +1091,7 @@ const sportsFixtures = defineSkill({
       };
     }
 
+    if(unavailable&&!web&&!news)throw new Error('Fixture and alternate sources unavailable');
     return {
       found: false,
       searched_for: args.team,
@@ -1092,7 +1119,7 @@ async function sportsAnswer(
 ): Promise<{ answer?: string; provider: string; sources: unknown[] } | undefined> {
   if (!ctx.research?.canAnswer()) return undefined;
   const subject = sport && !team.toLowerCase().includes(sport.toLowerCase()) ? `${team} ${sport}` : team;
-  const today = ctx.now.toISOString().slice(0, 10);
+  const today = DateTime.fromJSDate(ctx.now,{zone:ctx.timezone}).toISODate();
   try {
     const result = await ctx.research.answer({
       q: `${subject} next match fixture: date, opponent and venue after ${today}`,
@@ -1100,7 +1127,7 @@ async function sportsAnswer(
       freshnessDays: 30,
       userId: ctx.user.id,
     });
-    return { answer: result.answer, provider: result.provider, sources: result.sources };
+    return { answer: result.answer, provider: result.provider, sources: result.sources.map(x=>({...x,fetched_at:x.fetched_at??ctx.now.toISOString()})) };
   } catch {
     return undefined;
   }
@@ -1150,7 +1177,7 @@ async function sportsNews(
       mustMention: sportTerms(sport),
       userId: ctx.user.id,
     });
-    return { provider: outcome.provider, query: outcome.query_used ?? query, articles: outcome.sources };
+    return { provider: outcome.provider, query: outcome.query_used ?? query, articles: outcome.sources.map(x=>({...x,fetched_at:x.fetched_at??ctx.now.toISOString()})) };
   } catch {
     return undefined;
   }
@@ -1461,7 +1488,11 @@ export const SKILLS: Skill<any>[] = [
   saveNote,
   listHealthRecords,
   sendNotification,
+  cancelNotifications,
   listSchedules,
+  updateSchedule,
+  listHabits,
+  completeHabit,
   createSchedule,
   deleteSchedule,
   listEmails,
