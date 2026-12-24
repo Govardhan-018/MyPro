@@ -149,8 +149,9 @@ export class PushService {
     const db=this.supabase.admin;
     // A process terminated during a send leaves an ambiguous outcome: do
     // not blindly retry. Record it for inspection instead.
-    await db.from('notification_jobs').update({status:'uncertain',reason:'Worker stopped while sending; delivery not confirmed',updated_at:new Date().toISOString()})
+    const recovery=await db.from('notification_jobs').update({status:'uncertain',reason:'Worker stopped while sending; delivery not confirmed',updated_at:new Date().toISOString()})
       .eq('status','sending').lt('updated_at',new Date(Date.now()-5*60_000).toISOString());
+    if(recovery.error)throw new Error('Notification queue recovery failed: '+recovery.error.message);
     const r=await db.from('notification_jobs').select('id').eq('status','scheduled').lte('next_attempt_at',new Date().toISOString()).order('next_attempt_at').limit(30);
     if(r.error)throw new Error(r.error.message);
     for(const row of r.data??[])await this.dispatch(row.id).catch(e=>this.logger.warn(String(e)));

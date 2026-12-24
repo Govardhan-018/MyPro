@@ -129,6 +129,16 @@ export class SchedulerService implements OnModuleInit {
       for (const schedule of (data ?? []) as DueSchedule[]) {
         await this.runOne(schedule);
       }
+    } catch (err) {
+      // This runs at Nest's module initialization as well as every minute.
+      // A missing migration or temporary DB outage must not kill the API.
+      // Stop this pass before advancing any unclaimed schedules; never fall
+      // back to an untracked send that bypasses the durable queue.
+      const detail = err instanceof Error ? err.message : String(err);
+      const hint = /notification_jobs|schema cache/i.test(detail)
+        ? ' Check that migrations 0033–0035 are applied and the schema cache is refreshed.'
+        : '';
+      this.logger.error(`Scheduler pass failed; later ticks will retry: ${detail}.${hint}`);
     } finally {
       this.running = false;
     }
