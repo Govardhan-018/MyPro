@@ -157,6 +157,7 @@ import {
 } from "./lib/knowledgeGroups";
 import { HealthView } from "./components/health/HealthView";
 import { useTabSwipe } from "./lib/useTabSwipe";
+import { isSwipeTab, swipeTarget } from "./lib/navigationRing";
 import { groupByDate, isoDate, timeLabel, durationLabel, effectiveLead, leadLabel } from "./lib/useCalendar";
 
 type View =
@@ -192,12 +193,6 @@ const VIEWS: View[] = [
   "schedules",
   "assistant",
 ];
-
-/**
- * The bottom-bar tabs you can swipe between on a phone, in bar order (the
- * assistant in the middle of the bar is a button, not a swipe stop).
- */
-const SWIPE_TABS: View[] = ["today", "calendar", "library", "habits"];
 
 /**
  * The section to open on load, taken from the address bar.
@@ -4043,7 +4038,7 @@ function hidePage(root: HTMLElement, swipedFrom?: number): Animation {
     return root.animate(
       [
         { opacity: 1 - Math.min(0.35, Math.abs(swipedFrom) / 600), transform: `translate3d(${swipedFrom}px, 0, 0)` },
-        { opacity: 0, transform: `translate3d(${swipedFrom + dir * 70}px, 0, 0)` },
+        { opacity: 0, transform: `translate3d(${dir * Math.max(root.clientWidth, Math.abs(swipedFrom) + 70)}px, 0, 0)` },
       ],
       { duration: EXIT_DURATION, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" },
     );
@@ -4519,24 +4514,22 @@ function AppShell({
    */
   const swipeExitRef = useRef<number | null>(null);
   const swipeEnterRef = useRef(0);
-  const swipeState = useRef({ habitDetail: false, bellOpen: false });
-  swipeState.current = { habitDetail: Boolean(deepLinkFocus.habit), bellOpen };
-  const swipeTarget = (dir: 1 | -1): View | null => {
-    const i = SWIPE_TABS.indexOf(displayedRef.current);
-    return i === -1 ? null : SWIPE_TABS[i + dir] ?? null;
+  const swipeState = useRef({ habitDetail: false, blocked: false });
+  swipeState.current = {
+    habitDetail: Boolean(deepLinkFocus.habit),
+    blocked: bellOpen || Boolean(reader || bookOpening || articleItem || bookOptions || (player && playerExpanded)),
   };
   useTabSwipe({
     rootRef: scrollRef,
     stageRef: pageRef,
     enabled: () =>
       window.matchMedia("(max-width: 767px)").matches &&
-      SWIPE_TABS.includes(displayedRef.current) &&
+      isSwipeTab(displayedRef.current) &&
       !swipeState.current.habitDetail &&
-      !swipeState.current.bellOpen &&
+      !swipeState.current.blocked &&
       !exitRef.current,
-    canGo: (dir) => swipeTarget(dir) !== null,
     onCommit: (dir, offset) => {
-      const next = swipeTarget(dir);
+      const next = swipeTarget(displayedRef.current, dir);
       if (!next) return;
       swipeExitRef.current = offset;
       swipeEnterRef.current = dir;
@@ -4735,17 +4728,19 @@ function AppShell({
     );
     scrollRef.current?.scrollTo({ top: 0 });
     const root = displayedView === "assistant" ? assistantRef.current : pageRef.current;
-    if (root) entranceRef.current = revealPage(root);
-    // Arrived by a tab swipe: the new page slides in from the side it came from.
+    // A swipe is one horizontal transition, rather than a second cascade.
+    // Taps and deep links keep the existing entrance animation.
     const from = swipeEnterRef.current;
     swipeEnterRef.current = 0;
     if (root && from && !prefersReducedMotion()) {
-      entranceRef.current.push(
-        root.animate(
-          [{ transform: `translate3d(${from * 48}px, 0, 0)` }, { transform: "translate3d(0, 0, 0)" }],
-          { duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-        ),
-      );
+      const distance = Math.min(120, (scrollRef.current?.clientWidth ?? 360) * 0.3);
+      entranceRef.current = [root.animate(
+        [{ opacity: 0, transform: `translate3d(${from * distance}px, 0, 0)` },
+          { opacity: 1, transform: "translate3d(0, 0, 0)" }],
+        { duration: 280, easing: PAGE_EASE },
+      )];
+    } else if (root) {
+      entranceRef.current = revealPage(root);
     }
   }, [displayedView, entranceToken]);
 
@@ -5069,7 +5064,6 @@ function AppShell({
       </div>
       <MobileNavSheet
         items={navItems}
-        tabIds={["today", "calendar", "assistant", "library", "habits"]}
         view={view}
         onNavigate={(id) => navigate(id as View)}
         colorMode={colorMode}

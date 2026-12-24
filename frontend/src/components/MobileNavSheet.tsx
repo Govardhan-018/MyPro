@@ -7,6 +7,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bell, ChevronUp, LogOut, Palette, Settings, Sparkles } from "lucide-react";
+import { tabAt, windowStartForView } from "../lib/navigationRing";
+import "./mobile-nav-ring.css";
 
 export interface MobileNavItem {
   id: string;
@@ -32,7 +34,6 @@ const OPEN_THRESHOLD = 46;
 
 export function MobileNavSheet({
   items,
-  tabIds,
   view,
   onNavigate,
   colorMode,
@@ -42,8 +43,6 @@ export function MobileNavSheet({
   onSignOut,
 }: {
   items: MobileNavItem[];
-  /** The ids that stay on the collapsed bar, in order. */
-  tabIds: string[];
   view: string;
   onNavigate: (id: string) => void;
   colorMode: boolean;
@@ -53,6 +52,10 @@ export function MobileNavSheet({
   onSignOut: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [start, setStart] = useState(() => windowStartForView(0, view));
+  const nextStart = windowStartForView(start, view);
+  // Update in the same render as the active route, including deep links.
+  if (nextStart !== start) setStart(nextStart);
   // Live finger offset while dragging; null when the sheet is resting.
   const [drag, setDrag] = useState<number | null>(null);
   const startY = useRef(0);
@@ -62,6 +65,7 @@ export function MobileNavSheet({
   const tabsRef = useRef<HTMLDivElement>(null);
 
   const close = useCallback(() => setOpen(false), []);
+  useEffect(() => { close(); }, [view, close]);
 
   // The sheet is a layer over the page: Escape and route changes dismiss it.
   useEffect(() => {
@@ -146,6 +150,36 @@ export function MobileNavSheet({
           }px)`,
         };
 
+  // Each side clips two slots; the AI never moves. Buffered positions
+  // cover distant drawer jumps, and unbounded keys avoid a wrap rewind.
+  const renderTabPair = (first: number) => (
+    <div className="mobile-nav-pair">
+      {Array.from({ length: 6 }, (_, i) => first - 2 + i).map((position) => {
+        const id = tabAt(position);
+        const item = items.find((navItem) => navItem.id === id);
+        if (!item) return null;
+        const Icon = item.icon;
+        const slot = position - first;
+        const visible = slot >= 0 && slot < 2;
+        return (
+          <button
+            key={position}
+            type="button"
+            className={`mobile-ring-tab ${view === id && visible ? "active" : ""}`}
+            style={{ transform: `translate3d(${slot * 100}%, 0, 0)` }}
+            onClick={() => go(id)}
+            aria-current={view === id && visible ? "page" : undefined}
+            aria-hidden={!visible || undefined}
+            inert={!visible}
+          >
+            <Icon size={20} />
+            <span>{SHORT_LABELS[id] ?? item.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
   return (
     <>
       {open && <div className="mobile-nav-backdrop" onClick={close} aria-hidden="true" />}
@@ -171,33 +205,18 @@ export function MobileNavSheet({
         </button>
 
         <div className="mobile-nav-tabs" ref={tabsRef}>
-          {tabIds.map((id) => {
-            const item = items.find((navItem) => navItem.id === id);
-            if (!item) return null;
-            const Icon = item.icon;
-            return id === "assistant" ? (
-              <button
-                key={id}
-                className={`assistant-tab ${view === id ? "active" : ""}`}
-                onClick={() => go(id)}
-                aria-label="AI Assistant"
-              >
-                <span>
-                  <Sparkles size={20} />
-                </span>
-              </button>
-            ) : (
-              <button
-                key={id}
-                className={view === id ? "active" : ""}
-                onClick={() => go(id)}
-                aria-current={view === id ? "page" : undefined}
-              >
-                <Icon size={20} />
-                <span>{SHORT_LABELS[id] ?? item.label}</span>
-              </button>
-            );
-          })}
+          {renderTabPair(start)}
+          <button
+            key="assistant"
+            type="button"
+            className={`assistant-tab ${view === "assistant" ? "active" : ""}`}
+            onClick={() => go("assistant")}
+            aria-label="AI Assistant"
+            aria-current={view === "assistant" ? "page" : undefined}
+          >
+            <span><Sparkles size={20} /></span>
+          </button>
+          {renderTabPair(start + 2)}
         </div>
 
         <div className="mobile-nav-drawer">
