@@ -311,7 +311,8 @@ export class AssistantService {
         role: 'tool',
         content: receipt.summary,
         tool_name: receipt.skill,
-        tool_payload: { status: receipt.status, args: receipt.args, invocation_id: receipt.id },
+        tool_payload: { status: receipt.status, invocation_id: receipt.id,
+          ...(receipt.id === 'unrecorded' ? { args: receipt.args } : {}) },
       });
     }
 

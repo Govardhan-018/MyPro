@@ -1,5 +1,5 @@
 -- MyPro database health audit. READ ONLY; run on the Supabase SQL editor
--- AFTER migrations 0033-0035 have been applied. No DDL, mutation, secrets,
+-- AFTER migrations 0033-0035 have been applied (also works after 0036-0038). No DDL, mutation, secrets,
 -- individual record identifiers, message text, or health record contents.
 -- All counts are aggregated; pg_stat values are estimates since last reset.
 -- Prefer an isolated staging copy or a quiet period: the exact checks scan tables.
@@ -49,6 +49,9 @@ with app_tables as (
     and a.indexprs::text is not distinct from b.indexprs::text
 ), ownership_checks as (
   select 'agent_plan_steps.plan_id -> agent_plans' as relationship, count(*) as mismatches from public.agent_plan_steps c join public.agent_plans p on p.id=c.plan_id where c.user_id is distinct from p.user_id
+  union all select 'agent_plan_steps.invocation_id -> skill_invocations', count(*) from public.agent_plan_steps c join public.skill_invocations p on p.id=c.invocation_id where c.user_id is distinct from p.user_id
+  union all select 'agent_plan_steps receipt missing',count(*) from public.agent_plan_steps c left join public.skill_invocations p on p.id=c.invocation_id where c.invocation_id is not null and p.id is null
+  union all select 'notification_deliveries current device owner',count(*) from public.notification_deliveries d join public.notification_jobs j on j.id=d.job_id join public.device_tokens t on t.id=d.device_id where j.user_id is distinct from t.user_id
   union all select 'agent_plans.conversation_id -> assistant_conversations' as relationship, count(*) as mismatches from public.agent_plans c join public.assistant_conversations p on p.id=c.conversation_id where c.user_id is distinct from p.user_id
   union all select 'annotations.library_item_id -> library_items' as relationship, count(*) as mismatches from public.annotations c join public.library_items p on p.id=c.library_item_id where c.user_id is distinct from p.user_id
   union all select 'assistant_messages.conversation_id -> assistant_conversations' as relationship, count(*) as mismatches from public.assistant_messages c join public.assistant_conversations p on p.id=c.conversation_id where c.user_id is distinct from p.user_id
@@ -148,19 +151,19 @@ with app_tables as (
   union all select 'existing','schedule_runs','older than 120 days',count(*) from public.schedule_runs where ran_at<now()-interval '120 days'
   union all select 'existing','interest_findings','older than 120 days',count(*) from public.interest_findings where created_at<now()-interval '120 days'
   union all select 'existing','interventions','older than 180 days',count(*) from public.interventions where created_at<now()-interval '180 days'
-  union all select 'existing','audit_log','older than 365 days',count(*) from public.audit_log where created_at<now()-interval '365 days'
-  union all select 'existing','skill_invocations','older than 180 days',count(*) from public.skill_invocations where created_at<now()-interval '180 days'
+  union all select 'review','audit_log','older than 365 days; preserve after 0037',count(*) from public.audit_log where created_at<now()-interval '365 days'
+  union all select 'review','skill_invocations','older than 180 days; preserve after 0037',count(*) from public.skill_invocations where created_at<now()-interval '180 days'
   union all select 'review','notifications','read and older than 180 days only',count(*) from public.notifications where read_at is not null and created_at<now()-interval '180 days'
-  union all select 'review','notifications','UNREAD currently eligible under 0019; preserve',count(*) from public.notifications where read_at is null and created_at<now()-interval '180 days'
-  union all select 'review','email_messages','older than 365 days under 0019; ensure re-fetchable',count(*) from public.email_messages where coalesce(internal_date,created_at)<now()-interval '365 days'
-  union all select 'review','assistant_messages','older than 365 days under 0019; no verified archive',count(*) from public.assistant_messages where created_at<now()-interval '365 days'
+  union all select 'review','notifications','UNREAD formerly eligible under 0019; preserve',count(*) from public.notifications where read_at is null and created_at<now()-interval '180 days'
+  union all select 'review','email_messages','older than 365 days formerly eligible under 0019; preserve after 0037',count(*) from public.email_messages where coalesce(internal_date,created_at)<now()-interval '365 days'
+  union all select 'review','assistant_messages','older than 365 days formerly eligible under 0019; preserve after 0037',count(*) from public.assistant_messages where created_at<now()-interval '365 days'
   -- Additional proposed windows; do not activate without owner approval.
-  union all select 'proposed','notification_jobs','terminal non-uncertain jobs older than 180 days; keep dedupe tombstones',count(*) from public.notification_jobs where status in ('sent','failed','cancelled','suppressed') and updated_at<now()-interval '180 days'
-  union all select 'proposed','notification_deliveries','child rows of same eligible jobs; count only',count(*) from public.notification_deliveries d join public.notification_jobs j on j.id=d.job_id where j.status in ('sent','failed','cancelled','suppressed') and j.updated_at<now()-interval '180 days'
+  union all select 'proposed','notification_jobs','terminal jobs eligible for payload compaction; keep dedupe key',count(*) from public.notification_jobs j where j.status in ('sent','failed','cancelled','suppressed') and j.updated_at<now()-interval '180 days' and j.payload is distinct from '{"retired":true}'::jsonb and not exists(select 1 from public.notification_deliveries d where d.job_id=j.id and d.status in ('sending','uncertain'))
+  union all select 'proposed','notification_deliveries','terminal child rows of same eligible jobs',count(*) from public.notification_deliveries d join public.notification_jobs j on j.id=d.job_id where j.status in ('sent','failed','cancelled','suppressed') and j.updated_at<now()-interval '180 days' and j.payload is distinct from '{"retired":true}'::jsonb and not exists(select 1 from public.notification_deliveries x where x.job_id=j.id and x.status in ('sending','uncertain'))
   union all select 'review','notification_jobs','uncertain older than 180 days; inspect, never blindly replay',count(*) from public.notification_jobs where status='uncertain' and updated_at<now()-interval '180 days'
-  union all select 'proposed','pending_actions','expired pending or rejected/expired older than 90 days; no approved actions',count(*) from public.pending_actions where (state='pending' and expires_at<now()-interval '90 days') or (state in ('rejected','expired') and coalesce(resolved_at,expires_at)<now()-interval '90 days')
-  union all select 'proposed','agent_plans','completed/partial/failed older than 180 days',count(*) from public.agent_plans where status in ('completed','partial','failed') and completed_at<now()-interval '180 days'
-  union all select 'proposed','agent_plan_steps','child rows of same eligible plans',count(*) from public.agent_plan_steps s join public.agent_plans p on p.id=s.plan_id where p.status in ('completed','partial','failed') and p.completed_at<now()-interval '180 days'
+  union all select 'proposed','pending_actions','rejected/expired payloads older than 90 days only',count(*) from public.pending_actions where state in ('rejected','expired') and coalesce(resolved_at,expires_at)<now()-interval '90 days' and (args is distinct from '{}'::jsonb or result is not null)
+  union all select 'proposed','agent_plans','completed/failed older than 180 days without unresolved steps/approvals',count(*) from public.agent_plans p where p.status in ('completed','failed') and p.completed_at<now()-interval '180 days' and not exists(select 1 from public.agent_plan_steps s where s.plan_id=p.id and (s.status in ('pending','queued') or exists(select 1 from public.pending_actions a where a.invocation_id=s.invocation_id and a.state in ('pending','approved'))))
+  union all select 'proposed','agent_plan_steps','child rows of same eligible plans',count(*) from public.agent_plan_steps s join public.agent_plans p on p.id=s.plan_id where p.status in ('completed','failed') and p.completed_at<now()-interval '180 days' and not exists(select 1 from public.agent_plan_steps x where x.plan_id=p.id and (x.status in ('pending','queued') or exists(select 1 from public.pending_actions a where a.invocation_id=x.invocation_id and a.state in ('pending','approved'))))
   union all select 'review','narrative_snapshots','beyond latest 8 per user; archive first',count(*) from (select row_number() over(partition by user_id order by generated_at desc,id desc) rn from public.narrative_snapshots) x where rn>8
   union all select 'review','device_tokens','not seen for 180 days; verify invalid before removal',count(*) from public.device_tokens where coalesce(last_seen_at,created_at)<now()-interval '180 days'
 ), usage_candidates as (

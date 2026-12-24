@@ -9,13 +9,6 @@ import { many, none, one, orIlike } from '../common/crud';
 
 const itemType = z.enum(['book', 'podcast', 'article', 'note']);
 
-const DETAIL_TABLE: Record<z.infer<typeof itemType>, string> = {
-  book: 'book_details',
-  podcast: 'podcast_details',
-  article: 'article_details',
-  note: 'note_details',
-};
-
 const bookDetails = z.object({
   total_pages: z.number().int().positive().optional(),
   current_page: z.number().int().min(0).optional(),
@@ -60,16 +53,10 @@ const patchItem = patchOf(createItem)
      * When the client recorded the reading/listening position it is sending.
      * An offline device can deliver its queue hours later; a position older
      * than the one already stored (another device read further since) must
-     * not overwrite it. Needs migration 0023; without it writes as before.
+     * not overwrite it. The comparison and update are atomic (migration 0038).
      */
     position_at: z.string().datetime().optional(),
   });
-
-/** Position fields per detail table — the ones a stale write must not touch. */
-const POSITION_FIELDS: Partial<Record<z.infer<typeof itemType>, string[]>> = {
-  book: ['current_page'],
-  podcast: ['current_time_seconds'],
-};
 
 /**
  * Last-writer-wins on the position, by the time it was *recorded* on the
@@ -115,59 +102,23 @@ export class LibraryService {
   async create(user: AuthUser, input: z.infer<typeof createItem>) {
     const db = this.supabase.forUser(user.token);
     const { details, ...item } = input;
-    const created = one(
-      await db
-        .from('library_items')
-        .insert({ ...item, user_id: user.id, accessed_at: new Date().toISOString() })
-        .select('id')
-        .single(),
-    ) as { id: string };
-
+    // Validate before writing; parent + subtype are one DB transaction.
     const parsed = parseDetails(input.type, details ?? {});
-    if (parsed) {
-      none(
-        await db
-          .from(DETAIL_TABLE[input.type])
-          .insert({ ...parsed, library_item_id: created.id }),
-      );
-    }
-    return this.get(user, created.id);
+    const id = one<string>(await db.rpc('mypro_create_library_item', {
+      p_item: item, p_details: parsed ?? {},
+    }));
+    return this.get(user, id);
   }
 
   async update(user: AuthUser, id: string, input: z.infer<typeof patchItem>) {
     const db = this.supabase.forUser(user.token);
-    const existing = (await this.get(user, id)) as { type: z.infer<typeof itemType> } & Record<string, unknown>;
+    const existing = (await this.get(user, id)) as { type: z.infer<typeof itemType> };
     const { details, position_at, ...item } = input;
-    const table = DETAIL_TABLE[existing.type];
-    const positionFields = POSITION_FIELDS[existing.type] ?? [];
-    let parsed = parseDetails(existing.type, details) as Record<string, unknown> | undefined;
-
-    // Conflict check: drop a position recorded before the one already stored.
-    if (position_at && positionFields.length) {
-      const current = await db
-        .from(table)
-        .select('position_updated_at')
-        .eq('library_item_id', id)
-        .maybeSingle();
-      const stored = current.error
-        ? null
-        : (current.data as { position_updated_at?: string | null } | null)?.position_updated_at;
-      if (isStalePosition(stored, position_at)) {
-        delete item.progress;
-        if (parsed) for (const field of positionFields) delete parsed[field];
-      } else if (!current.error && parsed && positionFields.some((f) => f in parsed!)) {
-        parsed = { ...parsed, position_updated_at: position_at };
-      }
-    }
-
-    if (Object.keys(item).length) {
-      none(await db.from('library_items').update(item).eq('id', id));
-    }
-    if (parsed && Object.keys(parsed).length) {
-      const row = await db.from(table).select('library_item_id').eq('library_item_id', id).maybeSingle();
-      if (row.data) none(await db.from(table).update(parsed).eq('library_item_id', id));
-      else none(await db.from(table).insert({ ...parsed, library_item_id: id }));
-    }
+    const parsed = parseDetails(existing.type, details);
+    // The database locks the item before comparing the offline timestamp.
+    one<string>(await db.rpc('mypro_patch_library_item', {
+      p_id: id, p_item: item, p_details: parsed ?? null, p_position_at: position_at ?? null,
+    }));
     return this.get(user, id);
   }
 

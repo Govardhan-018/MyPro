@@ -35,7 +35,7 @@ Most of the core model is relational and well structured: separate tables for bo
 | Research/proactive | research_cache, research_usage, interest_profile, interest_profile_sweeps, proactive_dispatch_log, interests, interest_findings, interventions | Keep explicit interests; bound cache/telemetry; preserve dedupe windows |
 | Operations | audit_log, node_status, service_pings | Bound diagnostics; preserve security trail |
 
-## Retention proposal — NOT ACTIVATED
+## Historical retention proposal — superseded by conservative implementation below
 
 Existing scheduled policies (0013, 0015/0018, 0019, 0026) include expired research cache; pings 14 days; research usage 90; proactive dispatch 60; interest signals 180; runs/findings 120; receipts/interventions/notifications 180; security audit, email metadata and conversation 365 days. Actual cron execution not verified. In particular, the existing raw chat and unread-notification rules need safe review rather than more aggressive deletion.
 
@@ -45,4 +45,34 @@ Proposed: terminal notification jobs and associated delivery details 180 days, w
 
 After applying 0033–0035, open the Supabase production SQL editor and run [database_health.sql](../supabase/audit/database_health.sql). It executes inside a read-only transaction and returns a single JSON report of aggregate table/index sizes, estimated row counts, candidate counts, orphan references, redundant payload bytes and dry-run retention counts. It does not return record IDs, emails, titles, message contents, credentials or health content. The optional commented cron queries inspect schedules and execution history; they do not run jobs. Object Storage's actual binary usage must separately be checked in the Supabase dashboard; table sizes do not measure the object contents.
 
-Review the report and choose retention options before applying any cleanup. Back up first, preview affected row counts, preserve dedupe/approval records, apply in small batches only after explicit approval, and verify that the UI and assistant return the same user content. No cleanup migration, production schema change, or data deletion is included in this audit branch.
+Review the report and choose retention options before applying any cleanup. Back up first, preview affected row counts, preserve dedupe/approval records, apply in small batches only after explicit approval, and verify that the UI and assistant return the same user content. No production schema change or data deletion has been executed by this review. The implementation branch contains the following staged migrations.
+
+## Implemented follow-up — 0036–0038 (staging only)
+
+- **0036: database integrity.** Same-owner triggers cover 22 direct relationships and four junctions, including mailbox-level isolation; referenced owners and library types are immutable. New plan-step receipt FK (NOT VALID so old dangling references are retained for review) with a partial index. Validate the FK only after the production audit confirms or a human reconciles old references. Delivery history can retain retired device IDs; new links require a current matching owner. Legacy assistant health RPC access revoked. No data backfill or bulk delete.
+- **0037: retention safeguards.** Replaces existing 0019 routine to preserve raw chats, all notifications, email metadata, receipts and security audit. Keeps existing generated cache, schedule run, research usage, intervention and interest finding windows. Creates admin-only dry-run and explicitly opt-in bounded compaction. No new cleanup scheduled or performed by the migration.
+- **0038: atomic library writes.** App/agent create parent and correct subtype inside one transaction. Patch acquires a row lock before comparing offline positions; invalid patch rolls back all writes. Concurrent loose notes share a single generated notebook, with notebook and annotation committed atomically; pre-existing duplicate notebooks require a choice. Existing manual progress is preserved. PDF signed upload uses overwrite rather than deleting first; confirmation verifies path and object existence. Tool-message payload references the canonical invocation instead of copying arguments (fallback when receipt is absent). No UI/gesture changes.
+
+### Recommended retention policy (approval still required before additional compaction)
+
+| Data | Treatment |
+|---|---|
+| Personal content, reminders, messages, notes, reading/learning history, habits/streaks, calendars, health, memory and approvals | Keep; no additional age-based deletion |
+| Terminal notification jobs >180 days | Compact payload and eligible delivery diagnostics, retain occurrence key, timestamp, status/reason and notification reference; never compact uncertain or active deliveries |
+| Completed/failed plans >180 days | Remove technical plan traces only if no pending/queued step or pending/approved associated action; preserve raw conversation and tool receipts |
+| Rejected/expired actions >90 days | Compact payload; preserve audit/description/state; do not touch pending/approved |
+| Unlinked resolved read receipts >180 days | Compact inputs/results; preserve receipt metadata/status/error; leave writes, approvals and linked receipts alone |
+| Duplicate-looking rows, orphan PDFs, unused tables, foreign-key index candidates | Review actual counts/usage first; do not delete or merge based on name or assumption |
+
+The compaction keeps small audit and dedupe records; database growth is reduced but not mathematically bounded (personal content and minimum audit records can continue to grow). Object storage usage is separate. Higher retention or archival needs can be assessed against actual size trends.
+
+### Deployment gate (important)
+
+1. Back up production first. Run [database_health.sql](../supabase/audit/database_health.sql) in Supabase SQL Editor; share the aggregate JSON report. No health content, individual IDs or secrets.
+2. Apply [0036](../supabase/migrations/0036_database_integrity.sql), [0037](../supabase/migrations/0037_retention_safeguards.sql), [0038](../supabase/migrations/0038_atomic_library_writes.sql) in order, one transaction per file. **Do not merge/deploy the new app code before verifying these RPCs exist.** New library code requires 0038; old deployed library writes remain compatible with the new schema. Keep production backups and check existing owner/type inconsistencies before rollout.
+3. Run the audit again and `select public.mypro_technical_retention_preview();` as DB owner, then review the counts. This is read-only. Do not run the apply mode until separately approved. Actual cleanup, deduplication, FK validation and any index decisions depend on the live results.
+4. Verify app library create/update and PDF sync, notification delivery and user-facing health UI without accessing health content; confirm scheduler boots. These cloud/phone checks cannot be done in disposable staging.
+
+### Verification
+
+PostgreSQL 15.20 native isolated cluster (synthetic data; Supabase auth/storage/cron shims). Baseline 46/46 integration checks; after changes 84/84, including 38 new regressions for cross-account references, mailbox/receipt integrity, no health RPC access, correct subtypes, rollback on invalid patch, stale offline sync around midnight, preview-only retention, terminal job dedupe and uncertain deliveries, preservation of personal records, and repeated compaction. Backend agent: 595/595; core API: 123/123 (including 8 new targeted tests); both TypeScript checks passed. Post-migration catalog: 73 tables, all with PK and RLS, 97 foreign keys, 136 indexes, zero exact duplicate indexes. Live production rows, cloud cron, storage, phone and exact database size are **not verified**. No real data deleted.

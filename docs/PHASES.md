@@ -16,6 +16,8 @@ needed to pick up cold is in §1–§3.
 
 ---
 
+**Database reliability follow-up (0036–0038):** code and disposable database verification complete; production migration and aggregate data review pending. See [DATABASE_AUDIT.md](DATABASE_AUDIT.md). No new automatic cleanup, production deletion or deployment before approval.
+
 ## 1. The three corners
 
 Everything in this project belongs to exactly one of three deployables. When a

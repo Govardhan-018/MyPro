@@ -101,7 +101,7 @@ function makeDb(
     return builder;
   }
 
-  return { client: { from } as any, calls };
+  return { client: { from, rpc: vi.fn(async () => ({ data: UUID, error: null })) } as any, calls };
 }
 
 const NOW = new Date('2026-11-23T10:00:00.000Z');
@@ -176,34 +176,26 @@ describe('write skills stamp the owner and the right table', () => {
 });
 
 describe('add_library_item defaults', () => {
-  it('defaults an un-statused item to "want" and stamps accessed_at', async () => {
+  it('defaults an un-statused item to "want", creates atomically and reads back', async () => {
     const { client, calls } = makeDb();
     await skill('add_library_item').run({ type: 'book', title: 'Deep Work' }, ctxWith(client));
-    const row = only(calls, 'library_items').payload;
-    expect(row.status).toBe('want');
-    expect(row.accessed_at).toBe(NOW.toISOString());
+    expect(client.rpc).toHaveBeenCalledWith('mypro_create_library_item', { p_item: { type: 'book', title: 'Deep Work', status: 'want' }, p_details: {} });
+    expect(only(calls, 'library_items').op).toBe('select');
   });
 });
 
 describe('save_note', () => {
-  it('files a loose note under a single auto-created notebook', async () => {
-    // maybeSingle returns null → the "Notes with MyPro" notebook does not yet exist
+  it('files loose note atomically in a single notebook and reads it back', async () => {
     const { client, calls } = makeDb(() => null);
     await skill('save_note').run({ body: 'a thought' }, ctxWith(client));
-
-    const libWrites = calls.filter((c) => c.table === 'library_items' && c.op === 'insert');
-    expect(libWrites).toHaveLength(1);
-    expect(libWrites[0].payload).toMatchObject({ type: 'note', title: 'Notes with MyPro' });
-
-    const note = only(calls, 'annotations');
-    expect(note.op).toBe('insert');
-    expect(note.payload).toMatchObject({ kind: 'note', library_item_id: UUID, user_id: 'user-1' });
+    expect(client.rpc).toHaveBeenCalledWith('mypro_save_loose_note', { p_note: { body: 'a thought' } });
+    expect(only(calls, 'annotations').op).toBe('select');
   });
 
   it('reuses an existing library item when given one, writing no notebook', async () => {
     const { client, calls } = makeDb(() => ({ id: 'given-item' }));
     await skill('save_note').run({ body: 'x', library_item_id: UUID }, ctxWith(client));
-    expect(calls.some((c) => c.table === 'library_items' && c.op === 'insert')).toBe(false);
+    expect(client.rpc).not.toHaveBeenCalled();
     expect(only(calls, 'annotations').payload.library_item_id).toBe(UUID);
   });
 });
