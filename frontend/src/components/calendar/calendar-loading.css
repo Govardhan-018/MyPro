@@ -1,0 +1,135 @@
+/* The grid keeps its normal geometry; only these decorative layers move. */
+.cal-grid-frame {
+  position: relative;
+}
+
+/* Reserve the two desktop title lines and overflow count even on empty days. */
+@media (min-width: 761px) {
+  .cal-month .cal-grid {
+    grid-auto-rows: 116px;
+  }
+  .cal-month .cal-cell-titles {
+    overflow: hidden;
+  }
+}
+
+.cal-month .cal-load-wave {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 140ms ease-out;
+}
+
+.cal-load-wave::before,
+.cal-load-wave::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+  animation: cal-loading-pulse 1300ms ease-in-out var(--cal-wave-delay) infinite;
+}
+
+.cal-load-wave::before {
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--accent) 16%, transparent), transparent 85%);
+  box-shadow: inset 0 0 14px color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+.cal-load-wave::after {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  top: 43px;
+  left: calc(50% - 3px);
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+@keyframes cal-loading-pulse {
+  0%, 64%, 100% { opacity: 0; transform: scale(0.85); }
+  26% { opacity: 1; transform: scale(1); }
+}
+
+/* Don't change the date text, selection, cell border, or its layout. */
+.cal-grid.is-loading .cal-dots,
+.cal-grid.is-loading .cal-cell-titles {
+  opacity: 0;
+}
+
+.cal-grid-reveal .cal-load-wave,
+.cal-grid-fade .cal-load-wave {
+  opacity: 0;
+}
+
+.cal-grid-reveal:not(.is-loading) .cal-dots,
+.cal-grid-reveal:not(.is-loading) .cal-cell-titles {
+  animation: cal-loading-arrive 110ms cubic-bezier(0.22, 1, 0.36, 1) var(--cal-reveal-delay) both;
+}
+
+.cal-grid-fade:not(.is-loading) .cal-dots,
+.cal-grid-fade:not(.is-loading) .cal-cell-titles {
+  animation: cal-loading-fade 140ms ease-out both;
+}
+
+@keyframes cal-loading-arrive {
+  0% { opacity: 0; transform: scale(0.65); }
+  75% { opacity: 1; transform: scale(1.08); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes cal-loading-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.cal-grid-retry {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: calc(100% - 16px);
+  width: max-content;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--pale);
+  color: var(--graphite);
+  box-shadow: var(--card-shadow, var(--shadow));
+  font-size: 13px;
+}
+
+.cal-grid-retry button {
+  color: var(--accent);
+  font-weight: 600;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+@media (max-width: 760px) {
+  .cal-load-wave::after { top: 41px; }
+}
+@media (max-width: 360px) {
+  .cal-load-wave::after { top: 37px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cal-load-wave::before,
+  .cal-load-wave::after {
+    animation: cal-loading-fade 140ms ease-out both;
+  }
+
+  .cal-grid-reveal:not(.is-loading) .cal-dots,
+  .cal-grid-reveal:not(.is-loading) .cal-cell-titles {
+    animation: cal-loading-fade 140ms ease-out 140ms both;
+  }
+}

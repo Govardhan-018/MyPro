@@ -9,7 +9,7 @@
  * reminders (one table, `kind`), plus one-off "Remind me" reminders made in
  * Schedules, which can be edited or deleted from here too.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   AlarmClock,
   ArrowLeft,
@@ -24,7 +24,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Loading } from "../ui";
+import "./calendar-loading.css";
 import {
   ALL_DAY_LEAD_OPTIONS,
   LEAD_OPTIONS,
@@ -136,6 +136,10 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
   const [refDate, setRefDate] = useState(() => new Date());
   const agenda = useAgenda(refDate);
   const { items, loading, error, calendar, schedules } = agenda;
+  // Wait for the initial reminder list as well as calendar events, but keep
+  // useAgenda's existing non-blocking Schedules failure policy.
+  const gridLoading = loading || schedules.loading;
+  const gridError = !gridLoading && Boolean(error);
   const todayIso = isoDate(new Date());
   const [selectedIso, setSelectedIso] = useState(todayIso);
   const byDate = useMemo(() => groupByDate(items), [items]);
@@ -329,17 +333,6 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
         </button>
       </div>
 
-      {error && (
-        <div className="data-banner data-banner-error" role="alert">
-          {error}
-        </div>
-      )}
-      {loading && !error && (
-        <div className="data-banner" aria-live="polite">
-          <Loading variant="inline" size={18} text="Loading your calendar…" />
-        </div>
-      )}
-
       <div className="cal-layout">
         <MonthDeck
           year={year}
@@ -353,6 +346,9 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
               todayIso={todayIso}
               selectedIso={selectedIso}
               onSelect={setSelectedIso}
+              loading={y === year && m === month && gridLoading}
+              failed={y === year && m === month && gridError}
+              onRetry={calendar.reload}
             />
           )}
         />
@@ -360,6 +356,7 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
           date={selectedDate}
           isToday={selectedIso === todayIso}
           items={selectedItems}
+          incomplete={gridLoading || gridError}
           onOpen={openItem}
           onAdd={openCreate}
           onDelete={remove}
@@ -599,6 +596,38 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
 
 /* ------------------------------------------------------------------------ */
 
+type GridLoadingPhase = "idle" | "wave" | "reveal" | "fade";
+
+/** Visual-only delay/exit; never changes the agenda's request or cache. */
+function useGridLoadingPhase(loading: boolean, failed: boolean, monthKey: string): GridLoadingPhase {
+  const [phase, setPhase] = useState<GridLoadingPhase>("idle");
+  const wave = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    if (loading) {
+      wave.current = null;
+      setPhase("idle");
+      const timer = window.setTimeout(() => {
+        wave.current = monthKey;
+        setPhase("wave");
+      }, 200);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (wave.current !== monthKey) {
+      setPhase("idle");
+      return;
+    }
+
+    wave.current = null;
+    setPhase(failed ? "fade" : "reveal");
+    const timer = window.setTimeout(() => setPhase("idle"), 490);
+    return () => window.clearTimeout(timer);
+  }, [loading, failed, monthKey]);
+
+  return phase;
+}
+
 function MonthGrid({
   year,
   month,
@@ -606,6 +635,9 @@ function MonthGrid({
   todayIso,
   selectedIso,
   onSelect,
+  loading,
+  failed,
+  onRetry,
 }: {
   year: number;
   month: number;
@@ -613,12 +645,22 @@ function MonthGrid({
   todayIso: string;
   selectedIso: string;
   onSelect: (iso: string) => void;
+  loading: boolean;
+  failed: boolean;
+  onRetry: () => void;
 }) {
+  const phase = useGridLoadingPhase(loading, failed, `${year}-${month}`);
   const first = new Date(year, month, 1);
   const offset = (first.getDay() + 6) % 7; // Monday first
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   // Only as many rows as the month needs — no trailing blank week.
   const cells = Math.ceil((offset + daysInMonth) / 7) * 7;
+  const populated = Array.from({ length: daysInMonth }, (_, i) =>
+    byDate.get(isoDate(new Date(year, month, i + 1)))?.length ?? 0,
+  ).filter(Boolean).length;
+  // Stagger populated dates only; even a fully booked month finishes in 490ms.
+  const revealStep = Math.min(20, 240 / Math.max(1, populated - 1));
+  let revealIndex = 0;
 
   return (
     <div className="glass-card cal-month">
@@ -627,50 +669,64 @@ function MonthGrid({
           <span key={d}>{d}</span>
         ))}
       </div>
-      <div className="cal-grid" role="grid">
-        {Array.from({ length: cells }, (_, index) => {
-          const dayNum = index - offset + 1;
-          if (dayNum < 1 || dayNum > daysInMonth) return <span key={index} className="cal-cell cal-cell-empty" />;
-          const date = new Date(year, month, dayNum);
-          const iso = isoDate(date);
-          const dayItems = dayOrder(byDate.get(iso) ?? []);
-          const open = dayItems.filter((i) => !i.completedAt);
-          const label = `${date.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}${
-            dayItems.length ? `, ${dayItems.length} ${dayItems.length === 1 ? "item" : "items"}` : ""
-          }`;
-          return (
-            <button
-              type="button"
-              key={iso}
-              role="gridcell"
-              aria-selected={iso === selectedIso}
-              aria-label={label}
-              className={`cal-cell ${iso === todayIso ? "is-today" : ""} ${iso === selectedIso ? "is-selected" : ""} ${
-                iso < todayIso ? "is-past" : ""
-              }`}
-              onClick={() => onSelect(iso)}
-            >
-              <span className="cal-day-num">{dayNum}</span>
-              <span className="cal-dots" aria-hidden="true">
-                {(open.length ? open : dayItems).slice(0, 3).map((item) => (
-                  <i
-                    key={item.id}
-                    className={`cal-dot ${item.kind === "reminder" ? "is-reminder" : ""} ${item.completedAt ? "is-done" : ""}`}
-                    style={toneVar(item.tone)}
-                  />
-                ))}
-              </span>
-              <span className="cal-cell-titles" aria-hidden="true">
-                {dayItems.slice(0, 2).map((item) => (
-                  <span key={item.id} className={item.completedAt ? "is-done" : ""} style={toneVar(item.tone)}>
-                    {item.title}
-                  </span>
-                ))}
-                {dayItems.length > 2 && <small>+{dayItems.length - 2} more</small>}
-              </span>
-            </button>
-          );
-        })}
+      <div className="cal-grid-frame">
+        <div className={`cal-grid cal-grid-${phase}${loading ? " is-loading" : ""}`} role="grid" aria-busy={loading}>
+          {Array.from({ length: cells }, (_, index) => {
+            const dayNum = index - offset + 1;
+            if (dayNum < 1 || dayNum > daysInMonth) return <span key={index} className="cal-cell cal-cell-empty" />;
+            const date = new Date(year, month, dayNum);
+            const iso = isoDate(date);
+            const dayItems = dayOrder(byDate.get(iso) ?? []);
+            const open = dayItems.filter((i) => !i.completedAt);
+            const timing = {
+              "--cal-wave-delay": `${(Math.floor(index / 7) + index % 7) * 65}ms`,
+              "--cal-reveal-delay": `${140 + (dayItems.length ? revealIndex++ * revealStep : 0)}ms`,
+            } as CSSProperties;
+            const label = `${date.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}${
+              !loading && dayItems.length ? `, ${dayItems.length} ${dayItems.length === 1 ? "item" : "items"}` : ""
+            }`;
+            return (
+              <button
+                type="button"
+                key={iso}
+                role="gridcell"
+                aria-selected={iso === selectedIso}
+                aria-label={label}
+                className={`cal-cell ${iso === todayIso ? "is-today" : ""} ${iso === selectedIso ? "is-selected" : ""} ${
+                  iso < todayIso ? "is-past" : ""
+                }`}
+                onClick={() => onSelect(iso)}
+                style={timing}
+              >
+                {phase !== "idle" && <span className="cal-load-wave" aria-hidden="true" />}
+                <span className="cal-day-num">{dayNum}</span>
+                <span className="cal-dots" aria-hidden="true">
+                  {(open.length ? open : dayItems).slice(0, 3).map((item) => (
+                    <i
+                      key={item.id}
+                      className={`cal-dot ${item.kind === "reminder" ? "is-reminder" : ""} ${item.completedAt ? "is-done" : ""}`}
+                      style={toneVar(item.tone)}
+                    />
+                  ))}
+                </span>
+                <span className="cal-cell-titles" aria-hidden="true">
+                  {dayItems.slice(0, 2).map((item) => (
+                    <span key={item.id} className={item.completedAt ? "is-done" : ""} style={toneVar(item.tone)}>
+                      {item.title}
+                    </span>
+                  ))}
+                  {dayItems.length > 2 && <small>+{dayItems.length - 2} more</small>}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        {failed && (
+          <div className="cal-grid-retry" role="alert">
+            <span>Could not load calendar.</span>
+            <button type="button" onClick={onRetry}>Retry</button>
+          </div>
+        )}
       </div>
       <div className="cal-legend" aria-hidden="true">
         <span>
@@ -688,6 +744,7 @@ function DayPanel({
   date,
   isToday,
   items,
+  incomplete,
   onOpen,
   onAdd,
   onDelete,
@@ -696,6 +753,7 @@ function DayPanel({
   date: Date;
   isToday: boolean;
   items: CalEvent[];
+  incomplete: boolean;
   onOpen: (item: CalEvent) => void;
   onAdd: () => void;
   onDelete: (item: CalEvent) => Promise<void>;
@@ -736,7 +794,7 @@ function DayPanel({
           <span className="section-kicker">{isToday ? date.toLocaleDateString(undefined, { weekday: "long" }).toUpperCase() : "SELECTED DAY"}</span>
           <h2>{heading}</h2>
         </div>
-        <span className="cal-day-count">
+        <span className="cal-day-count" style={incomplete && items.length === 0 ? { visibility: "hidden" } : undefined}>
           {items.length} {items.length === 1 ? "item" : "items"}
         </span>
       </div>
@@ -746,7 +804,7 @@ function DayPanel({
         </p>
       )}
       {items.length === 0 ? (
-        <button type="button" className="cal-day-empty" onClick={onAdd}>
+        <button type="button" className="cal-day-empty" onClick={onAdd} disabled={incomplete} style={incomplete ? { visibility: "hidden" } : undefined}>
           <span>Nothing scheduled.</span>
           <strong>
             <Plus size={15} /> Add a reminder or event
