@@ -741,15 +741,19 @@ export function AssistantView({
 
   const clearConversation = async () => {
     if (sending.current || reading.current || loadingContext.current || wiping.current) return;
+    if (!window.confirm("Permanently clear this chat? Its messages will be deleted from your current conversation. Saved memories, action records and other personal data are kept.")) return;
     wiping.current = true;
     setClearing(true);
     ++conversationVersion.current;
     try {
       if (configured) {
-        try {
-          await api.assistant.clear("wipe");
-        } catch {
-          /* existing best-effort clear behavior */
+        const result = await withChatDeadline(
+          api.assistant.clear("wipe"),
+          HISTORY_TIMEOUT_MS,
+          "Chat deletion could not be verified in time.",
+        );
+        if (result?.ok !== true || result.mode !== "wipe") {
+          throw new Error("Chat deletion was not verified.");
         }
       }
       setMessages([]);
@@ -757,6 +761,10 @@ export function AssistantView({
       setError(null);
       setHistoryError(null);
       resetScroll();
+    } catch {
+      // Keep the displayed history until there is a verified database result.
+      // A failed/timed-out response may still have reached the server.
+      setHistoryError("Could not confirm that chat was cleared. Refresh history before trying again.");
     } finally {
       wiping.current = false;
       setClearing(false);

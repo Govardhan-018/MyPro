@@ -83,12 +83,14 @@ export class AssistantService {
   /** The single continuous thread. Created on demand if it went missing. */
   async primaryConversation(user: AuthUser) {
     const db = this.supabase.forUser(user.token);
-    const { data } = await db
+    const { data, error: lookupError } = await db
       .from('assistant_conversations')
       .select('*')
+      .eq('user_id', user.id)
       .eq('is_primary', true)
       .is('archived_at', null)
       .maybeSingle();
+    if (lookupError) throw new BadRequestException('Could not load the current conversation');
     if (data) return data;
 
     const { data: created, error } = await db
@@ -489,16 +491,35 @@ export class AssistantService {
       const { error } = await db
         .from('assistant_messages')
         .delete()
-        .eq('conversation_id', conversation.id);
-      if (error) throw new BadRequestException(error.message);
+        .eq('conversation_id', conversation.id)
+        .eq('user_id', user.id);
+      if (error) throw new BadRequestException('Could not clear chat messages');
+
+      // A successful request alone is not proof that rows were removed.
+      // Verify the exact remaining count, not an estimate or a local screen.
+      const remaining = await db
+        .from('assistant_messages')
+        .select('id', { count: 'exact', head: true })
+        .eq('conversation_id', conversation.id)
+        .eq('user_id', user.id);
+      if (remaining.error || remaining.count !== 0) {
+        throw new BadRequestException('Could not verify the chat is empty. Refresh history before retrying.');
+      }
     } else {
-      await db
+      const archived = await db
         .from('assistant_conversations')
         .update({ archived_at: new Date().toISOString(), is_primary: false })
-        .eq('id', conversation.id);
-      await db
+        .eq('id', conversation.id)
+        .eq('user_id', user.id)
+        .select('id')
+        .single();
+      if (archived.error || !archived.data) throw new BadRequestException('Could not archive the current conversation');
+      const created = await db
         .from('assistant_conversations')
-        .insert({ user_id: user.id, title: 'MyPro', is_primary: true });
+        .insert({ user_id: user.id, title: 'MyPro', is_primary: true })
+        .select('id')
+        .single();
+      if (created.error || !created.data) throw new BadRequestException('Conversation archived, but the new conversation could not be created');
     }
 
     await this.audit.record({
@@ -508,7 +529,7 @@ export class AssistantService {
       targetType: 'assistant_conversation',
       targetId: conversation.id,
     });
-    return { ok: true, mode };
+    return { ok: true as const, mode };
   }
 
   /**
