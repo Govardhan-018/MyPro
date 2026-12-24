@@ -487,6 +487,12 @@ export type HealthMedicationRow = {
   form?: MedicationForm | null;
   /** Number of pills / fills. */
   quantity?: number | null;
+  dosage?: string | null;
+  frequency?: string | null;
+  started_on?: string | null;
+  ended_on?: string | null;
+  reason?: string | null;
+  observations?: string | null;
 };
 
 /**
@@ -501,7 +507,7 @@ export type HealthRecordRow = {
   /** Null while it is still going on. */
   ended_on: string | null;
   severity: HealthSeverity | null;
-  /** Set when this continues an earlier sickness. */
+  /** Legacy provenance only; episodes have independent membership. */
   parent_record_id?: string | null;
   doctor_visited?: boolean | null;
   /** Doctor or hospital name. */
@@ -516,8 +522,23 @@ export type HealthRecordRow = {
   last_edited_at?: string | null;
   /** Inside the 10-day edit window. */
   editable: boolean;
-  /** When the window closes (ISO), or null if unknown. */
+  /** Exclusive deadline (ISO), or null for ongoing episodes. */
   editable_until: string | null;
+  updates?: HealthUpdateRow[];
+};
+
+export type HealthUpdateRow = Omit<HealthRecordRow, 'updates' | 'editable' | 'editable_until'> & {
+  update_on: string;
+  episode_position: number;
+  status?: string | null;
+  diagnosis?: string | null;
+  health_symptoms?: { id: string; name: string; started_on?: string | null; severity?: string | null; notes?: string | null }[];
+};
+
+export type HealthUpdateInput = Partial<Omit<HealthRecordInput, 'started_on' | 'ended_on' | 'parent_record_id'>> & {
+  update_on: string;
+  confirm_reopen?: boolean;
+  expected_update_id: string;
 };
 
 export type HealthRecordInput = {
@@ -532,5 +553,5 @@ export type HealthRecordInput = {
   consultation_on?: string | null;
   recovery_days?: number | null;
   notes?: string | null;
-  medications?: { name: string; form?: MedicationForm | null; quantity?: number | null }[];
+  medications?: HealthMedicationRow[];
 };

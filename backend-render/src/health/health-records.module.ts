@@ -1,5 +1,5 @@
 import {
-  BadRequestException,
+  BadRequestException, ConflictException,
   Body, Controller, Delete, ForbiddenException, Get, Injectable, Module, NotFoundException, Param, Patch, Post,
   UseGuards,
 } from '@nestjs/common';
@@ -9,22 +9,9 @@ import { AuditService } from '../common/audit.service';
 import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
 import { many, none, one } from '../common/crud';
 
-/**
- * The OWNER's own access to their health data. The assistant does NOT use
- * these routes — it can only go through assistant_read_health() in the
- * database, which requires a live grant (see 0002_rls.sql).
- *
- * Records are logged quickly while unwell — only the symptom and its start
- * date are required — and may be filled in later, within a 10-day window
- * from the last edit (`last_edited_at`, migration 0030). After that the
- * record is locked: every write to it answers 403.
- *
- * No documents or photos: the app does not upload or store any.
- */
-
-/** How long after its last edit a record may still be changed. */
-export const EDIT_WINDOW_MS = 10 * 24 * 60 * 60 * 1000;
-
+/** Owner-only episode CRUD. PostgreSQL owns recovery/lock/date rules and
+ * serializes mutations in health_episode_write (0040). The assistant consent
+ * shutdown from 0036 remains unchanged. */
 export const SEVERITIES = ['mild', 'moderate', 'severe'] as const;
 
 const day = z.string().date();
@@ -35,6 +22,8 @@ const medication = z.object({
   form: opt(z.enum(['pills', 'syrup', 'other'])),
   /** Number of pills / fills. */
   quantity: opt(z.number().int().min(1).max(10_000)),
+  dosage: opt(z.string()), frequency: opt(z.string()), started_on: opt(day),
+  ended_on: opt(day), reason: opt(z.string()), observations: opt(z.string()),
 });
 
 const recordFields = {
@@ -59,11 +48,6 @@ const recordFields = {
 };
 
 const createRecord = z.object(recordFields).superRefine(checkDates);
-const patchRecord = z
-  .object({ ...recordFields, name: recordFields.name.optional(), started_on: day.optional() })
-  .superRefine(checkDates);
-type CreateRecord = z.infer<typeof createRecord>;
-type PatchRecord = z.infer<typeof patchRecord>;
 
 function checkDates(v: { started_on?: string; ended_on?: string | null }, ctx: z.RefinementCtx) {
   if (v.started_on && v.ended_on && v.ended_on < v.started_on) {
@@ -85,41 +69,32 @@ function parse<T extends z.ZodType>(schema: T, body: unknown): z.infer<T> {
   return res.data;
 }
 
-/**
- * Whether a record may still be edited, and until when. Pure, so the rule
- * is pinned by tests; the web app mirrors it from `editable_until`.
- */
-export function editWindow(
-  record: { last_edited_at?: string | null; updated_at?: string | null; created_at?: string | null },
-  now: number = Date.now(),
-): { open: boolean; until: string | null } {
-  const from = record.last_edited_at ?? record.updated_at ?? record.created_at;
-  const at = from ? new Date(from).getTime() : NaN;
-  if (!Number.isFinite(at)) return { open: true, until: null };
-  const until = at + EDIT_WINDOW_MS;
-  return { open: now - at <= EDIT_WINDOW_MS, until: new Date(until).toISOString() };
-}
+const followup = z.object({
+  ...recordFields,
+  name: recordFields.name.optional(),
+  update_on: day,
+  confirm_reopen: z.boolean().optional(),
+  expected_update_id: z.string().uuid(),
+}).omit({ started_on: true, ended_on: true, parent_record_id: true }).strict();
+const editUpdate = z.object({
+  ...recordFields,
+  name: recordFields.name.optional(), started_on: day.optional(),
+  update_id: z.string().uuid().optional(), expected_update_id: z.string().uuid().optional(),
+}).superRefine(checkDates);
+const recovery = z.object({ ended_on: day, expected_update_id: z.string().uuid() }).strict();
+const uuid = z.string().uuid();
 
-const SELECT = '*, health_symptoms(*), health_medications(*)';
-
-type Row = Record<string, unknown> & {
-  id: string;
-  last_edited_at?: string | null;
-  updated_at?: string | null;
-  created_at?: string | null;
-  severity?: string | null;
-};
-
-/** The row as the client sees it: normalised severity and the edit window. */
-function present(row: Row) {
+type Row = Record<string, unknown> & { id: string; updates?: Row[] };
+function present(row: Row): Row {
   const sev = typeof row.severity === 'string' ? row.severity.toLowerCase() : null;
-  const window = editWindow(row);
-  return {
-    ...row,
-    severity: (SEVERITIES as readonly string[]).includes(sev ?? '') ? sev : null,
-    editable: window.open,
-    editable_until: window.until,
-  };
+  return { ...row, severity: (SEVERITIES as readonly string[]).includes(sev ?? '') ? sev : null,
+    ...(row.updates ? { updates: row.updates.map(present) } : {}) };
+}
+function rpcError(error: { code?: string; message: string }): never {
+  if (error.code === '42501') throw new ForbiddenException(error.message);
+  if (error.code === 'P0002') throw new NotFoundException(error.message);
+  if (error.code === '40001') throw new ConflictException(error.message);
+  throw new BadRequestException(error.message);
 }
 
 @Injectable()
@@ -129,109 +104,48 @@ export class HealthService {
     private readonly audit: AuditService,
   ) {}
 
-  async list(user: AuthUser) {
+  async list(user: AuthUser, id?: string): Promise<Row[]> {
     const db = this.supabase.forUser(user.token);
-    const rows = many<Row>(
-      await db.from('health_records').select(SELECT).order('started_on', { ascending: false }),
-    );
-    return rows.map(present);
+    const res = await db.rpc('health_episode_list', { p_id: id ?? null });
+    if (res.error) rpcError(res.error);
+    return ((res.data ?? []) as Row[]).map(present);
   }
-
   async get(user: AuthUser, id: string) {
-    return present(await this.row(user, id));
+    if (!uuid.safeParse(id).success) throw new NotFoundException('No such episode');
+    const row = (await this.list(user, id))[0];
+    if (!row) throw new NotFoundException('No such episode');
+    return row;
   }
-
-  private async row(user: AuthUser, id: string): Promise<Row> {
-    if (!z.string().uuid().safeParse(id).success) throw new NotFoundException('No such record');
+  private async mutate(user: AuthUser, action: string, id: string | null, payload: unknown) {
+    if (id && !uuid.safeParse(id).success) throw new NotFoundException('No such episode');
     const db = this.supabase.forUser(user.token);
-    const res = await db.from('health_records').select(SELECT).eq('id', id).maybeSingle();
-    if (res.error) throw new BadRequestException(res.error.message);
-    if (!res.data) throw new NotFoundException('No such record');
-    return res.data as Row;
+    const res = await db.rpc('health_episode_write', { p_action: action, p_id: id, p_payload: payload });
+    if (res.error) rpcError(res.error);
+    return res.data as string;
   }
-
-  /** 403 once the 10-day window since the last edit has passed. */
-  private assertEditable(row: Row) {
-    if (!editWindow(row).open) throw new ForbiddenException('Editing window (10 days) has expired');
-  }
-
   async create(user: AuthUser, body: unknown) {
-    const { medications, ...fields } = parse(createRecord, body);
-    const db = this.supabase.forUser(user.token);
-    const created = one<{ id: string }>(
-      await db
-        .from('health_records')
-        .insert({ ...this.columns(fields), user_id: user.id, last_edited_at: new Date().toISOString() })
-        .select('id')
-        .single(),
-    );
-    if (medications?.length) await this.replaceMedications(user, created.id, medications);
-    return this.get(user, created.id);
+    const fields = parse(createRecord, body);
+    return this.get(user, await this.mutate(user, 'create', null, fields));
   }
-
   async update(user: AuthUser, id: string, body: unknown) {
-    const existing = await this.row(user, id);
-    this.assertEditable(existing);
-    const { medications, ...fields } = parse(patchRecord, body);
-    if (fields.parent_record_id === id) throw new BadRequestException('A record cannot continue itself');
-    const started = fields.started_on ?? (existing.started_on as string | undefined);
-    const ended = fields.ended_on === undefined ? (existing.ended_on as string | null) : fields.ended_on;
-    if (started && ended && ended < started) throw new BadRequestException('It cannot end before it started');
-
-    const db = this.supabase.forUser(user.token);
-    none(
-      await db
-        .from('health_records')
-        .update({ ...this.columns(fields), last_edited_at: new Date().toISOString() })
-        .eq('id', id),
-    );
-    if (medications) await this.replaceMedications(user, id, medications);
-    return this.get(user, id);
+    return this.get(user, await this.mutate(user, 'edit', id, parse(editUpdate, body)));
   }
-
-  /** Only the fields actually sent; `undefined` is "not changing". */
-  private columns(fields: Omit<Partial<CreateRecord> & PatchRecord, 'medications'>) {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(fields)) {
-      if (v === undefined) continue;
-      out[k] = typeof v === 'string' && v.trim() === '' ? null : v;
-    }
-    return out;
+  async continue(user: AuthUser, id: string, body: unknown) {
+    return this.get(user, await this.mutate(user, 'continue', id, parse(followup, body)));
   }
-
-  private async replaceMedications(user: AuthUser, recordId: string, list: z.infer<typeof medication>[]) {
-    const db = this.supabase.forUser(user.token);
-    none(await db.from('health_medications').delete().eq('health_record_id', recordId));
-    if (!list.length) return;
-    none(
-      await db.from('health_medications').insert(
-        list.map((m) => ({
-          health_record_id: recordId,
-          name: m.name,
-          form: m.form ?? null,
-          quantity: m.quantity ?? null,
-        })),
-      ),
-    );
+  async recover(user: AuthUser, id: string, body: unknown) {
+    return this.get(user, await this.mutate(user, 'recover', id, parse(recovery, body)));
   }
-
+  async removeUpdate(user: AuthUser, id: string, updateId: string) {
+    if (!uuid.safeParse(updateId).success) throw new NotFoundException('No such update');
+    return this.get(user, await this.mutate(user, 'delete_update', id, { update_id: updateId }));
+  }
   async remove(user: AuthUser, id: string) {
-    const db = this.supabase.forUser(user.token);
-    // Deleting your own record is always allowed — the lock guards edits.
-    return none(await db.from('health_records').delete().eq('id', id));
+    await this.mutate(user, 'delete_episode', id, {});
+    return { ok: true };
   }
-
-  /** The native Android screen still adds symptoms one by one. Same lock. */
-  async addSymptom(user: AuthUser, recordId: string, body: unknown) {
-    this.assertEditable(await this.row(user, recordId));
-    const db = this.supabase.forUser(user.token);
-    return one(
-      await db
-        .from('health_symptoms')
-        .insert({ ...parse(symptom, body), health_record_id: recordId })
-        .select('*')
-        .single(),
-    );
+  async addSymptom(user: AuthUser, id: string, body: unknown) {
+    return this.get(user, await this.mutate(user, 'symptom', id, parse(symptom, body)));
   }
 
   // ---- assistant access grants ----
@@ -296,11 +210,20 @@ export class HealthRecordsController {
     return this.health.get(u, id);
   }
 
-  /** Edit within 10 days of the last edit; 403 after. */
+  /** Edit within the episode recovery window; 403 after. */
   @Patch(':id') update(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) {
     return this.health.update(u, id, b);
   }
 
+  @Post(':id/updates') continue(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) {
+    return this.health.continue(u, id, b);
+  }
+  @Post(':id/recover') recover(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) {
+    return this.health.recover(u, id, b);
+  }
+  @Delete(':id/updates/:updateId') removeUpdate(@CurrentUser() u: AuthUser, @Param('id') id: string, @Param('updateId') updateId: string) {
+    return this.health.removeUpdate(u, id, updateId);
+  }
   @Delete(':id') remove(@CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.health.remove(u, id);
   }

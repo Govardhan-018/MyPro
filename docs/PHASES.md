@@ -1277,3 +1277,7 @@ See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, noti
 - Phase 1 — scheduler: server push, validation, transactional writes, run journal and form fixes implemented; staging/hosted SQL and physical phone are separate release gates. See [verification](UPGRADE_PHASE_1.md).
 - Phase 2 — player & notes: compact transport and separate Notes tab, drag-only preview/undo, protected gestures, replay, locked note timestamps, search/edit/delete/undo and saved drafts. Offline note changes use the existing outbox. Automated web tests passed; real media and phone gestures remain a release check.
 - Phase 3 — mobile look and motion: [screen/state inventory, checklist, and verification](UPGRADE_PHASE_3.md). Solid surfaces, shared motion, page/nav transitions, player grip/mini expansion, list movement, counts and progress, and actual 390px browser screenshots. Physical-device performance and exhaustive nested-state coverage remain release checks.
+
+### Health episode repair (0040)
+- One card/episode, end-date lock, prefilled append workflow, confirmed reopen, ordered timeline, recovery and typo correction. No original rows or child records are discarded.
+- Release blocked on reviewed preview, committed private backup, manual 0040 application, and verified app deployment. See [HEALTH_EPISODES.md](HEALTH_EPISODES.md).

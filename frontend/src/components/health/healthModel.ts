@@ -2,7 +2,7 @@
  * Small, pure pieces of the Health page: labels, the edit countdown and the
  * card order. Kept apart from the components so they are tested.
  */
-import type { HealthRecordRow, HealthSeverity, MedicationForm } from "@mypro/shared";
+import type { HealthRecordRow, HealthUpdateRow, HealthSeverity, MedicationForm } from "@mypro/shared";
 
 export const SEVERITY: Record<HealthSeverity, { label: string; hint: string }> = {
   mild: { label: "Mild", hint: "Uncomfortable, carrying on" },
@@ -38,9 +38,10 @@ export function statusLabel(r: Pick<HealthRecordRow, "started_on" | "ended_on">,
  * the server (`editable`, `editable_until`), which is what actually decides.
  */
 export function editBadge(
-  r: Pick<HealthRecordRow, "editable" | "editable_until">,
+  r: Pick<HealthRecordRow, "editable" | "editable_until" | "ended_on">,
   now: number = Date.now(),
 ): { editable: boolean; label: string } {
+  if (!r.ended_on) return { editable: true, label: "Editable while ongoing" };
   if (!r.editable) return { editable: false, label: "Locked" };
   if (!r.editable_until) return { editable: true, label: "Editable" };
   const left = Date.parse(r.editable_until) - now;
@@ -63,4 +64,21 @@ export function medLabel(m: { form?: MedicationForm | null; quantity?: number | 
   if (m.quantity && form) return `${form} × ${m.quantity}`;
   if (m.quantity) return `× ${m.quantity}`;
   return form;
+}
+
+/** Dates are calendar days, not elapsed 24-hour intervals (DST safe). */
+export function episodeDay(started: string, until: string): number {
+  return Math.max(1, Math.round((Date.parse(until) - Date.parse(started)) / 86_400_000) + 1);
+}
+export function timeline(r: HealthRecordRow): HealthUpdateRow[] {
+  return r.updates?.length ? r.updates : [{ ...r, update_on: r.started_on, episode_position: 1 }];
+}
+export function latestUpdate(r: HealthRecordRow): HealthUpdateRow {
+  return timeline(r).at(-1)!;
+}
+export function continuationProblem(date: string, r: HealthRecordRow, today: string): string | null {
+  if (!date || date > today) return "Choose an update date no later than today.";
+  if (date < latestUpdate(r).update_on || date < r.started_on || (r.ended_on && date < r.ended_on))
+    return "The update cannot precede the previous update or recovery.";
+  return null;
 }

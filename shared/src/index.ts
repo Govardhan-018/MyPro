@@ -166,6 +166,8 @@ export type {
   HealthMedicationRow,
   HealthRecordRow,
   HealthRecordInput,
+  HealthUpdateRow,
+  HealthUpdateInput,
 } from './types';
 export {
   WEEKDAY_SHORT,

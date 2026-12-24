@@ -1,339 +1,135 @@
-/**
- * Health — every sickness as a card, coloured by severity (mild mint,
- * moderate amber, severe rose). Tap a card for its details; edit it for 10
- * days after its last edit, after which it is locked (the API enforces the
- * same rule with a 403). No documents or photos are kept.
- */
-import { useEffect, useMemo, useState } from "react";
+/** One card per illness episode. Its updates are independent, ordered snapshots. */
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { HeartPulse, Link2, Lock, Pencil, Pill, Plus, Stethoscope, Trash, X } from "lucide-react";
-import type { HealthRecordInput, HealthRecordRow } from "@mypro/shared";
+import { Check, ChevronRight, HeartPulse, Lock, Pencil, Pill, Plus, Stethoscope, Trash, X } from "lucide-react";
+import type { HealthRecordRow, HealthUpdateRow } from "@mypro/shared";
 import { useHealth } from "../../lib/useHealth";
 import { AnimatedNumber } from "../ui/AnimatedNumber";
 import { ProgressBar } from "../ui/Progress";
 import { HealthWizard } from "./HealthWizard";
-import { SEVERITY, editBadge, medLabel, shortDate, sortRecords, statusLabel } from "./healthModel";
+import { EpisodeUpdateForm } from "./EpisodeUpdateForm";
+import { SEVERITY, editBadge, episodeDay, latestUpdate, medLabel, shortDate, sortRecords, statusLabel, timeline } from "./healthModel";
 
 function localToday(): string {
   const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 }
 
 export function HealthView() {
   const health = useHealth();
-  const [wizard, setWizard] = useState<{ open: boolean; record: HealthRecordRow | null }>({ open: false, record: null });
-  const [detailId, setDetailId] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
+  const [newOpen,setNewOpen] = useState(false);
+  const [form,setForm] = useState<{ id?: string; edit?: HealthUpdateRow } | null>(null);
+  const [detailId,setDetailId] = useState<string|null>(null);
+  const [newUpdateId,setNewUpdateId] = useState<string|null>(null);
+  const [now,setNow] = useState(Date.now);
   const today = localToday();
-
-  // Keep the countdown badges honest while the page sits open.
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  const records = useMemo(() => sortRecords(health.records), [health.records]);
-  const byId = useMemo(() => new Map(health.records.map((r) => [r.id, r])), [health.records]);
-  const ongoing = records.filter((r) => !r.ended_on).length;
-  const detail = detailId ? byId.get(detailId) ?? null : null;
-
-  const save = async (input: HealthRecordInput) => {
-    await health.save(input, wizard.record?.id);
-  };
-
-  return (
-    <div className="page-content health-view hl-view">
-      <header className="page-heading hl-heading">
-        <div>
-          <div className="eyebrow muted-eyebrow">HEALTH</div>
-          <h1>How you’ve been.</h1>
-          <p className="page-meta">
-            {health.loading
-              ? "Loading…"
-              : records.length
-                ? `${ongoing} ongoing · ${records.length} logged`
-                : "Log it while you’re unwell — fill the rest in later."}
-          </p>
-        </div>
-        <button
-          type="button"
-          className="habits-add"
-          onClick={() => setWizard({ open: true, record: null })}
-          disabled={!health.configured}
-          aria-label="Log a sickness"
-        >
-          <Plus size={22} strokeWidth={2.4} />
-        </button>
-      </header>
-
-      {!health.configured && (
-        <div className="data-banner" role="status">
-          Health records need the backend configured — set VITE_API_URL.
-        </div>
-      )}
-      {health.error && (
-        <div className="data-banner data-banner-error habits-banner" role="alert">
-          <span>{health.error}</span>
-          <button type="button" onClick={health.clearError} aria-label="Dismiss">
-            ×
-          </button>
-        </div>
-      )}
-
-      {health.loading ? (
-        <div className="habits-skeleton" aria-label="Loading records">
-          {Array.from({ length: 3 }, (_, i) => (
-            <i key={i} className="bar" />
-          ))}
-        </div>
-      ) : records.length === 0 ? (
-        <section className="habits-empty">
-          <span className="habits-empty-mark" aria-hidden="true">
-            <HeartPulse size={26} />
-          </span>
-          <h2>Nothing logged</h2>
-          <p>When you’re unwell, just name the symptom and when it started. You have 10 days to add the rest.</p>
-          <button
-            type="button"
-            className="hsheet-save"
-            onClick={() => setWizard({ open: true, record: null })}
-            disabled={!health.configured}
-          >
-            Log a sickness
-          </button>
+  useEffect(()=>{const timer=window.setInterval(()=>setNow(Date.now()),60_000);return()=>window.clearInterval(timer);},[]);
+  const records = useMemo(()=>sortRecords(health.records),[health.records]);
+  const ongoing = records.filter(r=>!r.ended_on).length;
+  const detail = records.find(r=>r.id===detailId);
+  const openDetail = (id:string) => { setNewUpdateId(null);setDetailId(id); };
+  return <div className="page-content health-view hl-view">
+    <header className="page-heading hl-heading"><div>
+      <div className="eyebrow muted-eyebrow">HEALTH</div><h1>How you’ve been.</h1>
+      <p className="page-meta">{health.loading?"Loading…":records.length?`${ongoing} ongoing · ${records.length} logged`:"Log it while you’re unwell — fill the rest in later."}</p>
+    </div><button type="button" className="habits-add" onClick={()=>setNewOpen(true)} disabled={!health.configured} aria-label="Log a sickness"><Plus size={22} strokeWidth={2.4}/></button></header>
+    {!health.configured&&<div className="data-banner" role="status">Health records need the backend configured — set VITE_API_URL.</div>}
+    {health.error&&<div className="data-banner data-banner-error habits-banner" role="alert"><span>{health.error}</span><button onClick={health.clearError} aria-label="Dismiss">×</button></div>}
+    {health.loading?<div className="habits-skeleton" aria-label="Loading records">{[0,1,2].map(i=><i key={i} className="bar"/>)}</div>:!records.length?
+      <section className="habits-empty"><span className="habits-empty-mark"><HeartPulse size={26}/></span><h2>Nothing logged</h2><p>Log your symptom and start date. Add updates until you recover.</p><button className="hsheet-save" disabled={!health.configured} onClick={()=>setNewOpen(true)}>Log a sickness</button></section>:
+      <>
+        <section className="health-record-summary glass-card" aria-label="Episode status breakdown">
+          {([{label:"Ongoing",value:ongoing},{label:"Ended",value:records.length-ongoing}]).map(item=><div key={item.label} className="health-record-summary-row"><div><span>{item.label}</span><strong><AnimatedNumber value={item.value}/></strong></div><ProgressBar value={item.value/records.length} height={6}/></div>)}
         </section>
-      ) : (
-        <>
-        <section className="health-record-summary glass-card" aria-label="Record status breakdown">
-          {([{label:"Ongoing",value:ongoing},{label:"Ended",value:records.length-ongoing}]).map(item=>
-            <div key={item.label} className="health-record-summary-row"><div><span>{item.label}</span><strong><AnimatedNumber value={item.value}/></strong></div><ProgressBar value={item.value/records.length} height={6}/></div>
-          )}
-        </section>
-        <div className="hl-cards">
-          {records.map((r) => (
-            <HealthCard
-              key={r.id}
-              record={r}
-              parent={r.parent_record_id ? byId.get(r.parent_record_id) : undefined}
-              now={now}
-              onOpen={() => setDetailId(r.id)}
-              onEdit={() => setWizard({ open: true, record: r })}
-            />
-          ))}
-        </div>
-        </>
-      )}
-
-      <HealthWizard
-        open={wizard.open}
-        record={wizard.record}
-        records={health.records}
-        today={today}
-        onClose={() => setWizard((w) => ({ ...w, open: false }))}
-        onSave={save}
-      />
-      {detail && (
-        <HealthDetail
-          record={detail}
-          parent={detail.parent_record_id ? byId.get(detail.parent_record_id) : undefined}
-          now={now}
-          onClose={() => setDetailId(null)}
-          onEdit={() => {
-            setDetailId(null);
-            setWizard({ open: true, record: detail });
-          }}
-          onDelete={async () => {
-            await health.remove(detail.id);
-            setDetailId(null);
-          }}
-        />
-      )}
-    </div>
-  );
+        <div className="hl-cards">{records.map(r=><HealthCard key={r.id} record={r} now={now} today={today} onOpen={()=>openDetail(r.id)} onEdit={()=>{setDetailId(null);setForm({id:r.id,edit:latestUpdate(r)});}}/>)}</div>
+      </>}
+    <HealthWizard open={newOpen} record={null} records={records} today={today} onClose={()=>setNewOpen(false)}
+      onContinue={()=>{setNewOpen(false);setForm({});}} onSave={async input=>{await health.save(input);}}/>
+    {form&&<EpisodeUpdateForm records={records} initialId={form.id} edit={form.edit} today={today}
+      onClose={()=>{if(form.id)setDetailId(form.id);setForm(null);}}
+      onContinue={async(id,input)=>{const row=await health.continueEpisode(id,input);setForm(null);setDetailId(id);setNewUpdateId(latestUpdate(row).id);}}
+      onEdit={async(id,input)=>{await health.save(input,id);setForm(null);openDetail(id);}}/>}
+    {detail&&!form&&<HealthDetail key={detail.id} record={detail} now={now} today={today} newUpdateId={newUpdateId}
+      onClose={()=>{setDetailId(null);setNewUpdateId(null);}}
+      onContinue={()=>setForm({id:detail.id})} onEdit={u=>setForm({id:detail.id,edit:u})}
+      onRecover={async date=>{await health.recover(detail.id,date,latestUpdate(detail).id);}}
+      onDeleteUpdate={async id=>{await health.removeUpdate(detail.id,id);}}
+      onDeleteEpisode={async()=>{await health.remove(detail.id);setDetailId(null);}}/>}
+  </div>;
 }
 
-function HealthCard({
-  record: r,
-  parent,
-  now,
-  onOpen,
-  onEdit,
-}: {
-  record: HealthRecordRow;
-  parent?: HealthRecordRow;
-  now: number;
-  onOpen: () => void;
-  onEdit: () => void;
-}) {
-  const badge = editBadge(r, now);
-  const meds = r.health_medications?.length ?? 0;
-  const sev = r.severity;
-  return (
-    <article className={`hl-card ${r.ended_on ? "" : "ongoing"}`} data-severity={sev ?? "none"}>
-      <button type="button" className="hl-open" onClick={onOpen} aria-label={`${r.name}: details`}>
-        <span className="hl-badge" aria-hidden="true">
-          <HeartPulse size={20} />
+function HealthCard({record:r,now,today,onOpen,onEdit}:{record:HealthRecordRow;now:number;today:string;onOpen:()=>void;onEdit:()=>void}) {
+  const badge=editBadge(r,now), meds=r.health_medications?.length??0;
+  const history=timeline(r);
+  return <article className={`hl-card ${r.ended_on?"":"ongoing"}`} data-severity={r.severity??"none"}>
+    <button className="hl-open" onClick={onOpen} aria-label={`${r.name}: timeline`}>
+      <span className="hl-badge" aria-hidden="true"><HeartPulse size={20}/></span>
+      <span className="hl-text"><span className="hl-title">{r.name}</span>
+        <span className="hl-meta">
+          {r.severity&&<span className="hl-sev">{SEVERITY[r.severity].label}</span>}
+          <span className="hl-status">{r.ended_on?"Recovered":"Ongoing"}</span>
+          <span className="hl-day">Day {episodeDay(r.started_on,r.ended_on??today)}</span>
+          {r.doctor_visited&&<span className="hl-flag"><Stethoscope size={12}/> Doctor</span>}
+          {!!meds&&<span className="hl-flag"><Pill size={12}/> {meds}</span>}
         </span>
-        <span className="hl-text">
-          <span className="hl-title">{r.name}</span>
-          <span className="hl-meta">
-            {sev && <span className="hl-sev">{SEVERITY[sev].label}</span>}
-            <span className={`hl-status ${r.ended_on ? "" : "is-ongoing"}`}>{statusLabel(r)}</span>
-            {r.doctor_visited && (
-              <span className="hl-flag" title="Saw a doctor">
-                <Stethoscope size={12} /> Doctor
-              </span>
-            )}
-            {meds > 0 && (
-              <span className="hl-flag" title={`${meds} medicine${meds === 1 ? "" : "s"}`}>
-                <Pill size={12} /> {meds}
-              </span>
-            )}
-            {r.parent_record_id && (
-              <span className="hl-flag hl-cont">
-                <Link2 size={12} /> {parent ? `Continues ${parent.name}` : "Continuation"}
-              </span>
-            )}
-          </span>
-        </span>
-      </button>
-      <div className="hl-side">
-        {badge.editable ? (
-          <button type="button" className="hl-edit" onClick={onEdit} aria-label={`Edit ${r.name}`}>
-            <Pencil size={16} />
-          </button>
-        ) : (
-          <span className="hl-lock" title="The 10-day edit window has closed">
-            <Lock size={12} /> Locked
-          </span>
-        )}
-      </div>
-      {badge.editable && <span className="hl-window">{badge.label}</span>}
-    </article>
-  );
+      </span>
+    </button>
+    <div className="hl-side">{badge.editable?<button className="hl-edit" aria-label={`Edit ${r.name}`} onClick={onEdit}><Pencil size={16}/></button>:<span className="hl-lock"><Lock size={12}/> Locked</span>}</div>
+    <button className="hl-chain" onClick={onOpen} aria-label={`View ${history.length} episode updates`}>
+      <span>{history.map((u,i)=><span key={u.id}>{i>0&&<span className="hl-arrow"> → </span>}{u.name}</span>)}</span><ChevronRight size={15}/>
+    </button>
+    <div className="hl-card-footer"><span>{badge.label}</span><span>{history.length} {history.length===1?"update":"updates"}</span></div>
+  </article>;
 }
 
-function HealthDetail({
-  record: r,
-  parent,
-  now,
-  onClose,
-  onEdit,
-  onDelete,
-}: {
-  record: HealthRecordRow;
-  parent?: HealthRecordRow;
-  now: number;
-  onClose: () => void;
-  onEdit: () => void;
-  onDelete: () => Promise<void>;
+function HealthDetail({record:r,now,today,newUpdateId,onClose,onContinue,onEdit,onRecover,onDeleteUpdate,onDeleteEpisode}:{
+  record:HealthRecordRow;now:number;today:string;newUpdateId:string|null;onClose:()=>void;onContinue:()=>void;onEdit:(u:HealthUpdateRow)=>void;
+  onRecover:(date:string)=>Promise<void>;onDeleteUpdate:(id:string)=>Promise<void>;onDeleteEpisode:()=>Promise<void>;
 }) {
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const badge = editBadge(r, now);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
-    };
-  }, [onClose]);
-
-  const rows: [string, string][] = [
-    ["Severity", r.severity ? SEVERITY[r.severity].label : "Not recorded"],
-    ["Started", shortDate(r.started_on)],
-    ["Ended", r.ended_on ? shortDate(r.ended_on) : "Still going on"],
-    ...(r.parent_record_id ? ([["Continues", parent ? `${parent.name} · ${shortDate(parent.started_on)}` : "An earlier sickness"]] as [string, string][]) : []),
-    ["Doctor", r.doctor_visited === true ? "Visited" : r.doctor_visited === false ? "Didn’t visit" : "Not recorded"],
-    ...(r.doctor_visited
-      ? ([
-          ["Doctor / hospital", r.doctor || "—"],
-          ["Location", r.hospital_location || "—"],
-          ["Visited on", r.consultation_on ? shortDate(r.consultation_on) : "—"],
-        ] as [string, string][])
-      : []),
-    ["Recovery", r.recovery_days != null ? `${r.recovery_days} day${r.recovery_days === 1 ? "" : "s"}` : "Not recorded"],
-  ];
-
-  return createPortal(
-    <div className="hw-layer" role="presentation" data-no-tab-swipe="true">
-      <div className="hw-backdrop" onClick={onClose} aria-hidden="true" />
-      <div className="hw-sheet" role="dialog" aria-modal="true" aria-label={r.name} data-severity={r.severity ?? "none"}>
-        <div className="hw-grip" aria-hidden="true" />
-        <header className="hw-head">
-          <div>
-            <span className="hw-kicker">{statusLabel(r)}</span>
-            <h2>{r.name}</h2>
+  const badge=editBadge(r,now), history=timeline(r);
+  const [recovering,setRecovering]=useState(false), [end,setEnd]=useState(today);
+  const [confirm,setConfirm]=useState<string|null>(null), [busy,setBusy]=useState(false), [error,setError]=useState("");
+  const latestRef=useRef<HTMLLIElement>(null);
+  useEffect(()=>{
+    const prev=document.body.style.overflow;document.body.style.overflow="hidden";
+    const key=(e:KeyboardEvent)=>{if(e.key==="Escape"&&!busy)onClose();};window.addEventListener("keydown",key);
+    return()=>{document.body.style.overflow=prev;window.removeEventListener("keydown",key);};
+  },[onClose,busy]);
+  useEffect(()=>{if(newUpdateId&&latestRef.current)latestRef.current.scrollIntoView({block:"nearest",behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth"});},[newUpdateId]);
+  const run=async(action:()=>Promise<void>)=>{setBusy(true);setError("");try{await action();setConfirm(null);}catch(e){setError(e instanceof Error?e.message:"Could not save change.");}finally{setBusy(false);}};
+  const deleteItem=(id:string,fn:()=>Promise<void>)=>{if(confirm===id)void run(fn);else setConfirm(id);};
+  return createPortal(<div className="hw-layer" data-no-tab-swipe="true">
+    <div className="hw-backdrop" onClick={()=>!busy&&onClose()}/>
+    <section className="hw-sheet hl-timeline-sheet" role="dialog" aria-modal="true" aria-label="Episode timeline" data-severity={r.severity??"none"}>
+      <div className="hw-grip"/>
+      <header className="hw-head"><div><span className="hw-kicker">{r.ended_on?"Recovered":"Ongoing"} · Day {episodeDay(r.started_on,r.ended_on??today)}</span><h2>{r.name}</h2></div><button className="hw-close" disabled={busy} onClick={onClose} aria-label="Close"><X size={18}/></button></header>
+      <div className="hw-body">
+        <div className="hl-episode-info"><span>Started <strong>{shortDate(r.started_on)}</strong></span><span>{r.ended_on?<>Recovered <strong>{shortDate(r.ended_on)}</strong></>:<strong>Still ongoing</strong>}</span></div>
+        <h3 className="hl-timeline-heading">Timeline <span>{history.length} {history.length===1?"update":"updates"}</span></h3>
+        <ol className="hl-timeline">{history.map((u,i)=><li key={u.id} ref={u.id===newUpdateId?latestRef:undefined} className={u.id===newUpdateId?"hl-timeline-new":""} data-severity={u.severity??"none"}>
+          <div className="hl-timeline-date"><span className="hl-timeline-dot"/>{shortDate(u.update_on)} <span>{i===0?"Started":i===history.length-1?"Latest update":`Update ${i+1}`}</span></div>
+          <div className="hl-update-card">
+            <div className="hl-update-title"><h3>{u.name}</h3>{u.severity&&<span className="hl-sev">{SEVERITY[u.severity].label}</span>}</div>
+            <div className="hl-update-line"><span><Stethoscope size={14}/> Doctor</span><strong>{u.doctor|| (u.doctor_visited===true?"Visited":u.doctor_visited===false?"Not visited":"Not recorded")}</strong></div>
+            {(u.hospital_location||u.consultation_on)&&<p className="hl-update-sub">{[u.hospital_location,shortDate(u.consultation_on)].filter(Boolean).join(" · ")}</p>}
+            <div className="hl-update-line"><span><Pill size={14}/> Medicines</span><strong>{u.health_medications?.length??0}</strong></div>
+            {!!u.health_medications?.length&&<ul className="hl-timeline-meds">{u.health_medications.map((m,j)=><li key={m.id??j}>{m.name}{[medLabel(m),m.dosage,m.frequency,m.reason,m.observations].filter(Boolean).length>0&&<small>{[medLabel(m),m.dosage,m.frequency,m.reason,m.observations].filter(Boolean).join(" · ")}</small>}</li>)}</ul>}
+            {!!u.health_symptoms?.length&&<p className="hl-update-sub">Symptoms: {u.health_symptoms.map(s=>[s.name,s.severity,s.notes].filter(Boolean).join(" · ")).join("; ")}</p>}
+            {u.diagnosis&&<p className="hl-update-sub">Diagnosis: {u.diagnosis}</p>}
+            {u.notes&&<p className="hl-notes">{u.notes}</p>}
+            {u.recovery_days!=null&&<p className="hl-update-sub">Recovery recorded: {u.recovery_days} days</p>}
+            {badge.editable&&<div className="hl-update-actions"><button disabled={busy} onClick={()=>onEdit(u)}><Pencil size={14}/> Edit</button>{i>0&&<button disabled={busy} onClick={()=>deleteItem(u.id,()=>onDeleteUpdate(u.id))}><Trash size={14}/> {confirm===u.id?"Confirm delete":"Delete update"}</button>}</div>}
           </div>
-          <button type="button" className="hw-close" onClick={onClose} aria-label="Close">
-            <X size={18} />
-          </button>
-        </header>
-        <div className="hw-body">
-          <dl className="hl-detail">
-            {rows.map(([k, v]) => (
-              <div key={k}>
-                <dt>{k}</dt>
-                <dd>{v}</dd>
-              </div>
-            ))}
-          </dl>
-          <h3 className="hl-detail-h">Medicines</h3>
-          {r.health_medications?.length ? (
-            <ul className="hl-meds">
-              {r.health_medications.map((m, i) => (
-                <li key={m.id ?? i}>
-                  <Pill size={14} /> <span>{m.name}</span>
-                  {medLabel(m) && <small>{medLabel(m)}</small>}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="hl-none">None recorded.</p>
-          )}
-          <h3 className="hl-detail-h">Notes</h3>
-          {r.notes ? <p className="hl-notes">{r.notes}</p> : <p className="hl-none">None.</p>}
-        </div>
-        <footer className="hw-foot">
-          <p className="hl-window-note">
-            {badge.editable
-              ? `${badge.label} — every edit restarts the 10 days.`
-              : "Locked — the 10-day edit window has closed."}
-          </p>
-          <div className="hw-actions">
-            <button
-              type="button"
-              className="hw-back hl-delete"
-              disabled={busy}
-              onClick={async () => {
-                if (!confirm) return setConfirm(true);
-                setBusy(true);
-                try {
-                  await onDelete();
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              <Trash size={15} /> {confirm ? "Tap again" : "Delete"}
-            </button>
-            {badge.editable ? (
-              <button type="button" className="hw-next" onClick={onEdit}>
-                <Pencil size={15} /> Edit
-              </button>
-            ) : (
-              <button type="button" className="hw-next" disabled>
-                <Lock size={15} /> Locked
-              </button>
-            )}
-          </div>
-        </footer>
+        </li>)}</ol>
+        {recovering&&<div className="hl-recovery-form"><label className="hw-field"><span>End date</span><input type="date" value={end} min={latestUpdate(r).update_on} max={today} onChange={e=>setEnd(e.target.value)}/></label><p className="hw-hint">This closes the entire episode. Its 10-day edit window starts on this date.</p>
+          <div className="hw-actions"><button className="hw-back" disabled={busy} onClick={()=>setRecovering(false)}>Cancel</button><button className="hw-next" disabled={busy} onClick={()=>{if(!end||end<latestUpdate(r).update_on||end>today)return setError("Choose an end date between the latest update and today.");void run(async()=>{await onRecover(end);setRecovering(false);});}}>Confirm recovery</button></div></div>}
       </div>
-    </div>,
-    document.querySelector(".app-shell") ?? document.body,
-  );
+      <footer className="hw-foot"><p className="hl-window-note">{badge.label}{r.ended_on&&badge.editable?" · after recovery":""}</p>
+        {error&&<p className="hw-error" role="alert">{error}</p>}
+        {badge.editable&&<div className="hl-episode-actions"><button className="hw-back" disabled={busy} onClick={onContinue}><Plus size={16}/> Add update</button>
+          {!r.ended_on&&!recovering&&<button className="hw-next" disabled={busy} onClick={()=>{setRecovering(true);setEnd(today);setError("");requestAnimationFrame(()=>document.querySelector(".hl-recovery-form")?.scrollIntoView({block:"nearest"}));}}><Check size={16}/> Mark recovered</button>}</div>}
+        <button className="hl-delete-episode" disabled={busy} onClick={()=>deleteItem("episode",onDeleteEpisode)}><Trash size={13}/> {confirm==="episode"?"Confirm deleting entire episode":"Delete episode"}</button>
+      </footer>
+    </section>
+  </div>,document.querySelector(".app-shell")??document.body);
 }

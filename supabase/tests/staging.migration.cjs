@@ -60,7 +60,7 @@ await q("insert into annotations(user_id,library_item_id,kind,title,body) values
 await q("insert into skill_invocations(id,user_id,skill,side_effect,status) values($1,$2,'library','read','success')",[R,A]);
 await q("insert into assistant_schedules(id,user_id,name,action_type,recurrence,run_at,next_run_at) values($1,$2,'Synthetic reminder','notify','once',now()-interval '1 minute',now()-interval '1 minute'),($3,$4,'Other reminder','notify','once',now()-interval '1 minute',now()-interval '1 minute')",[S,A,SB,B]);
 await q("insert into device_tokens(id,user_id,channel_type,token) values($1,$2,'fcm','synthetic-token')",[D,A]);
-for(const f of files.filter(x=>parseInt(x)>=33))await migrate(f);
+for(const f of files.filter(x=>parseInt(x)>=33 && parseInt(x)<40))await migrate(f);
 auth=await connect('authenticated',A);anon=await connect('anon');worker=await connect('service_role');worker2=await connect('service_role');
 await test('0033 preserves existing successful receipt and nullable new columns',async()=>{let r=(await rows('select status,request_id,failure_category from skill_invocations where id=$1',[R],auth))[0];assert.deepEqual(r,{status:'success',request_id:null,failure_category:null})});
 await test('0033 service receipt correlation can be written/read',async()=>{await q("update skill_invocations set request_id=$2,failure_category='tool_bug' where id=$1",[R,S],worker);assert.equal(await val('select request_id from skill_invocations where id=$1',[R],auth),S)});

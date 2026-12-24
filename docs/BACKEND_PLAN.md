@@ -401,13 +401,15 @@ item_sources(
 ### 4.10 Health (gated — separate, minimal, auditable)
 
 ```sql
-health_records(id, user_id, name, status, severity,     -- severity: mild|moderate|severe
+health_episodes(id, user_id, started_on date, ended_on date, created_at) -- 0040: one illness
+health_records(id, user_id, episode_id, update_on date, episode_position, -- 0040: timeline snapshot
+               name, status, severity,     -- severity: mild|moderate|severe
                started_on date, ended_on date, diagnosis text,
                doctor text, consultation_on date, notes text,
-               parent_record_id → health_records,         -- 0030: "Continuation" (same owner)
+               parent_record_id → health_records,         -- legacy provenance only
                doctor_visited bool, hospital_location text,  -- 0030
                recovery_days int,                         -- 0030
-               last_edited_at timestamptz)                -- 0030: 10-day edit window
+               last_edited_at timestamptz)                -- legacy edit timestamp; not a lock
 health_symptoms(id, health_record_id, name, started_on date, severity text, notes text)   -- 1:M
 health_medications(id, health_record_id, name, dosage text, frequency text,
                    started_on date, ended_on date, reason text, observations text,
@@ -422,14 +424,18 @@ health_access_grants(
 )
 ```
 
-Only `name` (the symptom) and `started_on` are required; everything else is
-filled in later. A record is editable for **10 days from its last edit**
-(`last_edited_at`, reset by every successful edit) — `PATCH /health/records/:id`
-and the legacy symptom route answer **403 "Editing window (10 days) has
-expired"** after that (`editWindow` in `health-records.module.ts`). Responses
-carry `editable` and `editable_until` so the UI never guesses. Medications are
-written with the record (`medications: [...]` replaces the set). No documents
-or photos are uploaded or stored.
+Only `name` and `started_on` are required to create an illness episode.
+Ongoing episodes never lock. After recovery, the existing 10-day edit window
+is measured in the profile's calendar timezone: the episode locks at local
+midnight after the tenth day following its end date. Editing does not reset
+the window. Continuation appends a date-ordered snapshot to the episode,
+carrying forward medicines and symptoms unless explicitly changed; reopening
+a recent recovery requires confirmation. The episode's original start remains
+unchanged. The database serializes owner-only writes, validates dates and
+rejects stale continuation requests. Existing health rows and child IDs,
+fields and document references are preserved during migration 0040.
+See [HEALTH_EPISODES.md](HEALTH_EPISODES.md) for the backup/preview/deployment gate.
+The assistant health-access shutdown from 0036 remains unchanged.
 
 ### 4.11 Assistant (the friend)
 
@@ -776,9 +782,11 @@ channels: `push | telegram | email | in_app`. Full field table in `backend/READM
 /api/v1/tasks                            GET/POST/PATCH/DELETE
 /api/v1/health/records                   GET/POST       (POST: name + started_on required;
                                                        medications ride along)
-    /:id                                 GET/PATCH/DELETE (PATCH: 403 after 10 days since
-                                                       the last edit)
-    /:id/symptoms                        POST          (legacy, Android native; same lock)
+    /:id                                 GET/PATCH/DELETE (episode ID; edit a snapshot or delete episode)
+    /:id/updates                         POST          (append, explicitly confirm reopening)
+    /:id/updates/:updateId               DELETE        (remove later update without splitting episode)
+    /:id/recover                         POST          (close entire episode; recovery date required)
+    /:id/symptoms                        POST          (legacy owner action; same episode lock)
 /api/v1/health/grant                     GET/POST/DELETE
 /api/v1/notifications                    GET/PATCH/DELETE (+ /read-all, /:id/read; DELETE clears read ones)
 /api/v1/devices                          GET/POST/DELETE

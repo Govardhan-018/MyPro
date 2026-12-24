@@ -2,14 +2,14 @@
  * The health data layer (migration 0030).
  *
  * Records are logged fast while unwell — only the symptom and its start date
- * are required — and filled in later, within 10 days of the last edit. The
+ * are required — and filled in later, until 10 days after recovery. The
  * server is the authority on that window (`editable`, `editable_until`); a
  * late edit answers 403 and the list reloads so the card shows Locked.
  *
  * No documents or photos: nothing is uploaded or stored.
  */
 import { useCallback, useEffect, useState } from 'react';
-import type { HealthRecordInput, HealthRecordRow } from '@mypro/shared';
+import type { HealthRecordInput, HealthRecordRow, HealthUpdateInput } from '@mypro/shared';
 import { api, ApiError } from './api';
 import { isApiConfigured } from './env';
 
@@ -20,7 +20,10 @@ export interface HealthState {
   records: HealthRecordRow[];
   reload: () => Promise<void>;
   /** Create (no id) or edit (id). Throws with the server's message. */
-  save: (input: HealthRecordInput, id?: string) => Promise<HealthRecordRow>;
+  save: (input: HealthRecordInput | (Partial<HealthRecordInput> & { update_id?: string; expected_update_id?: string }), id?: string) => Promise<HealthRecordRow>;
+  continueEpisode: (id: string, input: HealthUpdateInput) => Promise<HealthRecordRow>;
+  recover: (id: string, date: string, latestId: string) => Promise<HealthRecordRow>;
+  removeUpdate: (id: string, updateId: string) => Promise<HealthRecordRow>;
   remove: (id: string) => Promise<void>;
   clearError: () => void;
 }
@@ -50,30 +53,30 @@ export function useHealth(): HealthState {
     void reload();
   }, [reload]);
 
-  const save = useCallback(
-    async (input: HealthRecordInput, id?: string) => {
-      try {
-        const row = id ? await api.health.update(id, input) : await api.health.create(input);
-        setRecords((list) => (id ? list.map((r) => (r.id === id ? row : r)) : [row, ...list]));
-        return row;
-      } catch (err) {
-        // The window closed while the form was open: show it as Locked.
-        if (err instanceof ApiError && err.status === 403) void reload();
-        throw err;
-      }
-    },
-    [reload],
-  );
+  const store = useCallback(async (request: () => Promise<HealthRecordRow>) => {
+    try {
+      const row = await request();
+      setRecords(list => list.some(r => r.id === row.id)
+        ? list.map(r => r.id === row.id ? row : r) : [row, ...list]);
+      return row;
+    } catch (err) {
+      if (err instanceof ApiError && [403, 409].includes(err.status)) void reload();
+      throw err;
+    }
+  }, [reload]);
 
+  const save: HealthState['save'] = (input, id) =>
+    store(() => id ? api.health.update(id, input) : api.health.create(input));
+  const continueEpisode: HealthState['continueEpisode'] = (id,input) =>
+    store(() => api.health.continue(id,input));
+  const recover: HealthState['recover'] = (id,date,latest) =>
+    store(() => api.health.recover(id,date,latest));
+  const removeUpdate: HealthState['removeUpdate'] = (id,updateId) =>
+    store(() => api.health.removeUpdate(id,updateId));
   const remove = useCallback(async (id: string) => {
     await api.health.remove(id);
-    setRecords((list) =>
-      list
-        .filter((r) => r.id !== id)
-        // The database unlinks continuations of a deleted record; mirror it.
-        .map((r) => (r.parent_record_id === id ? { ...r, parent_record_id: null } : r)),
-    );
+    setRecords(list => list.filter(r => r.id !== id));
   }, []);
 
-  return { configured, loading, error, records, reload, save, remove, clearError: () => setError(null) };
+  return { configured, loading, error, records, reload, save, continueEpisode, recover, removeUpdate, remove, clearError: () => setError(null) };
 }

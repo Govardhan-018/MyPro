@@ -32,6 +32,7 @@ import type {
   HabitListResponse,
   HabitResponse,
   HealthRecordInput,
+  HealthUpdateInput,
   HealthRecordRow,
 } from './types';
 
@@ -387,9 +388,14 @@ export function createApi(
       /** Only `name` and `started_on` are required; medications ride along. */
       create: (body: HealthRecordInput | Record<string, unknown>) =>
         post<HealthRecordRow>('/health/records', body),
-      /** 403 once 10 days have passed since the record's last edit. */
+      /** 403 once 10 days have passed after recovery. */
       update: (id: string, body: Partial<HealthRecordInput> | Record<string, unknown>) =>
         patch<HealthRecordRow>(`/health/records/${id}`, body),
+      continue: (id: string, body: HealthUpdateInput) =>
+        post<HealthRecordRow>(`/health/records/${id}/updates`, body),
+      recover: (id: string, ended_on: string, expected_update_id: string) =>
+        post<HealthRecordRow>(`/health/records/${id}/recover`, { ended_on, expected_update_id }),
+      removeUpdate: (id: string, updateId: string) => del(`/health/records/${id}/updates/${updateId}`) as Promise<HealthRecordRow>,
       remove: (id: string) => del(`/health/records/${id}`),
       /** Legacy (the native Android screen); same 10-day lock. */
       addSymptom: (id: string, body: Record<string, unknown>) =>

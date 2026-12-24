@@ -138,6 +138,7 @@ export function HealthWizard({
   today,
   onClose,
   onSave,
+  onContinue,
 }: {
   open: boolean;
   /** Edit this record; absent → a new one. */
@@ -147,6 +148,7 @@ export function HealthWizard({
   today: string;
   onClose: () => void;
   onSave: (input: HealthRecordInput) => Promise<void>;
+  onContinue: () => void;
 }) {
   const [draft, setDraft] = useState<Draft>(() => draftFrom(record, today));
   const [step, setStep] = useState(0);
@@ -177,6 +179,8 @@ export function HealthWizard({
     ? "Name the symptom to continue"
     : !draft.startedOn
       ? "Pick when it started"
+      : draft.startedOn > today || draft.endedOn > today || draft.visitOn > today
+        ? "Dates cannot be in the future"
       : draft.endedOn && draft.endedOn < draft.startedOn
         ? "It can’t end before it started"
         : draft.origin === "continuation" && !draft.parentId
@@ -308,26 +312,13 @@ export function HealthWizard({
                   role="radio"
                   aria-checked={draft.origin === o}
                   className={draft.origin === o ? "selected" : ""}
-                  onClick={() => set("origin", o)}
-                  disabled={o === "continuation" && !others.length}
+                  onClick={() => o === "continuation" ? onContinue() : set("origin", o)}
+                  disabled={o === "continuation" && !others.some(r => r.editable)}
                 >
                   {o === "new" ? "New sickness" : "Continuation"}
                 </button>
               ))}
             </div>
-            {draft.origin === "continuation" && (
-              <label className="hw-field">
-                <span>Continues</span>
-                <select value={draft.parentId} onChange={(e) => set("parentId", e.target.value)}>
-                  <option value="">Pick an earlier sickness…</option>
-                  {others.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} · {shortDate(r.started_on)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
             <label className="hw-field">
               <span>
                 Symptom <em>required</em>
