@@ -1099,3 +1099,8 @@ interests set to `push`. `proactive_dispatch_log` stops the same story ever
 repeating and the same topic within 24h. Budget `PROACTIVE_MAX_DAILY_MESSAGES`,
 switch `ENABLE_PROACTIVE_AGENT`, catch-up 90s after boot, manual run at
 `POST /assistant/proactive/run` (1/min/user). Composing stays tool-free.
+
+
+## Reliability review branch (2026-12-24)
+
+See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, notification control/delivery and capability changes, safety contract, model/cost assessment, tests and outstanding deployment gates. These changes are proposed; no production migration, merge or deployment has been performed.

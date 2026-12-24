@@ -124,8 +124,8 @@ describe('verificationNote', () => {
     ]);
     const note = verificationNote(outcomes);
 
-    expect(note).toContain('DONE: s1');
-    expect(note).toContain('FAILED: s2');
+    expect(note).toContain('DONE: step 1');
+    expect(note).toContain('FAILED: step 2');
     expect(note).toContain('clash');
     expect(note).toContain('WAITING ON THEM');
     expect(note).toContain('Claim only what is marked DONE.');

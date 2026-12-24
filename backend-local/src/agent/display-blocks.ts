@@ -31,6 +31,8 @@ export type DisplayBlock =
         url: string;
         publisher?: string;
         published_at?: string;
+        published_at_local?: string;
+        fetched_at_local?: string;
         snippet?: string;
       }[];
     }
@@ -43,6 +45,9 @@ export type DisplayBlock =
         home: string;
         away: string;
         starts_at?: string;
+        starts_at_local?: string;
+        format?: string;
+        source_url?: string;
         /** No confirmed kickoff; the UI must not render midnight as a time. */
         time_unknown?: boolean;
         venue?: string;
@@ -152,6 +157,8 @@ export function buildBlocks(outputs: readonly ToolOutput[]): DisplayBlock[] {
             url: safeUrl(s.url) ?? '',
             publisher: str(s.publisher),
             published_at: str(s.published_at),
+            published_at_local: str(s.published_at_local),
+            fetched_at_local: str(s.fetched_at_local),
             snippet: str(s.snippet)?.slice(0, 220),
           }))
           .filter((s) => s.title && s.url)
@@ -224,6 +231,8 @@ export function buildBlocks(outputs: readonly ToolOutput[]): DisplayBlock[] {
             url: safeUrl(s.url) ?? '',
             publisher: str(s.publisher),
             published_at: str(s.published_at),
+            published_at_local: str(s.published_at_local),
+            fetched_at_local: str(s.fetched_at_local),
             snippet: str(s.snippet)?.slice(0, 220),
           }))
           .filter((s) => s.title && s.url)
@@ -237,6 +246,9 @@ export function buildBlocks(outputs: readonly ToolOutput[]): DisplayBlock[] {
             home: str(f.home) ?? '',
             away: str(f.away) ?? '',
             starts_at: str(f.starts_at),
+            starts_at_local: str(f.starts_at_local),
+            format: str(f.format),
+            source_url: safeUrl(f.source_url),
             time_unknown: f.time_unknown === true,
             venue: str(f.venue),
             status: str(f.status),

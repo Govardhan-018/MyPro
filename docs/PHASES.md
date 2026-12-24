@@ -1265,3 +1265,8 @@ stays on the existing `outward` tier — parked for approval.
   blank `VITE_AGENT_URL` now auto-targets `http://localhost:8787/api/v1`
   (`frontend/src/lib/client.ts`, DEV-only). Production builds are unaffected
   and still discover through render.
+
+
+## Reliability review branch (2026-12-24)
+
+See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, notification control/delivery and capability changes, safety contract, model/cost assessment, tests and outstanding deployment gates. These changes are proposed; no production migration, merge or deployment has been performed.

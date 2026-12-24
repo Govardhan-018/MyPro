@@ -53,6 +53,7 @@ export class IntentRouterService {
     capabilities: Capability[];
     budget: EffortBudget;
     model?: string;
+    context?: string;
   }): Promise<RouteResult> {
     const { text, capabilities, budget } = params;
 
@@ -71,7 +72,7 @@ export class IntentRouterService {
       return { capabilities: keyword.selected, ambiguous: true, viaModel: false, scores: keyword.scores };
     }
 
-    const narrowed = await this.askModel(text, capabilities, params.model);
+    const narrowed = await this.askModel(text, capabilities, params.model, params.context);
     if (!narrowed?.length) {
       return { capabilities: keyword.selected, ambiguous: true, viaModel: false, scores: keyword.scores };
     }
@@ -88,6 +89,7 @@ export class IntentRouterService {
     text: string,
     capabilities: Capability[],
     model?: string,
+    context?: string,
   ): Promise<string[] | null> {
     const eligible = capabilities.filter((c) => c.enabled);
     const catalogue = eligible
@@ -100,7 +102,7 @@ export class IntentRouterService {
         temperature: 0,
         maxTokens: ROUTER_MAX_TOKENS,
         reasoningEffort: 'low',
-        system: `${ROUTER_SYSTEM}\n\nCAPABILITIES\n${catalogue}`,
+        system: `${ROUTER_SYSTEM}\n${context ?? ''}\n\nCAPABILITIES\n${catalogue}`,
         messages: [{ role: 'user', text }],
       });
 

@@ -6,6 +6,7 @@ import { FetchRefused } from './http.service';
 import type {
   AnswerResult,
   ExtractResult,
+  FixtureDoc,
   MediaQuery,
   MediaResult,
   ProviderKind,
@@ -244,7 +245,11 @@ export class ResearchService {
         priority: params.priority,
       },
     );
-    return { ...outcome, fixtures: outcome.fixtures.slice(0, limit) };
+    const exact=(f:FixtureDoc)=>(!params.from&&!params.to)||!!f.starts_at&&
+      (!params.from||(f.time_unknown?f.starts_at.slice(0,10)>=params.from.slice(0,10):Date.parse(f.starts_at)>=Date.parse(params.from)))&&
+      (!params.to||Date.parse(f.starts_at)<=Date.parse(params.to));
+    const fixtures=outcome.fixtures.filter(exact).sort((a,b)=>(Date.parse(a.starts_at!)||Infinity)-(Date.parse(b.starts_at!)||Infinity));
+    return { ...outcome, fixtures:fixtures.slice(0,limit) };
   }
 
   /** Can any configured provider answer a question directly? */
@@ -699,7 +704,7 @@ export function bucketDays(days?: number): number | undefined {
 export function withinDays(sources: SourceDoc[], days?: number, now = Date.now()): SourceDoc[] {
   if (days === undefined) return sources;
   const cutoff = now - days * 86_400_000;
-  return sources.filter((s) => !s.published_at || Date.parse(s.published_at) >= cutoff);
+  return sources.filter(s=>!!s.published_at&&Date.parse(s.published_at)>=cutoff&&Date.parse(s.published_at)<=now);
 }
 
 /** A fixtures window at cacheable precision: from to the hour, to to the day. Exported for tests. */

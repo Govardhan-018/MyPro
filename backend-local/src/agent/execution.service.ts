@@ -1,3 +1,4 @@
+import { unmetGroups, payloadForModel, verifiedAnswer } from '../reliability/answer';
 import { Injectable, Logger } from '@nestjs/common';
 import { LlmService, type LlmMessage, type LlmTool } from '../llm/llm.service';
 import { SkillsService } from '../skills/skills.service';
@@ -21,6 +22,7 @@ export interface ExecutionRequest {
   budget: EffortBudget;
   /** The user's own message this turn (pre-approval is read from it, never from the model). */
   userMessage?: string;
+  now?: Date; requestId?: string; required?: string[][];
 }
 
 export interface ExecutionResult {
@@ -36,6 +38,7 @@ export interface ExecutionResult {
   blocks: DisplayBlock[];
   /** The system prompt as it ended up, including the "already on screen" note. */
   system: string;
+  terminal?: boolean;
 }
 
 /**
@@ -64,6 +67,10 @@ export class ExecutionService {
     private readonly skills: SkillsService,
   ) {}
 
+  async directNotification(user: AuthUser, name:string,args:Record<string,unknown>,context:{conversationId:string;timezone:string;userMessage:string;now?:Date;requestId?:string}){
+    return this.skills.execute(user,name,args,context);
+  }
+
   async run(request: ExecutionRequest): Promise<ExecutionResult> {
     const { budget } = request;
     const messages: LlmMessage[] = [...request.messages];
@@ -75,6 +82,8 @@ export class ExecutionService {
     // the screen is already showing so it stops retyping it.
     let system = request.system;
     let systemTokens = estimateTokens(system);
+    let promptedForRequired = false;
+    const required = request.required ?? [];
 
     for (let step = 0; step < budget.maxToolSteps; step++) {
       // Nothing counted tokens before this; a single page of extracted
@@ -101,8 +110,19 @@ export class ExecutionService {
       });
 
       if (!res.toolCalls.length) {
+        const missing = unmetGroups(required, receipts);
+        // Give the model one opportunity to perform required reads/actions; never
+        // accept an ungrounded final answer for a personal or action request.
+        if (missing.length && !promptedForRequired && step + 1 < budget.maxToolSteps) {
+          promptedForRequired = true;
+          messages.push({ role:'model', text:res.text });
+          messages.push({ role:'user', text:`Use the required authorized capabilities to verify this request: ${missing.map(g=>g.join(' or ')).join(', ')}. If clarification is necessary, do not write anything.` });
+          continue;
+        }
+        const blocks = buildBlocks(outputs);
+        const verified = verifiedAnswer(request.userMessage??'',receipts,outputs,blocks,required);
         return {
-          text: res.text,
+          text: verified ?? res.text, terminal: verified !== undefined,
           receipts,
           steps: step + 1,
           exhausted: false,
@@ -148,14 +168,15 @@ ${note}`;
         responses: results.map((entry) => ({
           id: entry.id,
           name: entry.name,
-          result: entry.content.slice(0, budget.toolResultChars),
+          result: payloadForModel(entry.content, entry.receipt, budget.toolResultChars),
         })),
       });
     }
 
     this.logger.warn(`step budget (${budget.maxToolSteps}) exhausted in ${budget.mode} mode`);
     return {
-      text: '',
+      text: verifiedAnswer(request.userMessage??'',receipts,outputs,buildBlocks(outputs),required) ?? '',
+      terminal: verifiedAnswer(request.userMessage??'',receipts,outputs,buildBlocks(outputs),required) !== undefined,
       receipts,
       steps: budget.maxToolSteps,
       exhausted: true,
@@ -234,6 +255,7 @@ ${note}`;
       // Research breadth follows the user's effort mode, not the model's whim.
       budget: request.budget,
       userMessage: request.userMessage,
+      now: request.now, requestId: request.requestId, allowed: new Set(request.tools.map(t=>t.name)),
     });
     return {
       id: call.id,

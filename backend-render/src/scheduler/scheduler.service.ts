@@ -74,27 +74,7 @@ export class SchedulerService implements OnModuleInit {
 
   @Cron(CronExpression.EVERY_MINUTE)
   async tick(): Promise<void> {
-    if (!env().SCHEDULER_ENABLED || this.running) return;
-    this.running = true;
-    try {
-      const { data, error } = await this.supabase.admin
-        .from('assistant_schedules')
-        .select('*, assistant_schedule_days(day_of_week)')
-        .eq('enabled', true)
-        .not('next_run_at', 'is', null)
-        .lte('next_run_at', new Date().toISOString())
-        .limit(50);
-
-      if (error) {
-        this.logger.error(`due-query failed: ${error.message}`);
-        return;
-      }
-      for (const schedule of (data ?? []) as DueSchedule[]) {
-        await this.runOne(schedule);
-      }
-    } finally {
-      this.running = false;
-    }
+    if (env().SCHEDULER_ENABLED) this.logger.warn('Legacy cloud scheduler disabled: use the local delivery worker.');
   }
 
   private async runOne(s: DueSchedule): Promise<void> {
@@ -125,20 +105,8 @@ export class SchedulerService implements OnModuleInit {
         }
 
         case 'email': {
-          const allowed = await this.autoSendAllowed(s.user_id);
-          if (s.requires_confirmation || !allowed) {
-            status = 'pending_confirmation';
-            detail = 'Email send needs your confirmation';
-            await this.notify(
-              s.user_id,
-              `Confirm: ${s.name}`,
-              'This scheduled email is waiting for your approval.',
-              s.id,
-            );
-          } else {
-            status = 'failed';
-            detail = 'Email sending is not wired yet (Gmail phase)';
-          }
+          status = 'failed';
+          detail = 'Email must be drafted and approved on the local agent; nothing was sent.';
           break;
         }
       }

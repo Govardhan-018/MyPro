@@ -47,8 +47,8 @@ async function sentBody(payload: Parameters<PushService['send']>[1]) {
       return { ok: true, json: async () => ({ data: { status: 'ok' } }) };
     }),
   );
-  const id = await new PushService(fakeSupabase()).send('user-1', payload);
-  expect(id).toBe('n-1');
+  const gateway=new PushService(fakeSupabase()) as unknown as {sendExpoPush(d:unknown,id:string,p:typeof payload):Promise<boolean>};
+  expect(await gateway.sendExpoPush({id:'d-1',channel_type:'fcm',token:TOKEN},'n-1',payload)).toBe(true);
   expect(bodies).toHaveLength(1);
   return bodies[0];
 }

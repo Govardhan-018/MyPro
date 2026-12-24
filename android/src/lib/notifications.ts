@@ -335,6 +335,7 @@ export async function armOccurrences(
 
   const now = Date.now();
   let armed = 0;
+  armedOccurrenceIds = [];
   let firstError: string | null = null;
 
   for (const occurrence of occurrences) {
@@ -375,6 +376,7 @@ export async function armOccurrences(
         },
       });
       armed += 1;
+      armedOccurrenceIds.push(occurrence.id);
     } catch (err) {
       // One bad occurrence must not cost us the others — but say why.
       firstError ??= err instanceof Error ? err.message : String(err);
@@ -457,6 +459,7 @@ export async function fireTestNotification(): Promise<{ ok: boolean; reason?: st
 
 /** The Expo push token this device registered with, kept to withdraw it. */
 let pushToken: string | null = null;
+let armedOccurrenceIds:string[]=[];
 
 /**
  * Register this device for push (Phase 8.4).
@@ -494,7 +497,7 @@ export async function registerForPush(armedAt?: Date): Promise<{ ok: boolean; re
       channel_type: 'fcm',
       token,
       platform: `android/${Device.modelName ?? 'unknown'}`,
-      ...(armedAt ? { armed_at: armedAt.toISOString() } : {}),
+      ...(armedAt ? { armed_at: armedAt.toISOString(), armed_occurrences:armedOccurrenceIds } : {armed_occurrences:[]}),
     });
     return { ok: true };
   } catch (err) {

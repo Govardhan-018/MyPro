@@ -1,3 +1,4 @@
+import { timeContext, localDayWindow, withLocalTimes, ASSISTANT_ZONE } from '../reliability/time';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { SupabaseService } from '../common/supabase.service';
@@ -111,6 +112,7 @@ export class SchedulerService implements OnModuleInit {
     if (!env().SCHEDULER_ENABLED || this.running) return;
     this.running = true;
     try {
+      await this.push.drain();
       const { data, error } = await this.supabase.admin
         .from('assistant_schedules')
         .select('*, assistant_schedule_days(day_of_week)')
@@ -135,6 +137,16 @@ export class SchedulerService implements OnModuleInit {
   private async runOne(s: DueSchedule): Promise<void> {
     const attempt = (s.deferred_count ?? 0) + 1;
     const nextOccurrence = this.nextOccurrence(s);
+    // Atomic enqueue before advancing; worker restart cannot lose this occurrence.
+    if(s.action_type==='notify'){
+      try {
+        const job=await this.push.queueSchedule(s,nextOccurrence,{...reminderContent(s),kind:'reminder',deeplink:'/schedules',scheduleId:s.id,localCopy:s.next_run_at&&s.updated_at?{dueAt:new Date(s.next_run_at),scheduleUpdatedAt:new Date(s.updated_at)}:undefined});
+        if(!job)return;
+        const delivered=await this.push.dispatch(job.id);
+        await this.recordRun(s,attempt,{status:delivered?.status==='sent'?'success':delivered?.status==='scheduled'?'retrying':'failed',detail:delivered?.reason??'Notification delivery not confirmed'});
+      }catch(e){this.logger.error('Reminder queue failed: '+String(e));}
+      return;
+    }
 
     // Claim before doing anything outward. The row moves on to its next
     // occurrence *first*, conditional on nobody else having moved it: if two
@@ -252,14 +264,7 @@ export class SchedulerService implements OnModuleInit {
         // The model itself is down: the fallback would fail the same way.
         return { status: 'failed', detail: `AI unavailable: ${reason}`, retryable: true };
       }
-      this.logger.warn(`scheduled AI run ${s.id}: agent path failed (${reason}); answering directly`);
-      try {
-        reply = await this.directAnswer(s.user_id, instruction.prompt);
-        via = 'direct';
-      } catch (inner) {
-        const why = inner instanceof Error ? inner.message : String(inner);
-        return { status: 'failed', detail: `AI unavailable: ${why}`, retryable: true };
-      }
+      return {status:'failed',detail:'Could not access your data for this scheduled task: '+reason,retryable:true};
     }
 
     if (!reply.trim()) {
@@ -267,7 +272,7 @@ export class SchedulerService implements OnModuleInit {
     }
 
     await this.push.send(s.user_id, {
-      title: `Done: ${s.name}`,
+      title: `Scheduled update: ${s.name}`,
       body: excerpt(reply),
       kind: 'schedule_result',
       deeplink: '/assistant',
@@ -278,27 +283,6 @@ export class SchedulerService implements OnModuleInit {
       detail: via === 'agent' ? 'AI replied in chat' : 'AI replied in chat (without tools)',
       result: excerpt(reply, 500),
     };
-  }
-
-  /** The no-tools path: persona + the request, posted to the main chat. */
-  private async directAnswer(userId: string, prompt: string): Promise<string> {
-    const { persona, settings } = await this.briefInputs(userId);
-    const result = await this.llm.generate({
-      model: settings?.model ?? undefined,
-      temperature: settings?.temperature != null ? Number(settings.temperature) : undefined,
-      system:
-        `You are ${persona?.name ?? 'MyPro'}, the user's companion, carrying out a task they ` +
-        `scheduled earlier. Do it now and reply with the result.` +
-        (persona?.tone ? ` Tone: ${persona.tone}.` : ''),
-      messages: [{ role: 'user', text: `${prompt}\n\n(It is now ${new Date().toISOString()}.)` }],
-    });
-    const text = result.text.trim();
-    if (!text) throw new Error('model returned nothing');
-    await this.postToChat(userId, [
-      { role: 'user', content: `⏰ Scheduled task: ${prompt}` },
-      { role: 'assistant', content: text },
-    ]);
-    return text;
   }
 
   // ---- 3. Email ---------------------------------------------------------
@@ -338,7 +322,7 @@ export class SchedulerService implements OnModuleInit {
       return { status: 'failed', detail: 'the AI returned an empty email', retryable: true };
     }
 
-    if (s.requires_confirmation) {
+    { // All scheduled emails require explicit approval of the generated content.
       const { error } = await this.supabase.admin.from('pending_actions').insert({
         user_id: s.user_id,
         skill: 'send_email',
@@ -360,33 +344,6 @@ export class SchedulerService implements OnModuleInit {
       };
     }
 
-    const sent = await this.mail.send({
-      userId: s.user_id,
-      to: instruction.to,
-      subject: draft.subject,
-      body: draft.body,
-      accountId: account.id,
-    });
-    if (!sent.ok) {
-      return {
-        status: 'failed',
-        detail: `email not sent (attempt ${attempt}): ${sent.reason}`,
-        retryable: Boolean(sent.retryable),
-      };
-    }
-
-    await this.push.send(s.user_id, {
-      title: `Email sent: ${s.name}`,
-      body: `"${draft.subject}" to ${instruction.to}`,
-      kind: 'schedule_result',
-      deeplink: '/schedules',
-      scheduleId: s.id,
-    });
-    return {
-      status: 'success',
-      detail: `sent from ${sent.from || account.email} (Gmail id ${sent.id})`,
-      result: excerpt(`${draft.subject} → ${instruction.to}`),
-    };
   }
 
   private async draftEmail(
@@ -416,7 +373,7 @@ export class SchedulerService implements OnModuleInit {
           text:
             `Instructions: ${prompt}\n` +
             `To: ${to}\nFrom: ${from}${name ? ` (${name})` : ''}\n` +
-            `Today is ${new Date().toUTCString()}.`,
+            `${timeContext(new Date())}.`,
         },
       ],
     });
@@ -631,8 +588,8 @@ export class SchedulerService implements OnModuleInit {
             role: 'user',
             text:
               `Write my brief as a short friendly message (2-4 sentences, no lists, no greeting fluff). ` +
-              `Only use these facts; if there is nothing, say it is a clear day.\n\n` +
-              `FACTS: ${JSON.stringify({ events, open_tasks: tasks })}`,
+              `Only use these facts; if there is nothing, say it is a clear day.\n${timeContext(new Date())}\n\n` +
+              `FACTS: ${JSON.stringify(withLocalTimes({ events, open_tasks: tasks }))}`,
           },
         ],
       });
@@ -663,16 +620,15 @@ export class SchedulerService implements OnModuleInit {
 
   private async briefInputs(userId: string) {
     const db = this.supabase.admin;
-    const since = new Date();
-    const until = new Date(since.getTime() + 24 * 60 * 60 * 1000);
+    const {from:since,to:until}=localDayWindow(new Date());
 
     const [eventsRes, tasksRes, personaRes, settingsRes] = await Promise.all([
       db
         .from('calendar_events')
         .select('title, starts_at')
         .eq('user_id', userId)
-        .gte('starts_at', since.toISOString())
-        .lte('starts_at', until.toISOString())
+        .gte('starts_at', since)
+        .lt('starts_at', until)
         .order('starts_at'),
       db.from('tasks').select('title, due_at').eq('user_id', userId).eq('status', 'open').limit(10),
       db
@@ -683,6 +639,7 @@ export class SchedulerService implements OnModuleInit {
       db.from('assistant_settings').select('model, temperature').eq('user_id', userId).maybeSingle(),
     ]);
 
+    if (eventsRes.error || tasksRes.error) throw new Error('Could not load your calendar or tasks for the brief');
     return {
       events: (eventsRes.data ?? []) as Record<string, unknown>[],
       tasks: (tasksRes.data ?? []) as Record<string, unknown>[],

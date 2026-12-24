@@ -416,7 +416,12 @@ export class SchedulesService {
         })),
       );
 
-    const out = [...scheduleOccurrences, ...(await this.calendarOccurrences(user, from, until, tz))];
+    const queued=await this.supabase.forUser(user.token).from('notification_jobs')
+      .select('id,occurrence_key,payload,due_at').eq('status','scheduled').eq('automatic',false).gt('due_at',from.toISOString()).lte('due_at',until.toISOString());
+    // Old databases and older clients keep their existing calendar arming.
+    if(queued.error&&!/notification_jobs/.test(queued.error.message))throw new BadRequestException(queued.error.message);
+    const queuedOccurrences:ScheduleOccurrenceOut[]=(queued.data??[]).map(j=>({id:j.occurrence_key,schedule_id:j.id,name:j.payload.title,action_type:'notify',title:j.payload.title,body:j.payload.body??'',at:j.due_at,kind:'schedule',deeplink:'schedules'}));
+    const out = [...scheduleOccurrences, ...queuedOccurrences, ...(await this.calendarOccurrences(user, from, until, tz))];
     out.sort((a, b) => a.at.localeCompare(b.at));
     return out;
   }

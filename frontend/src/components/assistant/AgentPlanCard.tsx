@@ -20,6 +20,7 @@ function tone(status: Step["status"]): "ok" | "bad" | "wait" | "idle" {
     case "verified":
       return "ok";
     case "failed":
+    case "not_attempted":
       return "bad";
     case "queued":
       return "wait";
@@ -33,6 +34,7 @@ function glyph(status: Step["status"]) {
     case "verified":
       return <Check size={12} />;
     case "failed":
+    case "not_attempted":
       return <X size={12} />;
     case "queued":
       return <Clock3 size={12} />;
@@ -50,7 +52,7 @@ function label(status: Step["status"]): string {
     case "queued":
       return "waiting on you";
     case "not_attempted":
-      return "not done";
+      return "not completed";
     default:
       return "pending";
   }
@@ -58,7 +60,7 @@ function label(status: Step["status"]): string {
 
 export function AgentPlanCard({ agent }: { agent?: AgentTurnSummary }) {
   const plan = agent?.plan;
-  if (!plan || !plan.steps.length) return null;
+  if (!plan || plan.steps.length < 2) return null;
 
   const done = plan.steps.filter((s) => s.status === "verified").length;
   const incomplete = plan.steps.some(

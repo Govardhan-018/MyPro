@@ -1,3 +1,4 @@
+import { explicitlyMutating } from '../reliability/intent';
 import type { Capability } from '../capabilities/capability.types';
 
 /**
@@ -50,11 +51,11 @@ export function decidePlan(
   if (countActionClauses(text) > 1) return { plan: true, reason: 'multi_clause' };
 
   const categories = new Set(selected.map((c) => c.category).filter((c) => c !== 'time'));
-  if (categories.size > 1) return { plan: true, reason: 'multi_category' };
+  if (categories.size > 1 && countActionClauses(text) > 1) return { plan: true, reason: 'multi_category' };
 
   // One category, but something in it changes the user's data: worth an
   // agenda, because this is where a half-done turn does damage.
-  if (selected.some((c) => c.permission !== 'read')) return { plan: true, reason: 'mutating' };
+  if (explicitlyMutating(text) && selected.some((c) => c.permission !== 'read')) return { plan: true, reason: 'mutating' };
 
   return { plan: false, reason: 'single_task' };
 }

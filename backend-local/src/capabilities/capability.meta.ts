@@ -178,6 +178,7 @@ export const CAPABILITY_META: Readonly<Record<string, CapabilityMeta>> = {
   }),
 
   /* ---- reaching the user ---- */
+  cancel_notifications: meta({name:'cancel_notifications',version:'1.0.0',category:'notifications',keywords:['stop notifications','cancel reminder','do not send','don’t send'],enabled:true}),
   send_notification: meta({
     name: 'send_notification',
     version: '1.0.0',
@@ -187,6 +188,9 @@ export const CAPABILITY_META: Readonly<Record<string, CapabilityMeta>> = {
   }),
 
   /* ---- schedules: the clock ---- */
+  list_habits: meta({name:'list_habits',version:'1.0.0',category:'habits',keywords:['habit','habits','streak','done today'],enabled:true}),
+  complete_habit: meta({name:'complete_habit',version:'1.0.0',category:'habits',keywords:['complete habit','mark habit','done habit'],dependencies:['list_habits'],enabled:true}),
+  update_schedule:meta({name:'update_schedule',version:'1.0.0',category:'schedules',keywords:['pause schedule','resume schedule','disable schedule'],dependencies:['list_schedules'],enabled:true}),
   list_schedules: meta({
     name: 'list_schedules',
     version: '1.0.0',

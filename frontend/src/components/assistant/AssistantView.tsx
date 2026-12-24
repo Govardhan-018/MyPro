@@ -298,10 +298,10 @@ function ReceiptCard({ receipt }: { receipt: ReceiptRow }) {
         )}
       </span>
       <div className="receipt-body">
-        <span className="receipt-summary">{receipt.summary || receipt.skill}</span>
+        <span className="receipt-summary">{receipt.summary || "Action result"}</span>
         {receipt.error && <span className="receipt-error">{receipt.error}</span>}
       </div>
-      <span className="receipt-skill">{receipt.skill}</span>
+
     </div>
   );
 }

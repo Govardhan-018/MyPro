@@ -2715,6 +2715,23 @@ function SettingsView({
   // owns notifications in the app. (Android upgrade §2 — not optional.)
   const push = usePush(!!userEmail && !inShell);
   const phone = useShellNotifications(!!userEmail && open === "notifications");
+  const [deliveryNote,setDeliveryNote]=useState("");
+  const [testingDelivery,setTestingDelivery]=useState(false);
+  const [notifyPrefs,setNotifyPrefs]=useState<Awaited<ReturnType<typeof api.assistant.notificationSettings>>|null>(null);
+  const [notifyJobs,setNotifyJobs]=useState<Awaited<ReturnType<typeof api.assistant.notificationJobs>>>([]);
+  useEffect(()=>{
+    if(open!=="notifications"||!userEmail)return;
+    let active=true;
+    api.assistant.notificationSettings().then(p=>{if(active)setNotifyPrefs(p);}).catch(e=>{if(active)setDeliveryNote(String(e));});
+    api.assistant.notificationJobs().then(j=>{if(active)setNotifyJobs(j);}).catch(()=>{});
+    return ()=>{active=false;};
+  },[open,userEmail]);
+  async function testServerDelivery(){
+    setTestingDelivery(true);setDeliveryNote("");
+    try{const r=await api.assistant.testNotification();setDeliveryNote(r.status+": "+r.reason);setNotifyJobs(await api.assistant.notificationJobs());}
+    catch(e){setDeliveryNote(e instanceof Error?e.message:"Could not reach notification service");}
+    finally{setTestingDelivery(false);}
+  }
   const gmail = useGmail(!!userEmail);
   // The access a new mailbox is connected with — read-only, or read + send.
   // Read + send by default: scheduled emails need send access, and every send
@@ -2938,6 +2955,18 @@ function SettingsView({
             )
           )}
 
+          <button className="secondary-button" disabled={testingDelivery} onClick={()=>void testServerDelivery()}>
+            {testingDelivery?"Testing delivery…":"Send test notification"}
+          </button>
+          {deliveryNote&&<p role="status" className="settings-hint">{deliveryNote}</p>}
+          {notifyPrefs&&<div className="settings-panel">
+            <label><input type="checkbox" checked={notifyPrefs.automatic_enabled} onChange={e=>setNotifyPrefs({...notifyPrefs,automatic_enabled:e.target.checked})}/> AI-initiated notifications</label>
+            {Object.entries({"pulse:email":"Email","pulse:task":"Tasks","habit_nudge":"Habits","pulse:interest":"Interests","pulse:discovery":"News","pulse:morning":"Morning brief","pulse:evening":"Evening brief","pulse:weekly":"Weekly brief","pulse:silence":"Check-ins","schedule":"Scheduled AI updates","brief":"Briefs"}).map(([key,label])=><label key={key}><input type="checkbox" checked={notifyPrefs.categories[key]!==false} onChange={e=>setNotifyPrefs({...notifyPrefs,categories:{...notifyPrefs.categories,[key]:e.target.checked}})}/>{label}</label>)}
+            <label>Quiet hours (IST) <input type="time" value={notifyPrefs.quiet_start.slice(0,5)} onChange={e=>setNotifyPrefs({...notifyPrefs,quiet_start:e.target.value})}/> – <input type="time" value={notifyPrefs.quiet_end.slice(0,5)} onChange={e=>setNotifyPrefs({...notifyPrefs,quiet_end:e.target.value})}/></label>
+            <label>Daily automatic limit <input type="number" min={0} max={50} value={notifyPrefs.daily_limit} onChange={e=>setNotifyPrefs({...notifyPrefs,daily_limit:Number(e.target.value)})}/></label>
+            <button className="secondary-button" onClick={()=>void api.assistant.updateNotificationSettings(notifyPrefs).then(p=>{setNotifyPrefs(p);setDeliveryNote("Notification settings saved.");}).catch(e=>setDeliveryNote(String(e)))}>Save notification settings</button>
+          </div>}
+          {notifyJobs.length>0&&<div className="settings-hint"><strong>Server delivery history</strong>{notifyJobs.slice(0,8).map(j=><p key={j.id}>{j.category} · {j.status} · {new Date(j.due_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})} IST {j.reason&&"— "+j.reason}</p>)}</div>}
           <section className="notif-history" aria-label="All notification history">
             <header className="notif-history-head">
               <div>

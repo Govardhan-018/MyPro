@@ -10,8 +10,11 @@ import { LocalGmailModule } from '../gmail/gmail.module';
 import { ResearchModule } from '../research/research.module';
 import { FitnessModule } from '../fitness/fitness.module';
 import { RenderMailService } from '../gmail/render-mail.service';
+import { LocalNotificationsModule } from '../notifications/notifications.module';
 import { SkillsService } from './skills.service';
 import { SKILLS } from './definitions';
+import { DESTRUCTIVE, blockedSkill } from '../reliability/results';
+import { ASSISTANT_ZONE } from '../reliability/time';
 
 /** The arguments a parked `send_email` carries. Re-validated before sending. */
 const sendEmailArgs = z.object({
@@ -53,7 +56,7 @@ export class SkillsController {
   /** Capability list — grows automatically as skills are added. */
   @Get()
   list() {
-    return SKILLS.map((s) => ({
+    return SKILLS.filter(s => !blockedSkill(s.name)).map((s) => ({
       name: s.name,
       description: s.description,
       side_effect: s.sideEffect,
@@ -159,13 +162,12 @@ export class SkillsController {
     }
 
     if (pending.skill !== 'send_email') {
-      // Every other outward skill records the decision and waits for its
-      // integration. Say so plainly rather than reporting a phantom success.
-      return {
-        ok: true,
-        executed: false,
-        reason: `Approved. "${pending.skill}" has no live integration yet, so nothing was sent.`,
-      };
+      if (!DESTRUCTIVE(pending.skill, args)) return { ok: false, executed: false, reason: 'Unsupported approval.' };
+      const outcome = await this.skills.execute(user, pending.skill, args, { timezone: ASSISTANT_ZONE, approved: true });
+      const executed = outcome.receipt.status === 'success';
+      const reason = executed ? 'Confirmed and removed.' : (outcome.receipt.error ?? 'Removal could not be verified.');
+      await this.noteOutcome(db,id,reason);
+      return { ok: executed, executed, reason };
     }
 
     const parsed = sendEmailArgs.safeParse(args);
@@ -224,7 +226,7 @@ export class SkillsController {
 }
 
 @Module({
-  imports: [LocalGmailModule, ResearchModule, FitnessModule],
+  imports: [LocalGmailModule, ResearchModule, FitnessModule, LocalNotificationsModule],
   controllers: [SkillsController],
   providers: [SkillsService],
   exports: [SkillsService],

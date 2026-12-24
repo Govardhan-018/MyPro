@@ -107,6 +107,7 @@ export function usePush(enabled: boolean): PushState {
         const existing = reg ? await reg.pushManager.getSubscription() : null;
         if (cancelled) return;
 
+        if(existing && Notification.permission==='granted') await api.devices.register({channel_type:'web_push',token:JSON.stringify(existing.toJSON()),platform:navigator.userAgent.slice(0,60)});
         setReason(null);
         setStatus(existing ? 'subscribed' : 'idle');
       } catch (err) {

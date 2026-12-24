@@ -116,13 +116,13 @@ describe('decidePlan', () => {
     expect(decidePlan('book the dentist', writes, { allowed: true }).reason).toBe('mutating');
   });
 
-  it('plans when the request spans categories', () => {
+  it('does not plan merely because multiple categories are offered', () => {
     const spread = [
       cap({ name: 'list_events', category: 'calendar' }),
       cap({ name: 'list_emails', category: 'email' }),
     ];
     expect(decidePlan('anything I should know', spread, { allowed: true }).reason).toBe(
-      'multi_category',
+      'single_task',
     );
   });
 

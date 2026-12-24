@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import type { AuthUser } from '../common/auth.guard';
 import type { ResearchService } from '../research/research.service';
 import type { StravaClientService } from '../fitness/strava-client.service';
+import type { PushService } from '../notifications/push.service';
 import type { EffortBudget } from '../agent/effort';
 
 /**
@@ -21,6 +22,8 @@ export interface SkillContext {
   /** Service role. Only for checks the user must not be able to forge (grants). */
   admin: SupabaseClient;
   now: Date;
+  push?: PushService;
+  requestId?: string;
   timezone: string;
   /**
    * The internet, behind the provider chains (Phase 20). Present whenever the

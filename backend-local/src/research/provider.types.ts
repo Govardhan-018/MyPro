@@ -39,6 +39,8 @@ export interface SourceDoc {
 export interface FixtureDoc {
   sport?: string;
   league?: string;
+  format?:'ODI'|'T20'|'Test';
+  gender?:'men'|'women';
   home: string;
   away: string;
   /** ISO-8601 UTC kickoff/start. Absent when the provider only gave a date. */

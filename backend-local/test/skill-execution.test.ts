@@ -160,16 +160,18 @@ describe('write skills stamp the owner and the right table', () => {
   });
 
   it('delete_event deletes by id and echoes what it removed', async () => {
-    const { client, calls } = makeDb();
+    const { client, calls } = makeDb(undefined,()=>[{id:UUID}]);
     const out = (await skill('delete_event').run({ id: UUID }, ctxWith(client))) as { deleted: string };
     expect(only(calls, 'calendar_events').op).toBe('delete');
     expect(out.deleted).toBe(UUID);
   });
 
-  it('send_notification tags the row as an assistant notification', async () => {
-    const { client, calls } = makeDb();
-    await skill('send_notification').run({ title: 'Leave now' }, ctxWith(client));
-    expect(only(calls, 'notifications').payload).toMatchObject({ kind: 'assistant', user_id: 'user-1' });
+  it('send_notification queues and reads back a durable job', async()=>{
+    const enqueue=vi.fn(async()=>({id:'j1',status:'scheduled',due_at:'2026-11-24T10:00:00Z'}));
+    const ctx=ctxWith(makeDb().client,{push:{enqueue} as any,requestId:'r1'});
+    const out=await skill('send_notification').run({title:'Leave now',body:'Leave now',run_at:'2026-11-24T10:00:00Z'},ctx);
+    expect(enqueue).toHaveBeenCalledWith('user-1',expect.objectContaining({kind:'reminder',title:'Leave now'}),expect.any(Date),{key:'r1',category:'reminder'});
+    expect(out).toMatchObject({id:'j1',status:'scheduled'});
   });
 });
 
@@ -304,21 +306,16 @@ describe('create_schedule', () => {
 describe('free-text search builds a safe or() filter', () => {
   const nasty = 'that book, the one (by Cal)';
 
-  it('search_library quotes the pattern so a comma cannot split it', async () => {
-    const { client, calls } = makeDb();
-    await skill('search_library').run({ query: nasty }, ctxWith(client));
-    const or = only(calls, 'library_items').or!;
-    expect(or).toBe(orIlike(nasty, ['title', 'creator']));
-    // the user's comma lives inside quotes, so it is not a condition separator
-    expect(or).toContain(`"%${nasty}%"`);
+  it('search_library passes punctuation as a parameter, not filter grammar',async()=>{
+    const rpc=vi.fn(async()=>({data:[],error:null}));
+    await skill('search_library').run({query:nasty},ctxWith({rpc}));
+    expect(rpc).toHaveBeenCalledWith('assistant_search_library',expect.objectContaining({p_query:nasty}));
   });
-
-  it('search_knowledge covers title, body and anchor_text', async () => {
-    const { client, calls } = makeDb();
-    await skill('search_knowledge').run({ query: nasty }, ctxWith(client));
-    expect(only(calls, 'annotations').or).toBe(orIlike(nasty, ['title', 'body', 'anchor_text']));
+  it('search_knowledge passes the query to the RLS-scoped search',async()=>{
+    const rpc=vi.fn(async()=>({data:[],error:null}));
+    await skill('search_knowledge').run({query:nasty},ctxWith({rpc}));
+    expect(rpc).toHaveBeenCalledWith('assistant_search_knowledge',expect.objectContaining({p_query:nasty}));
   });
-
   it('search_emails covers subject, from and snippet', async () => {
     const { client, calls } = makeDb(undefined, (t) => (t === 'gmail_accounts' ? [{ id: 'g1' }] : []));
     await skill('search_emails').run({ query: nasty }, ctxWith(client));

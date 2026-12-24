@@ -216,6 +216,7 @@ export class TheSportsDbProvider implements SportsProvider {
         return {
           sport: e.strSport ?? undefined,
           league: e.strLeague ?? undefined,
+          ...fixtureIdentity([e.strLeague,e.strEvent,e.strHomeTeam,e.strAwayTeam].filter(Boolean).join(' ')),
           home: e.strHomeTeam as string,
           away: e.strAwayTeam as string,
           starts_at: timed?.iso,
@@ -300,4 +301,11 @@ function status(raw: string | undefined, startsAt: string | undefined): string {
   if (['CANC', 'CANCELLED'].includes(value)) return 'cancelled';
   if (!startsAt) return 'unknown';
   return Date.parse(startsAt) > Date.now() ? 'scheduled' : 'finished';
+}
+
+/** Only explicit provider labels are evidence; generic team names are not. */
+export function fixtureIdentity(label:string):Pick<FixtureDoc,'format'|'gender'>{
+  const format=/\b(?:odi|one day international)\b/i.test(label)?'ODI':/\bt20i?\b/i.test(label)?'T20':/\btest(?: match| series| cricket)?\b/i.test(label)?'Test':undefined;
+  const gender=/\b(?:women|women’s|women's|female)\b/i.test(label)?'women':/\b(?:men|men’s|men's|male)\b/i.test(label)?'men':undefined;
+  return {format,gender};
 }
