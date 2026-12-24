@@ -1272,3 +1272,6 @@ stays on the existing `outward` tier — parked for approval.
 ## Reliability review branch (2026-12-24)
 
 See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, notification control/delivery and capability changes, safety contract, model/cost assessment, tests and outstanding deployment gates. These changes are proposed; no production migration, merge or deployment has been performed.
+
+### MyPro three-phase mobile upgrade (Dec 2026)
+- Phase 1 — scheduler: server push, validation, transactional writes, run journal and form fixes implemented; staging/hosted SQL and physical phone are separate release gates. See [verification](UPGRADE_PHASE_1.md).

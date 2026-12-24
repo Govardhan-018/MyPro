@@ -1,0 +1,11 @@
+
+/* Schedule form remains above the fixed mobile navigation and its safe area. */
+.sched-mode strong { flex: 0 0 auto; white-space: nowrap; }
+.sched-mode > svg { flex: 0 0 auto; }
+.sched-mode small { min-width: 0; overflow-wrap: anywhere; }
+.sched-field small { font-size: 11px; color: var(--muted, #999); }
+@media (max-width: 680px) {
+  .page-content.schedules-view { padding-bottom: calc(170px + env(safe-area-inset-bottom, 0px)); }
+  .sched-form { scroll-margin-bottom: calc(150px + env(safe-area-inset-bottom, 0px)); }
+  .sched-actions { scroll-margin-bottom: calc(155px + env(safe-area-inset-bottom, 0px)); }
+}

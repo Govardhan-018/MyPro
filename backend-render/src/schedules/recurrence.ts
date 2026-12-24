@@ -35,12 +35,14 @@ const toLuxonWeekday = (d: number): number => (d === 0 ? 7 : d);
 export function computeNextRun(s: ScheduleShape, from: Date = new Date()): Date | null {
   const zone = s.timezone || 'UTC';
   const now = DateTime.fromJSDate(from, { zone });
+  if (!now.isValid) return null;
+  if (s.time_of_day && !/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(s.time_of_day)) return null;
 
   switch (s.recurrence) {
     case 'once': {
       if (!s.run_at) return null;
       const at = DateTime.fromISO(s.run_at, { zone: 'utc' });
-      return at > DateTime.utc() ? at.toJSDate() : null;
+      return at.isValid && at > now ? at.toJSDate() : null;
     }
 
     case 'daily': {

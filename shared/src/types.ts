@@ -59,7 +59,7 @@ export interface ScheduleRow {
   assistant_schedule_days?: { day_of_week: number }[];
   /** The most recent run, when the API includes it (`GET /schedules`). */
   last_run?: {
-    status: 'success' | 'failed' | 'skipped' | 'pending_confirmation' | 'deferred' | 'retrying';
+    status: 'success' | 'failed' | 'skipped' | 'pending_confirmation' | 'deferred' | 'retrying' | 'running' | 'uncertain';
     detail: string | null;
     ran_at: string;
   } | null;

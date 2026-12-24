@@ -5,6 +5,16 @@ import { SupabaseService } from '../common/supabase.service';
 import { env } from '../config/env';
 
 /** What the user actually sees, on whatever surface reaches them. */
+export function pushPreview(value: string, maxBytes = 1200): string {
+  if (Buffer.byteLength(value,'utf8') <= maxBytes) return value;
+  let result = '', bytes = 0;
+  for (const char of value) {
+    const size = Buffer.byteLength(char,'utf8');
+    if (bytes + size > maxBytes - 3) break;
+    result += char; bytes += size;
+  }
+  return result + '…';
+}
 export interface NotifyPayload {
   title: string;
   body?: string;
@@ -139,8 +149,8 @@ export class PushService {
     return read.data as NotificationJob;
   }
 
-  async queueSchedule(s:{id:string;next_run_at:string|null;user_id:string},next:Date|null,payload:NotifyPayload):Promise<NotificationJob|null>{
-    const r=await this.supabase.admin.rpc('queue_schedule_notification',{p_id:s.id,p_due:s.next_run_at,p_next:next?.toISOString()??null,p_payload:payload});
+  async queueSchedule(s:{id:string;next_run_at:string|null;user_id:string;revision:string},next:Date|null,payload:NotifyPayload):Promise<NotificationJob|null>{
+    const r=await this.supabase.admin.rpc('queue_schedule_notification_v2',{p_id:s.id,p_revision:s.revision,p_due:s.next_run_at,p_next:next?.toISOString()??null,p_payload:payload});
     if(r.error)throw new Error(r.error.message);
     return (r.data?.[0] as NotificationJob|undefined)??null;
   }
@@ -202,7 +212,7 @@ export class PushService {
         const current=await db.from('notification_deliveries').select('status').eq('job_id',id).eq('device_id',d.id).maybeSingle();
         if(current.error)throw new Error(current.error.message);
         if(current.data&&current.data.status!=='failed')return current.data.status as string;
-        const local=d.channel_type==='fcm'&&d.armed_occurrences?.includes(j.occurrence_key)&&(!p.localCopy||Date.parse(d.armed_at??'')>=Date.parse(String(p.localCopy.scheduleUpdatedAt)));
+        const local=d.channel_type==='fcm'&&(d.armed_occurrences?.includes(j.occurrence_key) || (p.localCopy && p.scheduleId && d.armed_occurrences?.includes(p.scheduleId+':'+new Date(p.localCopy.dueAt).toISOString())))&&(!p.localCopy||Date.parse(d.armed_at??'')>=Date.parse(String(p.localCopy.scheduleUpdatedAt)));
         const claim=await db.from('notification_deliveries').upsert({job_id:id,device_id:d.id,status:local?'local':'sending',reason:local?'Exact occurrence armed on phone':null}).select('status').single();
         if(claim.error)throw new Error(claim.error.message);
         if(local)return 'local';
@@ -352,8 +362,8 @@ export class PushService {
         subscription,
         JSON.stringify({
           id: notificationId,
-          title: payload.title,
-          body: payload.body ?? '',
+          title: pushPreview(payload.title, 350),
+          body: pushPreview(payload.body ?? ''),
           deeplink: payload.deeplink ?? null,
           kind: payload.kind ?? null,
         }),
@@ -405,8 +415,8 @@ export class PushService {
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           to: device.token,
-          title: payload.title,
-          body: payload.body ?? '',
+          title: pushPreview(payload.title, 350),
+          body: pushPreview(payload.body ?? ''),
           sound: 'default',
           // FCM "high" priority: delivered immediately even in Doze and shown
           // as a heads-up. Without it Android batches the message until the

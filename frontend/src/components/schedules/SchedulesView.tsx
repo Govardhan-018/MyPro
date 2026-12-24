@@ -20,6 +20,7 @@ import {
   useSyncExternalStore,
   type FocusEvent,
 } from "react";
+import "./schedules.css";
 import { EmptyState, Loading, SkeletonBlock, SkeletonLine } from "../ui";
 import { ScheduleMotionList } from "./ScheduleMotionList";
 import { countdown, groupSchedules } from "./scheduleDisplay";
@@ -69,7 +70,7 @@ const MODES: {
     hint: "The AI does it and replies in chat",
     Icon: Bot,
   },
-  { id: "email", label: "Email", hint: "The AI writes and sends it", Icon: Mail },
+  { id: "email", label: "Email", hint: "Draft for your approval", Icon: Mail },
 ];
 
 const TYPE_META: Record<ScheduleRow["action_type"], { label: string; Icon: typeof Bell }> = {
@@ -89,6 +90,8 @@ const RUN_LABEL: Record<string, string> = {
   pending_confirmation: "Waiting for approval",
   deferred: "Retrying",
   retrying: "Retrying",
+  running: "Running",
+  uncertain: "Needs review",
 };
 
 const browserTimezone = (): string => {
@@ -154,8 +157,8 @@ function status(row: ScheduleRow): { label: string; tone: string; detail?: strin
     return { label: `Retrying · ${when(row.next_run_at)}`, tone: "warn", detail: last?.detail };
   }
   if (row.enabled && row.next_run_at) {
-    if (last?.status === "failed")
-      return { label: "Last run failed", tone: "bad", detail: last.detail };
+    if (last?.status === "failed" || last?.status === "uncertain" || last?.status === "running" || last?.status === "retrying")
+      return { label: RUN_LABEL[last.status] ?? last.status, tone: last.status === "running" ? "warn" : "bad", detail: last.detail };
     return { label: "Scheduled", tone: "ok" };
   }
   if (!last) {
@@ -218,11 +221,14 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
   // In the app, reminders are the phone's own notifications: say so plainly
   // when Android is blocking them, rather than letting a reminder vanish.
   const phone = useShellNotifications(inShell);
+  const browserBlocked = !inShell && typeof Notification !== "undefined" && Notification.permission !== "granted";
   const phoneBlocked = inShell && phone.status !== null && phone.status.permission !== "granted";
 
   const [editing, setEditing] = useState<ScheduleRow | "new" | null>(null);
   const [form, setForm] = useState<ScheduleForm>(() => emptyScheduleForm());
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const requestId = useRef<string | null>(null);
   const [formError, setFormError] = useState<{ field?: string; message: string } | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [openRuns, setOpenRuns] = useState<string | null>(null);
@@ -271,6 +277,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
   };
 
   const openNew = () => {
+    requestId.current = crypto.randomUUID();
     setForm(emptyScheduleForm());
     setFormError(null);
     setEditing("new");
@@ -302,21 +309,26 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
     );
 
   const submit = async () => {
-    if (saving) return;
+    if (savingRef.current) return;
+    if (!navigator.onLine) { setFormError({message: "You are offline. Reconnect and retry; the schedule has not been confirmed."}); return; }
+    if (form.mode === "notify" && (phoneBlocked || (inShell && phone.status?.push !== "ready") || browserBlocked)) {
+      setFormError({message: "Enable and register push notifications in Settings before scheduling a reminder on this device."}); return;
+    }
     if (form.mode === "email" && !canEmail) {
       setFormError({ message: "Connect Gmail with send access first (Settings → Mail)." });
       return;
     }
-    const built = buildScheduleInput(form, browserTimezone());
+    const built = buildScheduleInput(form, editing && editing !== "new" ? editing.timezone : browserTimezone());
     if ("error" in built) {
       setFormError({ field: built.field, message: built.error });
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     setFormError(null);
     try {
       if (editing && editing !== "new") await schedules.update(editing.id, built.input);
-      else await schedules.create(built.input);
+      else await schedules.create({ ...built.input, request_id: requestId.current ?? (requestId.current = crypto.randomUUID()) });
       setSuccess(editing && editing !== "new" ? "Schedule updated." : "Scheduled.");
       setEditing(null);
     } catch (caught) {
@@ -324,6 +336,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
         message: caught instanceof Error ? caught.message : "Could not save that schedule.",
       });
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -778,7 +791,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
             </span>
             <textarea
               rows={form.mode === "notify" ? 2 : 3}
-              maxLength={2000}
+              aria-describedby="schedule-text-limit"
               value={form.text}
               onChange={(event) => set("text", event.target.value)}
               onFocus={keepInView}
@@ -791,6 +804,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
                     : "Thank Priya for the interview and ask about next steps"
               }
             />
+            <small id="schedule-text-limit">{form.text.length}/5,000 characters</small>
           </label>
 
           <div className="sched-field">
@@ -861,28 +875,19 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
           )}
 
           {form.mode === "email" && (
-            <label className="sched-check">
-              <input
-                type="checkbox"
-                checked={form.askFirst}
-                onChange={(event) => set("askFirst", event.target.checked)}
-              />
-              <span>
-                <strong>Let me approve it first</strong>
-                <small>
-                  The AI drafts it at that time and waits in your approvals instead of sending.
-                </small>
-              </span>
-            </label>
+            <p className="sched-note">The draft waits for your approval before Gmail sends it.</p>
           )}
 
           <p className="sched-note">
-            Times are in {browserTimezone()}.
+            Times are in {editing && editing !== "new" ? editing.timezone : browserTimezone()}.
             {form.mode === "chat_message" &&
               " The reply appears in your AI chat and you’ll get a notification."}
-            {form.mode === "email" && canEmail && " Sent from your connected Gmail."}
+            {form.mode === "email" && canEmail && " Approval is required before sending."}
           </p>
 
+          {(phoneBlocked || browserBlocked || (inShell && phone.status?.push !== "ready")) && form.mode !== "notify" && (
+            <p className="sched-note" role="status">Push is not ready on this device. Results will still appear in chat or approvals.</p>
+          )}
           {formError && (
             <div className="data-banner data-banner-error" role="alert">
               {formError.message}

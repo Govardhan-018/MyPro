@@ -303,4 +303,33 @@ describe("Schedules page interactions (real hook, mocked server)", () => {
       expect.objectContaining({ enabled: true, recurrence: "daily" }),
     );
   });
+  it('double tap and an ambiguous offline response retain a stable request id', async () => {
+    await mount();
+    await click(button('New'));
+    const textarea=find<HTMLTextAreaElement>('.sched-form textarea');
+    await act(async()=>{
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(textarea,'Call the dentist');
+      textarea.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    let fail!:(e:Error)=>void;
+    mocks.create.mockReturnValueOnce(new Promise((_ok,no)=>{fail=no}));
+    const submit=button('Schedule');
+    await act(async()=>{submit.click();submit.click();});
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+    const request=mocks.create.mock.calls[0][0].request_id;
+    expect(request).toBeTruthy();
+    await act(async()=>fail(new Error('Response lost — reconnect')));
+    expect(find('.sched-form [role=alert]').textContent).toContain('Response lost');
+    mocks.create.mockResolvedValueOnce(undefined);
+    await click(button('Schedule'));
+    expect(mocks.create.mock.calls[1][0].request_id).toBe(request);
+  });
+
+  it('shows a form error when device notifications are denied', async()=>{
+    vi.stubGlobal('Notification',{permission:'denied'});
+    await mount();await click(button('New'));await click(button('Schedule'));
+    expect(find('.sched-form [role=alert]').textContent).toContain('Enable and register push');
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
 });

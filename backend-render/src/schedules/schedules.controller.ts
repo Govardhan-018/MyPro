@@ -1,6 +1,12 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
 import { SchedulesService, scheduleInput } from './schedules.service';
+
+const parseInput = (body: unknown) => {
+  const result = scheduleInput.safeParse(body);
+  if (!result.success) throw new BadRequestException(result.error.issues.map(i=>i.message).join('; '));
+  return result.data;
+};
 
 @Controller('schedules')
 @UseGuards(AuthGuard)
@@ -14,7 +20,7 @@ export class SchedulesController {
 
   @Post()
   create(@CurrentUser() user: AuthUser, @Body() body: unknown) {
-    return this.schedules.create(user, scheduleInput.parse(body));
+    return this.schedules.create(user, parseInput(body));
   }
 
   /**
@@ -44,7 +50,7 @@ export class SchedulesController {
 
   @Patch(':id')
   update(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: unknown) {
-    return this.schedules.update(user, id, scheduleInput.parse(body));
+    return this.schedules.update(user, id, parseInput(body));
   }
 
   @Delete(':id')

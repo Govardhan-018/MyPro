@@ -142,7 +142,7 @@ await test('0036 legacy health RPC privileges removed (no health content accesse
 const createLibrary=(item,details={},db=auth)=>val('select mypro_create_library_item($1,$2)',[item,details],db);
 const patchLibrary=(id,item,details=null,at=null,db=auth)=>val('select mypro_patch_library_item($1,$2,$3,$4)',[id,item,details,at],db);
 let atomicBook;
-await test('0038 creates base and subtype in one transaction',async()=>{atomicBook=await createLibrary({type:'book',title:'Atomic staging book',progress:10},{total_pages:100,current_page:10});assert.equal(await val('select current_page from book_details where library_item_id=$1',[atomicBook],auth),10);assert.equal(await val('select progress from library_items where id=$1',[atomicBook],auth),10)});
+await test('0038 creates base and subtype in one transaction',async()=>{atomicBook=await createLibrary({type:'book',title:'Atomic staging book',progress:10},{total_pages:100,current_page:10});assert.equal(await val('select current_page from book_details where library_item_id=$1',[atomicBook],auth),10);assert.equal(await val('select progress from library_items where id=$1',[atomicBook],auth),10);await q("update book_details set position_updated_at='2026-12-23T00:00:00Z' where library_item_id=$1",[atomicBook],worker)});
 await test('0038 creates every subtype using defaults',async()=>{for(const [type,table] of [['podcast','podcast_details'],['article','article_details'],['note','note_details']]){let id=await createLibrary({type,title:type});assert.equal(await val('select count(*)::int from '+table+' where library_item_id=$1',[id],auth),1)}});
 await test('0038 invalid detail rolls back base insert',async()=>{await integrity(()=>createLibrary({type:'book',title:'Failed atomic book'},{body:'wrong subtype'}),'22023');assert.equal(await val("select count(*)::int from library_items where title='Failed atomic book'"),0)});
 await test('0038 valid new progress and detail persist together',async()=>{await patchLibrary(atomicBook,{progress:60},{current_page:60},'2026-12-24T11:00:00Z');assert.deepEqual((await rows('select progress,current_page from library_items join book_details on id=library_item_id where id=$1',[atomicBook],auth))[0],{progress:60,current_page:60})});
@@ -176,6 +176,45 @@ await test('0037 opt-in synthetic compaction keeps dedupe key, notification link
 await test('0037 preserves uncertain jobs and device deliveries, even if parent terminal',async()=>{for(const id of [uncertain,blockedJob]){assert.notDeepEqual(await val('select payload from notification_jobs where id=$1',[id]),{retired:true});assert.equal(await val("select count(*)::int from notification_deliveries where job_id=$1 and status='uncertain'",[id]),1)}});
 await test('0037 keeps queued plan and pending/approved actions, compacts rejected only',async()=>{assert.equal(await val('select count(*)::int from agent_plans where id=$1',[queuedPlan]),1);assert.deepEqual(await val('select args from pending_actions where id=$1',[rejected]),{});for(const id of [approved,pending])assert.deepEqual(await val('select args from pending_actions where id=$1',[id]),{body:'keep'})});
 await test('0037 read receipt metadata survives, write receipt unchanged; repeat safe',async()=>{assert.deepEqual(await val('select args from skill_invocations where id=$1',[oldRead]),{});assert.deepEqual(await val('select args from skill_invocations where id=$1',[oldWrite]),{value:1});let p=await val('select mypro_compact_technical_history(true,500)');for(const [key,value] of Object.entries(p))if(key!=='mode')assert.equal(value,0)});
+// 0039: service-role, retry, revision and row-lock guarantees.
+await test('0039 idempotent create and atomic weekly days',async()=>{
+  const id='00000000-0000-4000-8000-000000000039';
+  const body={name:'Synthetic weekly',action_type:'chat_message',action_payload:{prompt:'test'},channel:'push',recurrence:'weekly',time_of_day:'08:00',timezone:'Asia/Calcutta',enabled:true,requires_confirmation:false};
+  const sql=`select save_schedule_v2($1,$2,$3,$4,now()+interval '1 hour',$5)`;
+  const results=await Promise.all([val(sql,[A,id,body,[1,3,5],true],worker),val(sql,[A,id,body,[1,3,5],true],worker2)]);
+  assert.deepEqual(results,[id,id]);
+  assert.equal(await val('select count(*)::int from assistant_schedules where id=$1',[id]),1);
+  assert.equal(await val('select count(*)::int from assistant_schedule_days where schedule_id=$1',[id]),3);
+  await denied(()=>val(sql,[A,id,body,[1],true],auth));
+  const rev=await val('select revision from assistant_schedules where id=$1',[id]);
+  await val(sql,[A,id,{...body,name:'Edited'},[2],false],worker);
+  assert.notEqual(await val('select revision from assistant_schedules where id=$1',[id]),rev);
+  assert.equal(await val('select count(*)::int from assistant_schedule_days where schedule_id=$1',[id]),1);
+});
+await test('0039 claim writes a durable journal and rejects stale/duplicate claims',async()=>{
+  const id=await val("insert into assistant_schedules(user_id,name,action_type,recurrence,run_at,next_run_at) values($1,'synthetic run','chat_message','once',now()-interval '1 minute',now()-interval '1 minute') returning id",[A],worker);
+  const data=(await rows('select revision,next_run_at::text due from assistant_schedules where id=$1',[id],worker))[0];
+  const sql='select claim_schedule_run_v2($1,$2,$3,null,1)';
+  const res=await Promise.all([val(sql,[id,data.revision,data.due],worker),val(sql,[id,data.revision,data.due],worker2)]);
+  assert.equal(res.filter(Boolean).length,1);
+  assert.equal(await val('select status from schedule_runs where schedule_id=$1',[id]),'running');
+  assert.equal(await val('select enabled from assistant_schedules where id=$1',[id]),false);
+  await assert.rejects(()=>val('select delete_schedule_v2($1,$2)',[A,id],worker),/already running/);
+  assert.equal(await val("select finish_schedule_run_v2($1,$2,'uncertain','interrupted',null,null,1)",[res.find(Boolean),data.revision],worker),true);
+  assert.equal(await val('select status from schedule_runs where schedule_id=$1',[id]),'uncertain');
+});
+await test('0039 queued reminder edit cancels delivery and rejects stale revision',async()=>{
+  const id=await val("insert into assistant_schedules(user_id,name,action_type,recurrence,run_at,next_run_at) values($1,'synthetic reminder v2','notify','once',now()-interval '1 minute',now()-interval '1 minute') returning id",[A],worker);
+  const data=(await rows('select revision,next_run_at::text due from assistant_schedules where id=$1',[id],worker))[0];
+  const sql='select * from queue_schedule_notification_v2($1,$2,$3,null,$4)';
+  const params=[id,data.revision,data.due,{title:'Reminder',scheduleId:id}];
+  const jobs=(await Promise.all([rows(sql,params,worker),rows(sql,params,worker2)])).flat();
+  assert.equal(jobs.length,1);
+  assert.equal(await val('select delete_schedule_v2($1,$2)',[A,id],worker),true);
+  assert.equal(await status(jobs[0].id),'cancelled');
+  assert.equal((await claim(jobs[0].id)).length,0);
+  assert.equal((await rows(sql,params,worker)).length,0);
+});
 await test('catalog all public application tables retain PK/RLS',async()=>{assert.equal(await val("select count(*)::int from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r' and (not c.relrowsecurity or not exists(select 1 from pg_constraint p where p.conrelid=c.oid and p.contype='p'))"),0)});
 
 await test('0038 simultaneous loose notes share a single generated notebook',async()=>{const other=await connect('authenticated',A);try{const ids=await Promise.all([val('select mypro_save_loose_note($1)',[{body:'first'}],auth),val('select mypro_save_loose_note($1)',[{body:'second'}],other)]);assert.notEqual(ids[0],ids[1]);assert.equal(await val("select count(*)::int from library_items where user_id=$1 and title='Notes with MyPro'",[A]),1);assert.equal(await val('select count(distinct library_item_id)::int from annotations where id=any($1::uuid[])',[ids]),1)}finally{await other.end()}});

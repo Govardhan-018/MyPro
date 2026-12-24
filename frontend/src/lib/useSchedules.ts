@@ -23,6 +23,7 @@ export type ScheduleRunRow = {
 
 /** The shape `POST /schedules` and `PATCH /schedules/:id` both validate. */
 export interface ScheduleInput extends Record<string, unknown> {
+  request_id?: string;
   name: string;
   description?: string;
   action_type: ScheduleRow['action_type'];
@@ -108,7 +109,7 @@ export function emptyScheduleForm(now = new Date()): ScheduleForm {
     time: localTime(at),
     repeat: 'once',
     days: [1, 2, 3, 4, 5],
-    askFirst: false,
+    askFirst: true,
   };
 }
 
@@ -129,6 +130,14 @@ export function formFromRow(row: ScheduleRow, now = new Date()): ScheduleForm {
     return '';
   };
   const at = row.run_at ? new Date(row.run_at) : null;
+  let date = base.date, time = row.time_of_day?.slice(0,5) ?? base.time;
+  if (at && Number.isFinite(at.getTime())) {
+    try {
+      const f = new Intl.DateTimeFormat('en-GB', {timeZone: row.timezone, year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit',hourCycle:'h23'});
+      const v = Object.fromEntries(f.formatToParts(at).map(p=>[p.type,p.value]));
+      date = `${v.year}-${v.month}-${v.day}`; time = `${v.hour}:${v.minute}`;
+    } catch { date = localDate(at); time = localTime(at); }
+  }
   return {
     mode: (['notify', 'chat_message', 'email'] as const).includes(row.action_type as ScheduleMode)
       ? (row.action_type as ScheduleMode)
@@ -138,12 +147,35 @@ export function formFromRow(row: ScheduleRow, now = new Date()): ScheduleForm {
         ? pick('body', 'message', 'text', 'prompt') || row.name
         : pick('prompt', 'text', 'instructions'),
     to: pick('to'),
-    date: at && Number.isFinite(at.getTime()) ? localDate(at) : base.date,
-    time: at && Number.isFinite(at.getTime()) ? localTime(at) : (row.time_of_day?.slice(0, 5) ?? base.time),
+    date,
+    time,
     repeat: (row.recurrence === 'daily' || row.recurrence === 'weekly' ? row.recurrence : 'once') as RepeatMode,
     days: row.assistant_schedule_days?.map((d) => d.day_of_week).sort((a, b) => a - b) ?? base.days,
     askFirst: row.action_type === 'email' ? row.requires_confirmation : false,
   };
+}
+
+/** Convert wall-clock text in an IANA zone, independent of browser timezone.
+ * A nonexistent DST time or impossible calendar date is rejected, not normalized.
+ */
+export function zonedInstant(date: string, time: string, timezone: string): Date | null {
+  const requested = `${date}T${time}`;
+  const initial = Date.parse(requested + ':00Z');
+  if (!Number.isFinite(initial) || new Date(initial).toISOString().slice(0,16) !== requested) return null;
+  try {
+    const formatter = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    const wall = (ms: number) => {
+      const parts = Object.fromEntries(formatter.formatToParts(ms).map(p => [p.type, p.value]));
+      return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+    };
+    let instant = initial;
+    for (let i = 0; i < 4; i++) {
+      const shown = wall(instant);
+      if (shown === requested) return new Date(instant);
+      instant += initial - Date.parse(shown + ':00Z');
+    }
+    return null;
+  } catch { return null; }
 }
 
 /**
@@ -167,11 +199,12 @@ export function buildScheduleInput(
             : 'Describe what the email should say.',
     };
   }
+  if (text.length > 5000) return {field: 'text', error: 'Keep the text to 5,000 characters or fewer.'};
   const to = form.to.trim();
   if (form.mode === 'email' && !EMAIL_RE.test(to)) {
     return { field: 'to', error: 'Enter a valid email address to send to.' };
   }
-  if (!/^\d{2}:\d{2}$/.test(form.time)) return { field: 'when', error: 'Choose a time.' };
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(form.time)) return { field: 'when', error: 'Choose a time.' };
   if (form.repeat === 'weekly' && !form.days.length) {
     return { field: 'days', error: 'Pick at least one day.' };
   }
@@ -180,8 +213,8 @@ export function buildScheduleInput(
   if (form.repeat === 'once') {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(form.date)) return { field: 'when', error: 'Choose a date.' };
     // Parsed as *local* time — the zone the user is looking at.
-    const at = new Date(`${form.date}T${form.time}:00`);
-    if (!Number.isFinite(at.getTime())) return { field: 'when', error: 'That date or time is not valid.' };
+    const at = zonedInstant(form.date, form.time, timezone);
+    if (!at || !Number.isFinite(at.getTime())) return { field: 'when', error: 'That date or time is not valid.' };
     if (at.getTime() <= now.getTime()) {
       return { field: 'when', error: 'That time has already passed — pick a time in the future.' };
     }
@@ -208,7 +241,7 @@ export function buildScheduleInput(
     enabled: true,
     // Only an email can be held for approval; a reminder or an AI reply in
     // your own chat has nothing outward to approve.
-    requires_confirmation: form.mode === 'email' ? form.askFirst : false,
+    requires_confirmation: form.mode === 'email',
   };
   if (runAt) input.run_at = runAt;
   else input.time_of_day = form.time;

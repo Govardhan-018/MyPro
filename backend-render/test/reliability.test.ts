@@ -45,17 +45,17 @@ describe('scheduler rules on write', async () => {
     '../src/schedules/schedules.service'
   );
 
-  it('the phone arms reminders (and the legacy brief) only', () => {
-    expect(armsOnPhone('notify')).toBe(true);
+  it('the phone only arms the legacy brief; reminders use server push', () => {
+    expect(armsOnPhone('notify')).toBe(false);
     expect(armsOnPhone('report')).toBe(true);
     expect(armsOnPhone('chat_message')).toBe(false);
     expect(armsOnPhone('email')).toBe(false);
   });
 
-  it('refuses a one-off whose time has passed, tolerating a minute of clock skew', () => {
+  it('refuses a one-off whose time has passed, including the current minute', () => {
     const now = Date.parse('2026-11-24T10:00:00Z');
     expect(oneOffInPast({ recurrence: 'once', run_at: '2026-11-24T09:00:00Z' }, now)).toBe(true);
-    expect(oneOffInPast({ recurrence: 'once', run_at: '2026-11-24T09:59:30Z' }, now)).toBe(false);
+    expect(oneOffInPast({ recurrence: 'once', run_at: '2026-11-24T09:59:30Z' }, now)).toBe(true);
     expect(oneOffInPast({ recurrence: 'once', run_at: '2026-11-24T11:00:00Z' }, now)).toBe(false);
     expect(oneOffInPast({ recurrence: 'daily' }, now)).toBe(false);
   });

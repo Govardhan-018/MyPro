@@ -863,3 +863,6 @@ The questions this document originally ended with, and how they were answered:
 ## Reliability review branch (2026-12-24)
 
 See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, notification control/delivery and capability changes, safety contract, model/cost assessment, tests and outstanding deployment gates. These changes are proposed; no production migration, merge or deployment has been performed. SQL migrations 0033–0035 have a disposable PostgreSQL 15 integration runner at `supabase/tests/staging.migration.cjs`; see the local staging results and hosted-staging gate in the reliability review.
+
+### Scheduler upgrade (migration 0039)
+The agent's server cron remains the owner of scheduled work. New Remind me occurrences are server push jobs; calendar/legacy brief OS arming remains. Migration 0039 adds revision-checked transactional writes/claims, an AI/email execution journal and explicit uncertain outcomes. See [Phase 1 verification and deployment gate](UPGRADE_PHASE_1.md). Deploy migration before core/agent.

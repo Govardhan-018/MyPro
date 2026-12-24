@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { DateTime, IANAZone } from 'luxon';
@@ -8,13 +9,14 @@ import { computeNextRun, expandOccurrences } from './recurrence';
 
 export const scheduleInput = z
   .object({
-    name: z.string().min(1).max(120),
+    request_id: z.string().uuid().optional(),
+    name: z.string().trim().min(1).max(120),
     description: z.string().max(2000).optional(),
     action_type: z.enum(['notify', 'report', 'email', 'chat_message']),
     action_payload: z.record(z.string(), z.unknown()).default({}),
     channel: z.enum(['push', 'telegram', 'email', 'in_app']).default('push'),
     recurrence: z.enum(['once', 'daily', 'weekly', 'monthly', 'cron']),
-    run_at: z.string().datetime().optional(),
+    run_at: z.string().datetime({offset:true}).optional(),
     time_of_day: z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/).optional(),
     days: z.array(z.number().int().min(0).max(6)).max(7).optional(),
     day_of_month: z.number().int().min(1).max(31).optional(),
@@ -27,6 +29,8 @@ export const scheduleInput = z
     const need = (cond: boolean, msg: string) => {
       if (!cond) ctx.addIssue({ code: z.ZodIssueCode.custom, message: msg });
     };
+    need(IANAZone.isValidZone(v.timezone), 'Choose a valid timezone');
+    if (v.time_of_day) need(/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(v.time_of_day), 'Choose a valid time');
     if (v.recurrence === 'once') need(!!v.run_at, 'run_at is required for a one-off schedule');
     if (v.recurrence === 'daily') need(!!v.time_of_day, 'time_of_day is required');
     if (v.recurrence === 'weekly')
@@ -49,6 +53,10 @@ export function contentProblem(input: {
 }): string | null {
   const p = input.action_payload ?? {};
   const has = (key: string) => typeof p[key] === 'string' && (p[key] as string).trim().length > 0;
+  for (const key of ['body','message','text','prompt']) {
+    if (typeof p[key] === 'string' && (p[key] as string).length > 5000) return 'Keep the text to 5,000 characters or fewer.';
+  }
+  if (input.action_type === 'notify' && ['body','message','text','prompt'].some(key => key in p) && !['body','message','text','prompt'].some(has)) return 'Say what you want to be reminded about.';
   if (input.action_type === 'chat_message' && !has('prompt') && !has('text')) {
     return 'Describe what the AI should do.';
   }
@@ -61,7 +69,7 @@ export function contentProblem(input: {
 }
 
 /** Clock skew allowance when checking that a one-off is in the future. */
-const PAST_GRACE_MS = 60_000;
+const PAST_GRACE_MS = 0;
 
 /**
  * A one-off whose moment has already passed would be created disabled and
@@ -70,7 +78,7 @@ const PAST_GRACE_MS = 60_000;
 export function oneOffInPast(input: { recurrence: string; run_at?: string }, now = Date.now()): boolean {
   if (input.recurrence !== 'once' || !input.run_at) return false;
   const at = new Date(input.run_at).getTime();
-  return Number.isFinite(at) && at < now - PAST_GRACE_MS;
+  return Number.isFinite(at) && at <= now - PAST_GRACE_MS;
 }
 
 /**
@@ -80,7 +88,7 @@ export function oneOffInPast(input: { recurrence: string; run_at?: string }, now
  * notifies when the work is actually done (or failed). Pure; unit-tested.
  */
 export function armsOnPhone(actionType: string): boolean {
-  return actionType === 'notify' || actionType === 'report';
+  return actionType === 'report';
 }
 
 const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
@@ -249,24 +257,43 @@ export class SchedulesService {
 
     // The latest run per schedule, so the list can show "Sent", "Failed —
     // retrying", "Waiting for approval" without a request per row.
-    const { data: runs } = await db
+    const { data: runs, error: runError } = await db
       .from('schedule_runs')
       .select('schedule_id, status, detail, ran_at')
       .in('schedule_id', rows.map((r) => r.id))
       .order('ran_at', { ascending: false })
       .limit(500);
+    if (runError) throw new BadRequestException(runError.message);
     const latest = new Map<string, unknown>();
     for (const run of (runs ?? []) as { schedule_id: string }[]) {
       if (!latest.has(run.schedule_id)) latest.set(run.schedule_id, run);
     }
+    // Notification jobs, unlike the initial dispatch snapshot, track later retries and recovery.
+    const jobs = await db.from('notification_jobs').select('id,payload,status,reason,due_at,updated_at,attempts')
+      .in('payload->>scheduleId', rows.map(r=>r.id)).eq('category','reminder').order('due_at',{ascending:false}).limit(500);
+    if (jobs.error) throw new BadRequestException(jobs.error.message);
+    const seen = new Set<string>();
+    for (const j of jobs.data ?? []) {
+      const id = j.payload.scheduleId;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const prior = latest.get(id) as {ran_at?:string}|undefined;
+      if (!prior?.ran_at || Date.parse(j.due_at) >= Date.parse(prior.ran_at) - 60_000) latest.set(id, this.jobRun(j));
+    }
     return rows.map((r) => ({ ...r, last_run: latest.get(r.id) ?? null }));
+  }
+
+  private jobRun(j: {id:string; status:string; reason:string|null; due_at:string; updated_at:string; attempts:number}) {
+    const status = ({sent:'success', scheduled:'retrying', sending:'running', cancelled:'skipped'} as Record<string,string>)[j.status] ?? j.status;
+    return {id:j.id, ran_at:j.due_at,status,detail:j.reason,attempt:j.attempts};
   }
 
   /** Email schedules need a mailbox that may send; say so at creation, not at 08:30. */
   private async assertCanSendEmail(user: AuthUser, input: ScheduleInput): Promise<void> {
     if (input.action_type !== 'email' || !input.enabled) return;
     const db = this.supabase.forUser(user.token);
-    const { data } = await db.from('gmail_accounts').select('scopes');
+    const { data, error } = await db.from('gmail_accounts').select('scopes');
+    if (error) throw new BadRequestException('Could not verify Gmail connection. Try again.');
     const canSend = ((data ?? []) as { scopes: string | null }[]).some((r) =>
       (r.scopes ?? '').split(/\s+/).includes(GMAIL_SEND_SCOPE),
     );
@@ -291,28 +318,29 @@ export class SchedulesService {
   }
 
   async create(user: AuthUser, input: ScheduleInput) {
+    // A retry after an ambiguous POST response must return the existing row,
+    // even if its original one-off time has now passed.
+    const id = input.request_id ?? randomUUID();
     const db = this.supabase.forUser(user.token);
+    if (input.request_id) {
+      const existing = await db.from('assistant_schedules').select(SELECT).eq('id',id).maybeSingle();
+      if (existing.error) throw new BadRequestException(existing.error.message);
+      if (existing.data) return existing.data;
+    }
     const next = this.assertRunnable(input);
     await this.assertCanSendEmail(user, input);
-
-    const { days, ...row } = input;
-    const { data, error } = await db
-      .from('assistant_schedules')
-      .insert({ ...row, user_id: user.id, next_run_at: next?.toISOString() ?? null })
-      .select('id')
-      .single();
-    if (error) throw new BadRequestException(error.message);
-
-    await this.replaceDays(user, data.id, days);
+    const {days, request_id, ...row} = input;
+    const result = await this.supabase.admin.rpc('save_schedule_v2',{p_user:user.id,p_id:id,p_body:row,p_days:days??[],p_next:input.enabled ? next?.toISOString()??null : null,p_create:true});
+    if (result.error) throw new BadRequestException(result.error.message);
     await this.audit.record({
       userId: user.id,
       actor: 'user',
       action: 'schedule.create',
       targetType: 'assistant_schedule',
-      targetId: data.id,
+      targetId: id,
       detail: { action_type: input.action_type, recurrence: input.recurrence },
     });
-    return this.get(user, data.id);
+    return this.get(user, id);
   }
 
   async get(user: AuthUser, id: string) {
@@ -324,22 +352,12 @@ export class SchedulesService {
   }
 
   async update(user: AuthUser, id: string, input: ScheduleInput) {
-    const db = this.supabase.forUser(user.token);
-    await this.get(user, id); // 404s if not the caller's row (RLS)
-
-    // Pausing a finished one-off is fine; *enabling* one in the past is not.
-    const next = input.enabled ? this.assertRunnable(input) : computeNextRun({ ...input, days: input.days });
+    await this.get(user, id);
+    const next = input.enabled ? this.assertRunnable(input) : null;
     await this.assertCanSendEmail(user, input);
-    const { days, ...row } = input;
-
-    const { error } = await db
-      .from('assistant_schedules')
-      // An edit starts a fresh occurrence: reset any retry in progress.
-      .update({ ...row, next_run_at: input.enabled ? (next?.toISOString() ?? null) : null, deferred_count: 0 })
-      .eq('id', id);
-    if (error) throw new BadRequestException(error.message);
-
-    await this.replaceDays(user, id, days);
+    const {days, request_id, ...row} = input;
+    const result = await this.supabase.admin.rpc('save_schedule_v2',{p_user:user.id,p_id:id,p_body:row,p_days:days??[],p_next:next?.toISOString()??null,p_create:false});
+    if (result.error) throw new BadRequestException(result.error.message);
     await this.audit.record({
       userId: user.id,
       actor: 'user',
@@ -351,9 +369,8 @@ export class SchedulesService {
   }
 
   async remove(user: AuthUser, id: string) {
-    const db = this.supabase.forUser(user.token);
-    const { error } = await db.from('assistant_schedules').delete().eq('id', id);
-    if (error) throw new BadRequestException(error.message);
+    const result = await this.supabase.admin.rpc('delete_schedule_v2',{p_user:user.id,p_id:id});
+    if (result.error) throw new BadRequestException(result.error.message);
     await this.audit.record({
       userId: user.id,
       actor: 'user',
@@ -416,12 +433,7 @@ export class SchedulesService {
         })),
       );
 
-    const queued=await this.supabase.forUser(user.token).from('notification_jobs')
-      .select('id,occurrence_key,payload,due_at').eq('status','scheduled').eq('automatic',false).gt('due_at',from.toISOString()).lte('due_at',until.toISOString());
-    // Old databases and older clients keep their existing calendar arming.
-    if(queued.error&&!/notification_jobs/.test(queued.error.message))throw new BadRequestException(queued.error.message);
-    const queuedOccurrences:ScheduleOccurrenceOut[]=(queued.data??[]).map(j=>({id:j.occurrence_key,schedule_id:j.id,name:j.payload.title,action_type:'notify',title:j.payload.title,body:j.payload.body??'',at:j.due_at,kind:'schedule',deeplink:'schedules'}));
-    const out = [...scheduleOccurrences, ...queuedOccurrences, ...(await this.calendarOccurrences(user, from, until, tz))];
+    const out = [...scheduleOccurrences, ...(await this.calendarOccurrences(user, from, until, tz))];
     out.sort((a, b) => a.at.localeCompare(b.at));
     return out;
   }
@@ -521,15 +533,10 @@ export class SchedulesService {
       .order('ran_at', { ascending: false })
       .limit(50);
     if (error) throw new BadRequestException(error.message);
-    return data ?? [];
+    const jobs=await db.from('notification_jobs').select('id,payload,status,reason,due_at,updated_at,attempts')
+      .eq('payload->>scheduleId',id).eq('category','reminder').order('due_at',{ascending:false}).limit(50);
+    if(jobs.error) throw new BadRequestException(jobs.error.message);
+    return [...(data??[]),...(jobs.data??[]).map(j=>this.jobRun(j))].sort((a,b)=>Date.parse(b.ran_at)-Date.parse(a.ran_at)).slice(0,50);
   }
 
-  private async replaceDays(user: AuthUser, scheduleId: string, days?: number[]) {
-    const db = this.supabase.forUser(user.token);
-    await db.from('assistant_schedule_days').delete().eq('schedule_id', scheduleId);
-    if (!days?.length) return;
-    const rows = [...new Set(days)].map((d) => ({ schedule_id: scheduleId, day_of_week: d }));
-    const { error } = await db.from('assistant_schedule_days').insert(rows);
-    if (error) throw new BadRequestException(error.message);
-  }
 }

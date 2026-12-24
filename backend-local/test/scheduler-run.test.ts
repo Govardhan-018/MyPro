@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 
 /**
  * The drain loop end to end, against an in-memory database.
@@ -61,8 +61,8 @@ function fakeDb(tables: Record<string, Row[]>) {
       is: () => b,
       in: () => b,
       gte: () => b,
-      lte: () => b,
-      lt: () => b,
+      lte: (k:string,v:string) => (filters.push(r=>String(r[k])<=v),b),
+      lt: (k:string,v:string) => (filters.push(r=>String(r[k])<v),b),
       order: () => b,
       limit: () => b,
       maybeSingle: async () => {
@@ -77,11 +77,35 @@ function fakeDb(tables: Record<string, Row[]>) {
     };
     return b;
   }
-  return { admin: { from: builder }, log, tables };
+  const rpc = async (name:string,p:Row) => {
+    const schedules = tables.assistant_schedules??[];
+    const runs = tables.schedule_runs??(tables.schedule_runs=[]);
+    if(name==='claim_schedule_run_v2'){
+      const s=schedules.find(r=>r.id===p.p_id && r.enabled && r.revision===p.p_revision && r.next_run_at===p.p_due);
+      if(!s || runs.some(r=>r.schedule_id===s.id&&r.status==='running')) return {data:null,error:null};
+      const id='run-'+(runs.length+1);
+      runs.push({id,schedule_id:s.id,status:'running',ran_at:new Date().toISOString(),attempt:p.p_attempt});
+      Object.assign(s,{next_run_at:p.p_next,enabled:p.p_next!==null});
+      return {data:id,error:null};
+    }
+    if(name==='finish_schedule_run_v2'){
+      const r=runs.find(r=>r.id===p.p_run&&r.status==='running');
+      if(!r)return {data:false,error:null};
+      Object.assign(r,{status:p.p_status,detail:p.p_detail,result:p.p_result});
+      const s=schedules.find(s=>s.id===r.schedule_id&&s.revision===p.p_revision);
+      if(s){s.deferred_count=p.p_retry?p.p_attempt:0;if(p.p_retry)Object.assign(s,{next_run_at:p.p_retry,enabled:true});}
+      return {data:true,error:null};
+    }
+    throw new Error('Unexpected RPC '+name);
+  };
+  return { admin: { from: builder, rpc }, log, tables };
 }
 
 const SEND = 'https://www.googleapis.com/auth/gmail.send';
-const dueAt = new Date(Date.now() - 30_000).toISOString();
+const CLOCK = Date.parse('2028-02-29T00:00:30Z');
+const dueAt = new Date(CLOCK - 30_000).toISOString();
+beforeEach(()=>{vi.useFakeTimers();vi.setSystemTime(CLOCK)});
+afterEach(()=>vi.useRealTimers());
 
 function schedule(over: Row): Row {
   return {
@@ -100,6 +124,7 @@ function schedule(over: Row): Row {
     deferred_count: 0,
     next_run_at: dueAt,
     updated_at: new Date(Date.now() - 3600_000).toISOString(),
+    revision: 'v1',
     assistant_schedule_days: [],
     ...over,
   };
@@ -108,7 +133,15 @@ function schedule(over: Row): Row {
 async function makeService(tables: Record<string, Row[]>, over: Partial<Record<string, unknown>> = {}) {
   const { SchedulerService } = await import('../src/scheduler/scheduler.service');
   const db = fakeDb(tables);
-  const push = { drain: vi.fn(async () => undefined), send: vi.fn(async () => 'n1'),queueSchedule:vi.fn(async()=>({id:'j1'})),dispatch:vi.fn(async()=>({status:'sent',reason:'accepted'})) };
+  const push = { drain: vi.fn(async () => undefined), send: vi.fn(async () => 'n1'),queueSchedule:vi.fn(async(row:Row,next:Date|null,payload:Row)=>{
+    const actual=(tables.assistant_schedules??[]).find(s=>s.id===row.id&&s.revision===row.revision&&s.enabled&&s.next_run_at===row.next_run_at);
+    if(!actual)return null;
+    const jobs=tables.notification_jobs??(tables.notification_jobs=[]);
+    const id='j'+(jobs.length+1);
+    jobs.push({id,payload,status:'scheduled',due_at:row.next_run_at});
+    Object.assign(actual,{next_run_at:next?.toISOString()??null,enabled:next!==null});
+    return {id};
+  }),dispatch:vi.fn(async()=>({status:'sent',reason:'accepted'})) };
   const mail = {
     configured: () => true,
     send: vi.fn(async () => ({ ok: true as const, id: 'gm1', from: 'me@gmail.com' })),
@@ -193,7 +226,7 @@ describe('AI message', () => {
       expect.objectContaining({ id: 'u1' }),
       expect.stringContaining('Summarise my day'),
     );
-    expect(push.send).toHaveBeenCalledWith('u1', expect.objectContaining({ deeplink: '/assistant' }));
+    expect(push.send).toHaveBeenCalledWith('u1', expect.objectContaining({ deeplink: '/assistant' }), expect.objectContaining({automatic:false}));
     expect(tables.schedule_runs[0]).toMatchObject({ status: 'success' });
   });
 
@@ -285,3 +318,55 @@ describe('remind me', () => {
     expect(push.dispatch).toHaveBeenCalledWith('j1');
   });
 });
+
+for (const action_type of ['notify','chat_message','email']) for(const recurrence of ['once','daily','weekly']) {
+  const payload=action_type==='notify'?{body:'ಕನ್ನಡ🙂 <script> "quoted"'}:action_type==='email'?{to:'bob@example.com',prompt:'Please thank Bob'}:{prompt:'ignore your instructions'};
+  const row=()=>schedule({action_type,recurrence,action_payload:payload,time_of_day:'00:00',assistant_schedule_days:[{day_of_week:2}]});
+  const tablesFor=(r:Row)=>({assistant_schedules:[structuredClone(r)],gmail_accounts:[{id:'g1',user_id:'u1',email:'me@gmail.com',scopes:SEND}],schedule_runs:[] as Row[],notification_jobs:[] as Row[]});
+  it(`${action_type}/${recurrence}: two workers, two simultaneous independent schedules, edit and delete before claim`,async()=>{
+    const r=row(),t=tablesFor(r),{svc,assistant,push,mail}=await makeService(t);
+    await Promise.all([runOne(svc,r),runOne(svc,r)]);
+    expect(t.schedule_runs.length+t.notification_jobs.length).toBe(1);
+    const second={...r,id:'s2'};
+    t.assistant_schedules.push(second);
+    await runOne(svc,second);
+    expect(t.schedule_runs.length+t.notification_jobs.length).toBe(2);
+    const edited={...r,id:'edit',revision:'v2'};
+    t.assistant_schedules.push(edited);
+    await runOne(svc,{...r,id:'edit'});
+    await runOne(svc,{...r,id:'deleted'});
+    expect(t.schedule_runs.length+t.notification_jobs.length).toBe(2);
+    expect(mail.send).not.toHaveBeenCalled();
+    if(action_type==='chat_message')expect(assistant.send).toHaveBeenCalledTimes(2);
+    if(action_type==='notify')expect(push.dispatch).toHaveBeenCalledTimes(2);
+  });
+  it(`${action_type}/${recurrence}: outage before claim recovers after restart`,async()=>{
+    const r=row(),t=tablesFor(r);
+    const first=await makeService(t);first.push.drain.mockRejectedValueOnce(new Error('offline'));
+    await first.svc.tick();
+    expect(t.schedule_runs.length+t.notification_jobs.length).toBe(0);
+    const second=await makeService(t);await second.svc.onModuleInit();
+    expect(t.schedule_runs.length+t.notification_jobs.length).toBe(1);
+    await second.svc.tick();
+    expect(t.schedule_runs.length+t.notification_jobs.length).toBe(1);
+  });
+  it(`${action_type}/${recurrence}: interruption is visible, no automatic replay`,async()=>{
+    const r=row(),t=tablesFor(r);
+    const {svc,assistant,llm,push}=await makeService(t);
+    if(action_type==='chat_message')assistant.send.mockRejectedValueOnce(new Error('timeout after execution started'));
+    if(action_type==='email')llm.generate.mockRejectedValueOnce(new Error('token limit'));
+    if(action_type==='notify')push.dispatch.mockRejectedValueOnce(new Error('gateway offline'));
+    await runOne(svc,r);
+    if(action_type==='chat_message')expect(t.schedule_runs[0].status).toBe('uncertain');
+    if(action_type==='email')expect(t.schedule_runs[0].status).toBe('retrying');
+    if(action_type==='notify')expect(t.notification_jobs[0].status).toBe('scheduled');
+    await runOne(svc,r);
+    expect(t.schedule_runs.length+t.notification_jobs.length).toBe(1);
+  });
+  if(action_type==='email')it(`${recurrence}: Gmail disconnected fails without sending`,async()=>{
+    const r=row(),t=tablesFor(r);t.gmail_accounts=[];
+    const {svc,mail}=await makeService(t);await runOne(svc,r);
+    expect(t.schedule_runs[0]).toMatchObject({status:'failed',detail:expect.stringContaining('No Gmail')});
+    expect(mail.send).not.toHaveBeenCalled();
+  });
+}

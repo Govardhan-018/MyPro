@@ -1,0 +1,20 @@
+# Phase 1 — scheduler reliability (24 Dec 2026)
+
+## How it fires
+- The UI writes assistant_schedules to Supabase through the core. Its 15-second countdown is display-only.
+- The Nest agent on Render runs startup catch-up and a one-minute cron (only that agent must have SCHEDULER_ENABLED=true). Supabase pg_cron calls its keepalive endpoint. A free Render instance can still sleep or be unavailable: this is not an exact alarm SLA.
+- Before this change Android armed a rolling window of local OS alarms, while the agent also sent push. A closed app alone was not the problem; a never-opened device, stale local alarm after edit, unavailable agent, or unregistered push was.
+- Now schedules' Remind me and explicit deferred notification jobs use the server's durable queue and Expo/FCM or service-worker Web Push, independently of app-open state. Calendar and existing legacy brief alarms retain their established native behavior. Existing armed schedule alarms are removed at next device re-arm; legacy armed IDs are deduplicated until then.
+- Queue claims are serialized in Postgres. The full reminder is stored in-app; gateway payloads are Unicode-safe previews. A gateway receipt is NOT proof the OS displayed it.
+- AI Message executes through the agent and writes its response to chat. Email drafts at the selected moment and requires explicit approval (existing security rule); Gmail sends only after approval. A draft is not a sent email.
+- Transactional schedule writes pair weekly days with their schedule, make POST retry idempotent via request UUID, reject stale revision claims, and cancel not-yet-claimed delivery on edit/delete. Once an occurrence has begun the form reports that it cannot recall it.
+- The execution journal is written before AI/email action. Safe pre-execution failures and email generation failures can retry. Ambiguous external outcomes are marked Needs review, not repeated blindly. There is no exactly-once guarantee across an external gateway/agent action and a process crash; this explicitly exposes the uncertainty.
+- A missing or disabled device results in a visible delivery status and retries. Recurring AI jobs older than the configured grace still record Missed instead of generating obsolete work. Notification jobs older than 24h are marked failed (existing policy).
+
+## Deployment gate
+Migration **0039_schedule_transactions.sql** passed the isolated PostgreSQL harness. Apply to hosted staging, then on hosted Supabase before deploying core and agent from this branch. No live schema changes made here; old code can coexist with the additive migration. Deploy both core and agent; keep only one clock enabled. Open Android once after migration to reconcile old local alarms. Confirm a registered Expo token (or Web Push subscription) and granted permission; zero registered devices means no closed-app push.
+
+## Verification
+- RED first: frontend matrix 15 failures/99; each backend recurrence matrix 9 failures/21.
+- GREEN: frontend fake-clock text/time matrix all 99; backend recurrence matrix 21 each. Form integration double-submit / same request retry and denied-permission error. Scheduler fake database action matrix covers all 9 type/recurrence combinations, racing claims, stale edits/deletes, two simultaneous occurrences, offline/restart-before-claim, uncertain AI timeout, draft token limit, Gmail disconnection.
+- Full test suites: agent 654, core 144, web 287; disposable PostgreSQL 88 checks all passed. The unrelated existing reading-position fixture used an old absolute wall time and failed on the unchanged baseline; its synthetic position timestamp is now explicitly anchored. All three TypeScript checks passed. Browser/OS receipt cannot be asserted by unit tests. Test at 390px and on a real Android with lock screen, Doze, force-stop, permission denied then granted, app closed for >48h, disconnect/reconnect, device re-arm, and notification tap/deep-link. Test Gmail approval and AI provider timeout with staging credentials. Verify hosted DB migration, Render worker uptime and real receipt, before calling delivery production-ready.

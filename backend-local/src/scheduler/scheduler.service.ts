@@ -39,10 +39,11 @@ interface DueSchedule {
   deferred_count: number;
   next_run_at: string | null;
   updated_at?: string | null;
+  revision: string;
   assistant_schedule_days: { day_of_week: number }[] | null;
 }
 
-type RunStatus = 'success' | 'failed' | 'skipped' | 'pending_confirmation' | 'retrying';
+type RunStatus = 'success' | 'failed' | 'skipped' | 'pending_confirmation' | 'retrying' | 'uncertain';
 
 interface RunOutcome {
   status: RunStatus;
@@ -113,6 +114,12 @@ export class SchedulerService implements OnModuleInit {
     this.running = true;
     try {
       await this.push.drain();
+      // A crashed worker may have committed an external action. Make the
+      // ambiguity visible; never replay it merely because the process died.
+      const recovered = await this.supabase.admin.from('schedule_runs')
+        .update({status:'uncertain',detail:'Worker interrupted; check chat or approvals before rescheduling',finished_at:new Date().toISOString()})
+        .eq('status','running').lt('ran_at',new Date(Date.now()-15*60_000).toISOString());
+      if (recovered.error) throw new Error(recovered.error.message);
       const { data, error } = await this.supabase.admin
         .from('assistant_schedules')
         .select('*, assistant_schedule_days(day_of_week)')
@@ -136,7 +143,7 @@ export class SchedulerService implements OnModuleInit {
       // back to an untracked send that bypasses the durable queue.
       const detail = err instanceof Error ? err.message : String(err);
       const hint = /notification_jobs|schema cache/i.test(detail)
-        ? ' Check that migrations 0033–0035 are applied and the schema cache is refreshed.'
+        ? ' Check that migrations 0033–0039 are applied and the schema cache is refreshed.'
         : '';
       this.logger.error(`Scheduler pass failed; later ticks will retry: ${detail}.${hint}`);
     } finally {
@@ -152,8 +159,7 @@ export class SchedulerService implements OnModuleInit {
       try {
         const job=await this.push.queueSchedule(s,nextOccurrence,{...reminderContent(s),kind:'reminder',deeplink:'/schedules',scheduleId:s.id,localCopy:s.next_run_at&&s.updated_at?{dueAt:new Date(s.next_run_at),scheduleUpdatedAt:new Date(s.updated_at)}:undefined});
         if(!job)return;
-        const delivered=await this.push.dispatch(job.id);
-        await this.recordRun(s,attempt,{status:delivered?.status==='sent'?'success':delivered?.status==='scheduled'?'retrying':'failed',detail:delivered?.reason??'Notification delivery not confirmed'});
+        await this.push.dispatch(job.id); // the durable job is the run history; every retry updates it
       }catch(e){this.logger.error('Reminder queue failed: '+String(e));}
       return;
     }
@@ -164,12 +170,13 @@ export class SchedulerService implements OnModuleInit {
     // one wins the claim and only one sends. The price is at-most-once — a
     // crash mid-run loses that run rather than repeating it, which for an
     // email or a notification is the right side to err on.
-    if (!(await this.claim(s, nextOccurrence))) return;
+    const runId = await this.claim(s, nextOccurrence, attempt);
+    if (!runId) return;
 
     if (this.isStale(s)) {
       const late = this.minutesLate(s);
       this.logger.log(`schedule ${s.id} is ${late} min late — skipping to the next occurrence`);
-      await this.finish(s, attempt, {
+      await this.finish(s, runId, attempt, {
         status: 'skipped',
         detail: `missed by ${late} min while this machine was asleep`,
       });
@@ -182,7 +189,7 @@ export class SchedulerService implements OnModuleInit {
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       this.logger.error(`schedule ${s.id} failed: ${detail}`);
-      outcome = { status: 'failed', detail, retryable: true };
+      outcome = { status: 'uncertain', detail: 'Execution interrupted; check chat or approvals before repeating. '+detail };
     }
 
     if (outcome.status === 'failed') {
@@ -193,17 +200,17 @@ export class SchedulerService implements OnModuleInit {
         nextOccurrence,
       });
       if ('retryAt' in plan) {
-        await this.scheduleRetry(s, attempt, plan.retryAt);
-        await this.recordRun(s, attempt, {
+        await this.finish(s, runId, attempt, {
           status: 'retrying',
           detail: `${outcome.detail} — retrying at ${plan.retryAt.toISOString()}`,
-        });
+        }, plan.retryAt);
         return;
       }
       await this.notifyFailure(s, outcome.detail);
     }
 
-    await this.finish(s, attempt, outcome);
+    if (outcome.status === 'uncertain') await this.notifyFailure(s, outcome.detail);
+    await this.finish(s, runId, attempt, outcome);
   }
 
   /** What one attempt does, by type. Throws only on the unexpected. */
@@ -263,13 +270,16 @@ export class SchedulerService implements OnModuleInit {
 
     let reply: string;
     let via = 'agent';
+    let started = false;
     try {
       reply = await this.broker.withUser(s.user_id, async (user) => {
+        started = true;
         const out = await this.assistant.send(user, `⏰ Scheduled task: ${instruction.prompt}`);
         return String((out.message as { content?: string | null } | null)?.content ?? '');
       });
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
+      if (started) return {status:'uncertain',detail:'AI execution interrupted; check chat before repeating: '+reason};
       if (/model|rate|429|timeout|unavailable|ECONN|fetch failed/i.test(reason)) {
         // The model itself is down: the fallback would fail the same way.
         return { status: 'failed', detail: `AI unavailable: ${reason}`, retryable: true };
@@ -278,19 +288,19 @@ export class SchedulerService implements OnModuleInit {
     }
 
     if (!reply.trim()) {
-      return { status: 'failed', detail: 'the AI returned an empty reply', retryable: true };
+      return { status: 'uncertain', detail: 'AI returned no reply; check chat and actions before repeating.' };
     }
 
-    await this.push.send(s.user_id, {
+    const notification = await this.push.send(s.user_id, {
       title: `Scheduled update: ${s.name}`,
       body: excerpt(reply),
       kind: 'schedule_result',
       deeplink: '/assistant',
       scheduleId: s.id,
-    });
+    }, {automatic:false,key:`${s.id}:${s.next_run_at}:ai-result`});
     return {
       status: 'success',
-      detail: via === 'agent' ? 'AI replied in chat' : 'AI replied in chat (without tools)',
+      detail: notification ? 'AI replied in chat; notification accepted' : 'AI replied in chat; push not confirmed (check notification history)',
       result: excerpt(reply, 500),
     };
   }
@@ -339,17 +349,17 @@ export class SchedulerService implements OnModuleInit {
         args: { to: instruction.to, subject: draft.subject, body: draft.body },
         summary: `Send "${draft.subject}" to ${instruction.to} (scheduled: ${s.name})`,
       });
-      if (error) return { status: 'failed', detail: `could not queue for approval: ${error.message}`, retryable: true };
-      await this.push.send(s.user_id, {
+      if (error) return { status: 'uncertain', detail: `Could not confirm approval draft. Check approvals before repeating: ${error.message}` };
+      const notification = await this.push.send(s.user_id, {
         title: `Approve email: ${s.name}`,
         body: `"${draft.subject}" to ${instruction.to} is drafted and waiting for you.`,
         kind: 'schedule_result',
         deeplink: '/assistant',
         scheduleId: s.id,
-      });
+      }, {automatic:false,key:`${s.id}:${s.next_run_at}:email-approval`});
       return {
         status: 'pending_confirmation',
-        detail: 'drafted — waiting for your approval',
+        detail: notification ? 'drafted — waiting for your approval' : 'Drafted — waiting for approval; push not confirmed',
         result: excerpt(`${draft.subject} → ${instruction.to}`),
       };
     }
@@ -413,7 +423,7 @@ export class SchedulerService implements OnModuleInit {
         kind: 'schedule_result',
         deeplink: '/schedules',
         scheduleId: s.id,
-      })
+      }, {automatic:false,key:`${s.id}:${s.next_run_at}:failure`})
       .catch(() => null);
   }
 
@@ -437,6 +447,7 @@ export class SchedulerService implements OnModuleInit {
   // ---- bookkeeping ------------------------------------------------------
 
   private nextOccurrence(s: DueSchedule): Date | null {
+    if (s.recurrence === 'once') return null;
     return computeNextRun(
       {
         recurrence: s.recurrence,
@@ -447,90 +458,25 @@ export class SchedulerService implements OnModuleInit {
         timezone: s.timezone,
         days: (s.assistant_schedule_days ?? []).map((d) => d.day_of_week),
       },
-      new Date(),
+      s.next_run_at ? new Date(s.next_run_at) : new Date(),
     );
   }
 
-  /** Move the row on, only if it is still where we found it. True = ours. */
-  private async claim(s: DueSchedule, next: Date | null): Promise<boolean> {
-    if (!s.next_run_at) return false;
-    const { data, error } = await this.supabase.admin
-      .from('assistant_schedules')
-      .update({
-        last_run_at: new Date().toISOString(),
-        next_run_at: next?.toISOString() ?? null,
-        enabled: next !== null,
-      })
-      .eq('id', s.id)
-      .eq('next_run_at', s.next_run_at)
-      .select('id');
-    if (error) {
-      this.logger.error(`could not claim schedule ${s.id}: ${error.message}`);
-      return false;
-    }
-    return (data ?? []).length > 0;
+  /** Atomic claim and durable journal row. No side effects without this receipt. */
+  private async claim(s: DueSchedule, next: Date | null, attempt: number): Promise<string|null> {
+    const result = await this.supabase.admin.rpc('claim_schedule_run_v2',{
+      p_id:s.id,p_revision:s.revision,p_due:s.next_run_at,p_next:next?.toISOString()??null,p_attempt:attempt
+    });
+    if (result.error) throw new Error(result.error.message);
+    return result.data ?? null;
   }
 
-  /** Put the row back on the clock for another attempt. */
-  private async scheduleRetry(s: DueSchedule, attempt: number, at: Date): Promise<void> {
-    const { error } = await this.supabase.admin
-      .from('assistant_schedules')
-      .update({ next_run_at: at.toISOString(), enabled: true, deferred_count: attempt })
-      .eq('id', s.id);
-    if (error) this.logger.error(`could not re-arm ${s.id} for a retry: ${error.message}`);
-  }
-
-  /** The occurrence is done (any final status): reset the attempt counter, record it. */
-  private async finish(s: DueSchedule, attempt: number, outcome: RunOutcome): Promise<void> {
-    if ((s.deferred_count ?? 0) > 0) {
-      await this.supabase.admin.from('assistant_schedules').update({ deferred_count: 0 }).eq('id', s.id);
-    }
-    await this.recordRun(s, attempt, outcome);
-    await this.audit.record({
-      userId: s.user_id,
-      actor: 'system',
-      action: 'schedule.execute',
-      targetType: 'assistant_schedule',
-      targetId: s.id,
-      detail: { status: outcome.status, action_type: s.action_type, attempt },
+  private async finish(s: DueSchedule, runId: string, attempt: number, outcome: RunOutcome, retryAt?: Date): Promise<void> {
+    const result=await this.supabase.admin.rpc('finish_schedule_run_v2',{
+      p_run:runId,p_revision:s.revision,p_status:outcome.status,p_detail:outcome.detail,p_result:outcome.result??null,p_retry:retryAt?.toISOString()??null,p_attempt:attempt
     });
-  }
-
-  /**
-   * Write a row to the run history.
-   *
-   * The result is checked deliberately: a status the table's check constraint
-   * rejects otherwise disappears without a trace, and the run history quietly
-   * lies about what happened. Before migration 0022 there is no `attempt` /
-   * `result` column and no 'retrying' status, so it falls back to the old
-   * shape rather than losing the record. Logs rather than throws.
-   */
-  private async recordRun(
-    s: DueSchedule,
-    attempt: number,
-    outcome: Pick<RunOutcome, 'status' | 'detail' | 'result'>,
-  ): Promise<void> {
-    const db = this.supabase.admin;
-    const { error } = await db.from('schedule_runs').insert({
-      schedule_id: s.id,
-      user_id: s.user_id,
-      status: outcome.status,
-      detail: outcome.detail || null,
-      attempt,
-      result: outcome.result ?? null,
-    });
-    if (!error) return;
-    const legacy = await db.from('schedule_runs').insert({
-      schedule_id: s.id,
-      user_id: s.user_id,
-      status: outcome.status === 'retrying' ? 'deferred' : outcome.status,
-      detail: [outcome.detail, outcome.result].filter(Boolean).join(' — ') || null,
-    });
-    if (legacy.error) {
-      this.logger.error(
-        `could not record run for schedule ${s.id} (${outcome.status}): ${legacy.error.message}`,
-      );
-    }
+    if(result.error || !result.data) throw new Error(result.error?.message??'Could not confirm the run outcome');
+    await this.audit.record({userId:s.user_id,actor:'system',action:'schedule.execute',targetType:'assistant_schedule',targetId:s.id,detail:{status:outcome.status,action_type:s.action_type,attempt}});
   }
 
   // ---- shared actions ---------------------------------------------------
