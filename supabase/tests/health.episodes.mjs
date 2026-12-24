@@ -15,9 +15,7 @@ let passed=0;
 async function check(label,fn){await fn();console.log("PASS",label);passed++;}
 async function reject(fn,pattern){await assert.rejects(fn,pattern);}
 const preview=async()=> (await run(file("health/0040_preview.sql"))).find(x=>x.rows?.length).rows[0].health_episode_preview;
-const backup=async()=> (await run(file("health/0040_backup.sql"))).find(x=>x.rows?.length).rows[0].backup_hash;
-const migration=hash=>file("migrations/0040_health_episodes.sql").replace("'APPROVED_HASH'", "'"+hash+"'");
-const tryMigration=async hash=>{try{await run(migration(hash));}catch(e){await run("rollback");throw e;}};
+const tryMigration=async()=>{try{return await run(file("migrations/0040_health_episodes.sql"));}catch(e){await run("rollback");throw e;}};
 const as=async user=>{await run("reset role; set role authenticated");await q("select set_config('request.jwt.claim.sub',$1,false)",[user]);};
 const admin=()=>run("reset role");
 const write=(action,id,p={})=>value("select public.health_episode_write($1,$2,$3::jsonb)",[action,id,JSON.stringify(p)]);
@@ -46,11 +44,11 @@ await q("insert into health_medications(health_record_id,name,form,quantity,dosa
 await q("insert into health_symptoms(health_record_id,name,notes) values($1,'Legacy symptom','untouched')",[L]);
 await q("insert into health_documents(health_record_id,filename,storage_path) values($1,'legacy.txt','private/path')",[L]);
 await check("self-link rejected even before migration",()=>reject(()=>q("update health_records set parent_record_id=id where id=$1",[R]),/cannot continue itself/));
-await check("cycle detected in preview and migration refuses, despite matching backup",async()=>{
+await check("cycle detected in preview and migration refuses atomically",async()=>{
   await q("update health_records set parent_record_id=$1 where id=$2",[L,R]);
   const p=await preview();assert.ok(p.problems.some(x=>/Cycle/.test(x.problem)));
-  assert.equal(await backup(),p.approval_hash);
-  await reject(()=>tryMigration(p.approval_hash),/Invalid continuation graph/);
+  await reject(()=>tryMigration(),/Invalid continuation graph/);
+  assert.equal(await value("select to_regclass('public.health_episodes')::text"),null);
   await q("update health_records set parent_record_id=null where id=$1",[R]);
 });
 await check("preview reports before/after including two branches; no writes",async()=>{
@@ -58,16 +56,24 @@ await check("preview reports before/after including two branches; no writes",asy
   assert.equal(p.after.find(x=>x.episode_id===R).updates.length,4);
   assert.equal(await value("select to_regclass('public.health_episodes')::text"),null);
 });
-const p=await preview();
-await check("migration refuses before a matching committed backup",()=>reject(()=>tryMigration(p.approval_hash),/No matching committed backup/));
-await check("migration refuses stale approval even after backup",async()=>{
-  assert.equal(await backup(),p.approval_hash);
-  await q("update health_records set notes='changed after backup' where id=$1",[R]);
-  await reject(()=>tryMigration(p.approval_hash),/Preview not approved/);
+await check("migration rejects future legacy dates and rolls back",async()=>{
+  await q("update health_records set started_on=current_date+1 where id=$1",[O]);
+  await reject(()=>tryMigration(),/Invalid historical dates/);
+  assert.equal(await value("select to_regclass('public.health_episodes')::text"),null);
+  await q("update health_records set started_on=current_date-7 where id=$1",[O]);
 });
-const verified=await preview();assert.equal(await backup(),verified.approval_hash);
-const payload=await value("select payload from mypro_health_backup.episode_0040 where backup_hash=$1",[verified.approval_hash]);
-await tryMigration(verified.approval_hash);
+await check("optional backup is not required; exact original fields snapshotted for test",async()=>{
+  assert.equal(await value("select to_regclass('mypro_health_backup.episode_0040')::text"),null);
+});
+const payload={};
+for(const t of ["health_records","health_medications","health_symptoms","health_documents"])
+  payload[t]=await value(`select jsonb_agg(to_jsonb(r) order by id) from ${t} r`);
+await check("migration succeeds without durable backup and returns verified counts",async()=>{
+  const result=(await tryMigration()).find(x=>x.rows?.[0]?.migration_result).rows[0].migration_result;
+  assert.deepEqual([result.records,result.episodes,result.ongoing,result.original_fields_preserved],[6,3,2,true]);
+  assert.equal(await value("select to_regclass('pg_temp.health_0040_original')::text"),null);
+  assert.equal(await value("select to_regclass('mypro_health_backup.episode_0040')::text"),null);
+});
 await check("every original row and full child object survives, same IDs and timestamps",async()=>{
   const rows=await value("select jsonb_agg(to_jsonb(r)-'episode_id'-'update_on'-'episode_position' order by id) from health_records r");
   assert.deepEqual(rows,payload.health_records);
@@ -79,11 +85,10 @@ await check("one card per episode; old ongoing row is editable despite 30-day in
   const r=await get(R);assert.equal(r.name,"Throt infection");assert.equal(r.editable,true);assert.equal(r.editable_until,null);
   assert.deepEqual(r.updates.map(u=>u.id),[R,C,S,L]);
 });
-await check("owner isolation, direct write blocked and backup private",async()=>{
+await check("owner isolation and direct writes blocked",async()=>{
   assert.equal(await get(O),undefined);
   await reject(()=>write("delete_episode",O),/No such episode/);
   await reject(()=>q("update health_records set name='bad' where id=$1",[L]),/permission denied/);
-  await reject(()=>q("select * from mypro_health_backup.episode_0040"),/permission denied/);
 });
 const today=await value("select current_date::text"), yesterday=await value("select (current_date-1)::text"),
  future=await value("select (current_date+1)::text"), old=await value("select (current_date-31)::text");

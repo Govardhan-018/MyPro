@@ -1,34 +1,16 @@
--- 0040: explicitly approved episode migration. APPLY BY HAND, not unattended.
--- 1. Run supabase/health/0040_preview.sql and review results.
--- 2. Run supabase/health/0040_backup.sql in a separate committed transaction.
--- 3. Replace APPROVED_HASH below with the matching preview/backup hash.
--- This migration aborts if any original field or child row has changed.
+-- 0040: health episodes. Review supabase/health/0040_preview.sql before applying.
+-- Optional durable backup: supabase/health/0040_backup.sql.
+-- One atomic transaction; compare every original field before committing.
 begin;
 set local timezone = 'UTC';
-set local mypro.health_0040_approval = 'APPROVED_HASH';
 lock table public.health_records,public.health_symptoms,public.health_medications,public.health_documents in access exclusive mode;
-do $$
-declare snapshot jsonb; fingerprint text;
-begin
-  select payload into snapshot from (
+create temporary table health_0040_original on commit drop as
 select jsonb_build_object(
   'health_records', coalesce((select jsonb_agg(to_jsonb(r) order by id) from public.health_records r), '[]'::jsonb),
   'health_symptoms', coalesce((select jsonb_agg(to_jsonb(r) order by id) from public.health_symptoms r), '[]'::jsonb),
   'health_medications', coalesce((select jsonb_agg(to_jsonb(r) order by id) from public.health_medications r), '[]'::jsonb),
   'health_documents', coalesce((select jsonb_agg(to_jsonb(r) order by id) from public.health_documents r), '[]'::jsonb)
-) as payload
-  ) s;
-  fingerprint := md5(snapshot::text);
-  if current_setting('mypro.health_0040_approval',true) is distinct from fingerprint then
-    raise exception 'Preview not approved or health data changed. Run preview and backup again.';
-  end if;
-  if to_regclass('mypro_health_backup.episode_0040') is null then
-    raise exception 'Run and commit 0040_backup.sql before migration.';
-  end if;
-  if not exists (select 1 from mypro_health_backup.episode_0040 b where b.backup_hash=fingerprint and b.payload=snapshot) then
-    raise exception 'No matching committed backup.';
-  end if;
-end $$;
+) as payload;
 
 create table public.health_episodes (
   id uuid primary key default gen_random_uuid(),
@@ -274,4 +256,37 @@ begin
 end $$;
 revoke all on function public.health_episode_write(text,uuid,jsonb) from public,anon,service_role;
 grant execute on function public.health_episode_write(text,uuid,jsonb) to authenticated;
+-- Any unexpected change, including a trigger changing legacy fields, rolls
+-- back the entire schema change. Temporary snapshots disappear on commit.
+do $$
+declare
+  original jsonb;
+  migrated jsonb;
+begin
+  select payload into strict original from pg_temp.health_0040_original;
+  select jsonb_build_object(
+    'health_records', coalesce((select jsonb_agg(to_jsonb(r)-'episode_id'-'update_on'-'episode_position' order by id) from public.health_records r), '[]'::jsonb),
+    'health_symptoms', coalesce((select jsonb_agg(to_jsonb(r) order by id) from public.health_symptoms r), '[]'::jsonb),
+    'health_medications', coalesce((select jsonb_agg(to_jsonb(r) order by id) from public.health_medications r), '[]'::jsonb),
+    'health_documents', coalesce((select jsonb_agg(to_jsonb(r) order by id) from public.health_documents r), '[]'::jsonb)
+  ) into migrated;
+  if original is distinct from migrated then
+    raise exception 'Health migration changed original data. Transaction aborted.';
+  end if;
+  if (select count(*) from public.health_episodes) <> (select count(distinct episode_id) from pg_temp.health_0040_mapping)
+     or exists (select 1 from pg_temp.health_0040_mapping m join public.health_records r on r.id=m.id
+         where (r.episode_id,r.update_on,r.episode_position) is distinct from (m.episode_id,m.started_on,m.position)) then
+    raise exception 'Health migration membership verification failed. Transaction aborted.';
+  end if;
+end $$;
+select jsonb_build_object(
+  'migration','0040',
+  'original_fields_preserved',true,
+  'records',(select count(*) from public.health_records),
+  'episodes',(select count(*) from public.health_episodes),
+  'ongoing',(select count(*) from public.health_episodes where ended_on is null),
+  'symptoms',(select count(*) from public.health_symptoms),
+  'medications',(select count(*) from public.health_medications),
+  'documents',(select count(*) from public.health_documents)
+) as migration_result;
 commit;

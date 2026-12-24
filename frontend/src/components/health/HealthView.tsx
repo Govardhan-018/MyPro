@@ -31,11 +31,11 @@ export function HealthView() {
   return <div className="page-content health-view hl-view">
     <header className="page-heading hl-heading"><div>
       <div className="eyebrow muted-eyebrow">HEALTH</div><h1>How you’ve been.</h1>
-      <p className="page-meta">{health.loading?"Loading…":records.length?`${ongoing} ongoing · ${records.length} logged`:"Log it while you’re unwell — fill the rest in later."}</p>
-    </div><button type="button" className="habits-add" onClick={()=>setNewOpen(true)} disabled={!health.configured} aria-label="Log a sickness"><Plus size={22} strokeWidth={2.4}/></button></header>
+      <p className="page-meta">{health.loading?"Loading…":health.error?"Could not load episodes":records.length?`${ongoing} ongoing · ${records.length} logged`:"Log it while you’re unwell — fill the rest in later."}</p>
+    </div><button type="button" className="habits-add" onClick={()=>setNewOpen(true)} disabled={!health.configured||health.loading||!!health.error} aria-label="Log a sickness"><Plus size={22} strokeWidth={2.4}/></button></header>
     {!health.configured&&<div className="data-banner" role="status">Health records need the backend configured — set VITE_API_URL.</div>}
-    {health.error&&<div className="data-banner data-banner-error habits-banner" role="alert"><span>{health.error}</span><button onClick={health.clearError} aria-label="Dismiss">×</button></div>}
-    {health.loading?<div className="habits-skeleton" aria-label="Loading records">{[0,1,2].map(i=><i key={i} className="bar"/>)}</div>:!records.length?
+    {health.error&&<div className="data-banner data-banner-error habits-banner" role="alert"><span>{health.error}</span><button onClick={()=>void health.reload()} aria-label="Retry loading episodes">Retry</button></div>}
+    {health.loading?<div className="habits-skeleton" aria-label="Loading records">{[0,1,2].map(i=><i key={i} className="bar"/>)}</div>:health.error?null:!records.length?
       <section className="habits-empty"><span className="habits-empty-mark"><HeartPulse size={26}/></span><h2>Nothing logged</h2><p>Log your symptom and start date. Add updates until you recover.</p><button className="hsheet-save" disabled={!health.configured} onClick={()=>setNewOpen(true)}>Log a sickness</button></section>:
       <>
         <section className="health-record-summary glass-card" aria-label="Episode status breakdown">

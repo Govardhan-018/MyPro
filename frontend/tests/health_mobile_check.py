@@ -24,12 +24,16 @@ def episode(id,updates,end=None):
     return {**updates[-1],"id":id,"started_on":updates[0]["update_on"],"ended_on":end,"updates":updates,
       "editable":True,"editable_until":None if end is None else (date.today()+timedelta(days=7)).isoformat()+"T00:00:00Z"}
 episodes=[episode(episode_id,updates),episode(ended_id,[update(1,"Fever and cold",days_ago(5),"moderate")],days_ago(3))]
+maintenance=False
 def mock(route):
     req=route.request
     path=req.url.split("?")[0].split("/api/v1")[-1]
     data=[]
     if path=="/me":data={"display_name":"Sample","timezone":"Asia/Calcutta","color_mode":True}
-    elif path=="/health/records":data=episodes
+    elif path=="/health/records":
+        if maintenance:
+            return route.fulfill(status=503,content_type="application/json",body=json.dumps({"message":"Health is upgrading. Apply database migration 0040, then retry."}))
+        data=episodes
     elif path.startswith("/health/records/"):
         parts=path.split("/"); eid=parts[3];i=next(i for i,r in enumerate(episodes) if r["id"]==eid);r=episodes[i]; history=r["updates"]
         body=req.post_data_json if req.post_data else {}
@@ -116,6 +120,17 @@ with sync_playwright() as p:
     page.get_by_role("button",name="Close",exact=True).click()
     assert page.locator(".hl-card").count()==2
     assert "1 ongoing · 2 logged" in page.locator(".page-meta").inner_text()
+    maintenance=True
+    page.reload()
+    page.get_by_role("alert").get_by_text("Health is upgrading.",exact=False).wait_for()
+    assert page.locator(".hl-card").count()==0
+    assert page.get_by_role("heading",name="Nothing logged").count()==0
+    assert page.get_by_role("button",name="Log a sickness").is_disabled()
+    maintenance=False
+    page.get_by_role("button",name="Retry loading episodes").click()
+    page.locator(".hl-card").first.wait_for()
+    assert page.locator(".hl-card").count()==2
+    print("PASS: maintenance error, no misleading empty state, retry restores records")
     assert not errors,errors
     print("PASS: continuation, recovery, confirmation, reopen, reduced motion, episode count and 390px layout")
     b.close()

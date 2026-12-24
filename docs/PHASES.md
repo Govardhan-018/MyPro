@@ -1280,4 +1280,4 @@ See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, noti
 
 ### Health episode repair (0040)
 - One card/episode, end-date lock, prefilled append workflow, confirmed reopen, ordered timeline, recovery and typo correction. No original rows or child records are discarded.
-- Release blocked on reviewed preview, committed private backup, manual 0040 application, and verified app deployment. See [HEALTH_EPISODES.md](HEALTH_EPISODES.md).
+- Review preview, manually apply self-contained 0040, and verify app deployment. Optional separate backup; atomic data preservation is enforced by the migration. See [HEALTH_EPISODES.md](HEALTH_EPISODES.md).

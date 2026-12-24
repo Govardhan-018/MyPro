@@ -1,5 +1,5 @@
 /**
- * The health data layer (migration 0030).
+ * The health episode data layer (migration 0040).
  *
  * Records are logged fast while unwell — only the symptom and its start date
  * are required — and filled in later, until 10 days after recovery. The

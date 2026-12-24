@@ -1,5 +1,5 @@
 import { describe,it,expect,vi } from 'vitest';
-import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { HealthService } from '../src/health/health-records.module';
 const USER={id:'owner',token:'owner-token'} as never;
 const ID='00000000-0000-4000-8000-000000000011';
@@ -42,6 +42,14 @@ describe('HealthService episode RPCs',()=>{
       {p_action:'edit',p_id:ID,p_payload:{name:'Corrected',update_id:U,expected_update_id:U}},
       {p_action:'delete_update',p_id:ID,p_payload:{update_id:U}},
     ]);
+  });
+  it.each(['PGRST202','42883'])('safely blocks writes and shows maintenance until 0040 (%s)',async code=>{
+    const {service,rpc}=setup();
+    rpc.mockResolvedValueOnce({data:null,error:{code,message:'Function missing'}});
+    await expect(service.list(USER)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    rpc.mockResolvedValueOnce({data:null,error:{code,message:'Function missing'}});
+    await expect(service.create(USER,{name:'Fever',started_on:'2026-12-01'})).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(rpc).toHaveBeenCalledTimes(2);
   });
   it.each([['42501',ForbiddenException],['40001',ConflictException],['P0002',NotFoundException],['22023',BadRequestException]] as const)('maps DB error %s to HTTP response',async(code,ErrorType)=>{
     const {service,rpc}=setup();

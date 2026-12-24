@@ -1,7 +1,7 @@
 import {
   BadRequestException, ConflictException,
   Body, Controller, Delete, ForbiddenException, Get, Injectable, Module, NotFoundException, Param, Patch, Post,
-  UseGuards,
+  ServiceUnavailableException, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
 import { SupabaseService } from '../common/supabase.service';
@@ -91,6 +91,7 @@ function present(row: Row): Row {
     ...(row.updates ? { updates: row.updates.map(present) } : {}) };
 }
 function rpcError(error: { code?: string; message: string }): never {
+  if (error.code === 'PGRST202' || error.code === '42883') throw new ServiceUnavailableException('Health is upgrading. Apply database migration 0040, then retry. Your existing records are unchanged.');
   if (error.code === '42501') throw new ForbiddenException(error.message);
   if (error.code === 'P0002') throw new NotFoundException(error.message);
   if (error.code === '40001') throw new ConflictException(error.message);
