@@ -3,7 +3,7 @@ export function motionTiming(element: HTMLElement, kind: "press" | "small" | "pa
   const style = getComputedStyle(element);
   const duration = parseFloat(style.getPropertyValue(`--motion-${kind}`));
   return {
-    duration: Number.isFinite(duration) ? duration : { press: 100, small: 200, panel: 300 }[kind],
+    duration: Number.isFinite(duration) ? duration : { press: 150, small: 200, panel: 280 }[kind],
     easing: style.getPropertyValue("--motion-ease").trim() || "cubic-bezier(0.22, 1, 0.36, 1)",
   };
 }

@@ -9,6 +9,8 @@ import { createPortal } from "react-dom";
 import { HeartPulse, Link2, Lock, Pencil, Pill, Plus, Stethoscope, Trash, X } from "lucide-react";
 import type { HealthRecordInput, HealthRecordRow } from "@mypro/shared";
 import { useHealth } from "../../lib/useHealth";
+import { AnimatedNumber } from "../ui/AnimatedNumber";
+import { ProgressBar } from "../ui/Progress";
 import { HealthWizard } from "./HealthWizard";
 import { SEVERITY, editBadge, medLabel, shortDate, sortRecords, statusLabel } from "./healthModel";
 
@@ -101,6 +103,12 @@ export function HealthView() {
           </button>
         </section>
       ) : (
+        <>
+        <section className="health-record-summary glass-card" aria-label="Record status breakdown">
+          {([{label:"Ongoing",value:ongoing},{label:"Ended",value:records.length-ongoing}]).map(item=>
+            <div key={item.label} className="health-record-summary-row"><div><span>{item.label}</span><strong><AnimatedNumber value={item.value}/></strong></div><ProgressBar value={item.value/records.length} height={6}/></div>
+          )}
+        </section>
         <div className="hl-cards">
           {records.map((r) => (
             <HealthCard
@@ -113,6 +121,7 @@ export function HealthView() {
             />
           ))}
         </div>
+        </>
       )}
 
       <HealthWizard

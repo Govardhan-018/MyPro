@@ -1,0 +1,71 @@
+/* Shared mobile motion and solid-surface finish; document colors remain intact. */
+:root{--motion-press:150ms;--motion-small:200ms;--motion-panel:280ms;--motion-ease:cubic-bezier(.22,1,.36,1)}
+.dark-app{background:#090909;transition:color var(--motion-small) var(--motion-ease),background-color var(--motion-small) var(--motion-ease)}
+.dark-app .glass-card,.dark-app .settings-card,.dark-app .event-modal{background:#141414;border-color:#303030;box-shadow:none}
+.dark-app .primary-button,.dark-app.color-mode .primary-button{background:var(--accent);color:#101010;box-shadow:none}
+.dark-app .bottom-nav,.dark-app.color-mode .bottom-nav{background:#111112;box-shadow:0 -3px 12px #0006}
+.dark-app .mobile-nav-tabs{position:relative;isolation:isolate}
+.mobile-active-indicator{position:absolute;top:0;bottom:0;left:0;width:20%;pointer-events:none;z-index:-1;background:var(--accent-soft);border-radius:14px;transition:transform var(--motion-panel) var(--motion-ease),opacity var(--motion-small)}
+.dark-app .bottom-nav .mobile-nav-tabs button.active:not(.assistant-tab),.color-mode.dark-app .bottom-nav .mobile-nav-tabs button.active:not(.assistant-tab){background:transparent;box-shadow:none}
+.dark-app .bottom-nav .mobile-nav-tabs button.active:not(.assistant-tab)::before{display:none}
+.dark-app .bottom-nav .mobile-nav-tabs .assistant-tab>span,.color-mode.dark-app .bottom-nav .mobile-nav-tabs .assistant-tab>span{background:var(--accent);color:#101010;box-shadow:none}
+.brand-logo-color{filter:grayscale(1)}
+.rolling-cubes-color{filter:grayscale(1)}
+.podcast-backdrop:not(.collapsed){background:rgba(0,0,0,.72);backdrop-filter:none}
+.mypro-podcast-modal,.mypro-podcast-modal.color-mode{background:#171717!important;box-shadow:none;backdrop-filter:none}
+.mypro-podcast-modal::before,.mypro-podcast-modal::after{display:none}
+.mypro-podcast-modal .master-play-btn,.mypro-podcast-modal .mini-play{background:var(--accent);box-shadow:none;color:#111}
+.mypro-podcast-modal .artwork-container{box-shadow:none}
+.mypro-podcast-modal .podcast-note-card{background:#212121;box-shadow:none}
+.podcast-grip{height:24px;flex:none;display:flex;align-items:center;justify-content:center;touch-action:none;cursor:grab}
+.podcast-grip i{width:36px;height:4px;background:#646464;border-radius:8px}
+.mypro-podcast-modal.collapsed .podcast-grip{display:none}
+.transport-morph{animation:transport-change var(--motion-small) var(--motion-ease)}
+@keyframes transport-change{from{opacity:.25;transform:scale(.72)}to{opacity:1;transform:scale(1)}}
+@keyframes ui-in{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}
+@keyframes ui-fade{from{opacity:0}to{opacity:1}}
+@keyframes ui-shake{0%,100%{transform:translateX(0)}25%,75%{transform:translateX(-4px)}50%{transform:translateX(4px)}}
+@keyframes ring-draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+.ring-draw{animation:ring-draw var(--motion-panel) var(--motion-ease)}
+.modal-backdrop:not(.collapsed),.mobile-nav-backdrop,.hw-backdrop{animation:ui-fade var(--motion-small) var(--motion-ease)}
+.event-modal,.hw-sheet,.hsheet,.book-options-modal,.article-reader-modal,.notification-panel,.data-banner,.habits-empty,.podcast-toast,.note-undo,.player-error{animation:ui-in var(--motion-panel) var(--motion-ease)}
+.sched-field.invalid{animation:ui-shake var(--motion-panel) var(--motion-ease)}
+.sched-success,.habit-done-note{animation:ui-in var(--motion-panel) var(--motion-ease)}
+button:not(:disabled){transition:background-color var(--motion-press) var(--motion-ease),color var(--motion-press) var(--motion-ease),border-color var(--motion-press) var(--motion-ease)}
+button:not(:disabled):active{opacity:.83}
+button:focus-visible,[role=button]:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.ds-shimmer{background:#252525;animation:ui-fade 1s ease-in-out infinite alternate}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:0.001ms!important;animation-delay:0ms!important;animation-iteration-count:1!important;transition-duration:0.001ms!important;scroll-behavior:auto!important}
+}
+.podcast-note-card,.knowledge-card,.sched-row{touch-action:pan-y}
+
+.brand-wordmark{font:800 28px/1 var(--font-display,var(--font-ui,sans-serif));color:#fff;letter-spacing:-.06em;white-space:nowrap}
+.brand-wordmark span{color:var(--accent)}
+.brand-compact .brand-wordmark{font-size:23px}
+.mobile-active-indicator{left:4px;width:calc((100% - 8px)/5);background:color-mix(in srgb,var(--accent) 12%,#141414)}
+.dark-app.color-mode .mobile-nav-tabs .mobile-ring-tab.active{background:transparent!important}
+
+@media(max-width:1023px){
+  .dark-app .view-scroll:has(.schedules-view){margin-bottom:calc(var(--mobile-nav-height,97px) + env(safe-area-inset-bottom,0px));padding-bottom:16px;scroll-padding-bottom:12px}
+  .sched-actions{scroll-margin-bottom:12px}
+}
+.assistant-symbol{display:grid;place-items:center;width:74px;height:74px;border-radius:20px;background:#171717;color:var(--accent);border:1px solid #343434;margin:24px auto;animation:ui-in var(--motion-panel) var(--motion-ease)}
+.assistant-symbol.working{animation:transport-change 700ms ease-in-out infinite alternate}
+@media(max-width:1023px){
+  .dark-app .view-scroll:has(.sched-form){
+    min-height:0;flex:1 1 0;box-sizing:border-box;
+    max-height:calc(100dvh - 58px - var(--mobile-nav-height,97px) - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));
+    margin-bottom:0;padding-bottom:16px;scroll-padding-bottom:16px;
+  }
+  .sched-form .sched-actions{position:sticky;bottom:0;padding:8px 0;background:#141414;z-index:3}
+}
+.mypro-podcast-modal .artwork-placeholder{display:grid;place-items:center;width:100%;height:100%}
+.mypro-podcast-modal .podcast-show-pill,.mypro-podcast-modal.color-mode .podcast-show-pill{color:var(--accent)}
+
+.health-record-summary{display:grid;gap:12px;padding:14px;margin:0 0 14px}
+.health-record-summary-row>div:first-child{display:flex;align-items:center;justify-content:space-between;font-size:13px;margin-bottom:6px}
+.health-record-summary-row strong{font-variant-numeric:tabular-nums}
+
+.dark-app .quote-card::after{display:none}
+.dark-app .habits-add,.dark-app .hsheet-save{background:var(--accent);color:#101010;box-shadow:none}

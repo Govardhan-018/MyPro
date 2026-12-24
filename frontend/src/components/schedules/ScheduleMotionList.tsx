@@ -93,7 +93,8 @@ export class ScheduleMotionList extends Component<{ children: ReactNode }> {
       return { el, delta: before.has(id) ? before.get(id)! - after.get(id)! : 0 };
     });
     moves.forEach(({ el, delta }) => {
-      if (Math.abs(delta) >= 1)
+      if (!before.has(el.dataset.schedMotionId!)) this.animate(el,[{opacity:0,transform:"translateY(6px)"},{opacity:1,transform:"none"}],timing);
+      else if (Math.abs(delta) >= 1)
         this.animate(
           el,
           [{ transform: `translateY(${delta}px)` }, { transform: "translateY(0)" }],

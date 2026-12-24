@@ -9,10 +9,13 @@ import "./styles/tokens.css";
 import "./reading-listening.css";
 import "./habits.css";
 import "./health.css";
+import "./styles/experience.css";
+import { installExperienceMotion } from "./lib/experienceMotion";
 
 // Adapt presentation when running inside the native shell (sets the .in-shell
 // body class, viewport-fit=cover, and the session bridge). No-op in a browser.
 initShell();
+installExperienceMotion();
 
 // Bundled typefaces (offline-safe; no Google Fonts request).
 installFonts();

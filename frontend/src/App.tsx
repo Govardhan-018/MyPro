@@ -1,3 +1,5 @@
+import { AnimatedNumber } from "./components/ui/AnimatedNumber";
+import { useRowSwipe } from "./lib/useRowSwipe";
 import {
   Suspense,
   lazy,
@@ -50,7 +52,7 @@ import {
   Search,
   Save,
   Settings,
-  Sparkles,
+  MessageCircle,
   StickyNote,
   Trash2,
   Upload,
@@ -297,7 +299,7 @@ const navItems: { id: View; label: string; icon: typeof Home }[] = [
   { id: "knowledge", label: "My Knowledge", icon: Brain },
   { id: "health", label: "Health Records", icon: HeartPulse },
   { id: "schedules", label: "Schedules", icon: AlarmClock },
-  { id: "assistant", label: "AI Assistant", icon: Sparkles },
+  { id: "assistant", label: "AI Assistant", icon: MessageCircle },
 ];
 
 function Brand({ compact = false, colorMode = false }: { compact?: boolean; colorMode?: boolean }) {
@@ -305,13 +307,7 @@ function Brand({ compact = false, colorMode = false }: { compact?: boolean; colo
     <div
       className={`brand ${compact ? "brand-compact" : ""} ${colorMode ? "brand-color-active" : ""}`}
     >
-      <img className="brand-logo-mono" src={asset("mypro-logo-light.png")} alt="MyPro" />
-      <img
-        className="brand-logo-color"
-        src={asset("mypro-logo-color.png")}
-        alt=""
-        aria-hidden="true"
-      />
+      <span className="brand-wordmark" aria-label="MyPro">My<span>Pro</span></span>
     </div>
   );
 }
@@ -983,121 +979,10 @@ function loadIntroAnimation(file: string) {
   return pending;
 }
 
-function RollingCubes({
-  thinking = false,
-  intro = false,
-  onReady,
-}: {
-  thinking?: boolean;
-  /** Play the one-time drop-in before the original loop (login page only). */
-  intro?: boolean;
-  /** Called once the cubes are built and about to fall (or if they fail to load). */
-  onReady?: () => void;
-}) {
-  const [useIntro] = useState(() => intro && !prefersReducedMotion());
-  const [introData, setIntroData] = useState<{ mono: LottieJson; color: LottieJson } | null>(null);
-  const [introFailed, setIntroFailed] = useState(false);
-  const monoRef = useRef<LottieHandle>(null);
-  const colorRef = useRef<LottieHandle>(null);
-  const onReadyRef = useRef(onReady);
-  onReadyRef.current = onReady;
-
-  useEffect(() => {
-    if (!useIntro) return;
-    let active = true;
-    Promise.all([
-      loadIntroAnimation("rolling-cubes-mono.lottie-data"),
-      loadIntroAnimation("rolling-cubes-color.lottie-data"),
-    ])
-      .then(([mono, color]) => active && setIntroData({ mono, color }))
-      .catch(() => {
-        if (!active) return;
-        setIntroFailed(true);
-        onReadyRef.current?.();
-      });
-    return () => {
-      active = false;
-    };
-  }, [useIntro]);
-
-  // After the intro and one full pass, loop only the original section.
-  const totalFrames = introData?.mono.op ?? 0;
-  const monoSubscriptions = useMemo(
-    () => ({
-      ready: () => onReadyRef.current?.(),
-      complete: () => {
-        monoRef.current?.setLoop(true);
-        monoRef.current?.playSegments([INTRO_FRAMES, totalFrames]);
-      },
-    }),
-    [totalFrames],
-  );
-  const colorSubscriptions = useMemo(
-    () => ({
-      complete: () => {
-        colorRef.current?.setLoop(true);
-        colorRef.current?.playSegments([INTRO_FRAMES, totalFrames]);
-      },
-    }),
-    [totalFrames],
-  );
-
-  const playIntro = useIntro && !introFailed;
-  const placeholder = <span className="rolling-cubes-placeholder" aria-hidden="true" />;
-
-  return (
-    <div
-      className={`rolling-cubes ${thinking ? "thinking" : ""}`}
-      role="img"
-      aria-label="MyPro rolling cubes animation"
-    >
-      <Suspense fallback={playIntro ? null : placeholder}>
-        {playIntro ? (
-          introData && (
-            <>
-              <LottieSvg
-                className="rolling-cubes-layer rolling-cubes-mono"
-                src={introData.mono}
-                autoplay
-                loop={false}
-                lottieRef={monoRef}
-                subscriptions={monoSubscriptions}
-                rendererSettings={lottieRendererSettings}
-              />
-              <LottieSvg
-                className="rolling-cubes-layer rolling-cubes-color"
-                src={introData.color}
-                autoplay
-                loop={false}
-                lottieRef={colorRef}
-                subscriptions={colorSubscriptions}
-                rendererSettings={lottieRendererSettings}
-                aria-hidden="true"
-              />
-            </>
-          )
-        ) : (
-          <>
-            <LottieSvg
-              className="rolling-cubes-layer rolling-cubes-mono"
-              src={asset("rolling-cubes-mono.lottie-data")}
-              autoplay
-              loop
-              rendererSettings={lottieRendererSettings}
-            />
-            <LottieSvg
-              className="rolling-cubes-layer rolling-cubes-color"
-              src={asset("rolling-cubes-color.lottie-data")}
-              autoplay
-              loop
-              rendererSettings={lottieRendererSettings}
-              aria-hidden="true"
-            />
-          </>
-        )}
-      </Suspense>
-    </div>
-  );
+/** Solid assistant identity instead of a decorative animation loop. */
+function RollingCubes({thinking=false,onReady}: {thinking?:boolean;intro?:boolean;onReady?:()=>void}) {
+  useEffect(()=>{onReady?.();},[onReady]);
+  return <div className={`assistant-symbol ${thinking?"working":""}`} aria-hidden="true"><MessageCircle size={36}/></div>;
 }
 
 const initialLibraryItems: LibraryItem[] = [
@@ -2375,8 +2260,9 @@ function KnowledgeView({
     [openGroup, entriesFor, groupsFor],
   );
 
+  const knowledgeSwipe=useRowSwipe((el)=>el.querySelector<HTMLButtonElement>('[aria-label="Edit"]')?.click());
   const renderEntry = (entry: KnowledgeEntry) => (
-    <article className="glass-card knowledge-card" key={entry.id}>
+    <article className="glass-card knowledge-card" key={entry.id} {...knowledgeSwipe}>
       <div className="knowledge-card-top">
         <span className={`knowledge-kind kind-${entry.tone}`}>{entry.kind}</span>
         <div className="knowledge-actions">
@@ -2491,7 +2377,7 @@ function KnowledgeView({
                 className="revision-action revision-action-secondary"
                 onClick={() => setRevisionGroup(openGroup)}
               >
-                <Sparkles size={17} /> Revise
+                <BookOpen size={17} /> Revise
               </button>
               <button
                 className="revision-action revision-action-primary"
@@ -2568,7 +2454,7 @@ function KnowledgeView({
                 </span>
               </span>
               <span className="knowledge-group-count">
-                {group.entries.length}
+                <AnimatedNumber value={group.entries.length}/>
                 <ChevronRight size={15} />
               </span>
             </button>
@@ -3395,12 +3281,12 @@ function timeZoneOptions(extra: string[]): string[] {
 /* ---------- Page transition system ---------- */
 
 const PAGE_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
-const ENTER_DURATION = 720;
+const ENTER_DURATION = 200;
 const ENTER_OFFSET = 20;
-const EXIT_DURATION = 240;
-const SECTION_STAGGER = 85;
-const ITEM_STAGGER = 40;
-const MAX_DELAY = 720;
+const EXIT_DURATION = 150;
+const SECTION_STAGGER = 25;
+const ITEM_STAGGER = 20;
+const MAX_DELAY = 100;
 
 const prefersReducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -3521,7 +3407,7 @@ function hidePage(root: HTMLElement, swipedFrom?: number): Animation {
     return root.animate(
       [
         { opacity: 1 - Math.min(0.35, Math.abs(swipedFrom) / 600), transform: `translate3d(${swipedFrom}px, 0, 0)` },
-        { opacity: 0, transform: `translate3d(${dir * Math.max(root.clientWidth, Math.abs(swipedFrom) + 70)}px, 0, 0)` },
+        { opacity: 0, transform: `translate3d(${dir * Math.min(root.clientWidth, Math.max(80, Math.abs(swipedFrom) + 70))}px, 0, 0)` },
       ],
       { duration: EXIT_DURATION, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" },
     );
@@ -3563,7 +3449,7 @@ function runLoginEntrance(root: HTMLElement, phase: "top" | "content"): Animatio
   const descend = (
     elements: HTMLElement[],
     start: number,
-    { offset = -15, duration = 680, stagger = 100, settle = false } = {},
+    { offset = -15, duration = 200, stagger = 30, settle = false } = {},
   ) =>
     elements.forEach((element, index) => {
       const frames: Keyframe[] = settle
@@ -3588,25 +3474,25 @@ function runLoginEntrance(root: HTMLElement, phase: "top" | "content"): Animatio
 
   if (phase === "top") {
     // On first paint: logo settles, top control follows.
-    descend(query(".login-topbar .brand"), 0, { offset: -35, duration: 700, settle: true });
-    descend(query(".login-topbar .welcome-color-toggle"), 160, { offset: -12, duration: 560 });
+    descend(query(".login-topbar .brand"), 0, { offset: -35, duration: 280, settle: true });
+    descend(query(".login-topbar .welcome-color-toggle"), 30, { offset: -12, duration: 200 });
     return animations;
   }
 
   // Timed from the moment the cubes begin to fall (first lands at ~1.1s).
   // 700ms: the welcome heading.
-  descend(query(".login-introduction > h1"), 700);
+  descend(query(".login-introduction > h1"), 0);
 
   // 900–1700ms: the card descends, then its contents in reading order.
-  descend(query(".login-panel"), 900, { offset: -35, duration: 760, settle: true });
+  descend(query(".login-panel"), 0, { offset: -15, duration: 280, settle: true });
   descend(
     query(
       ".login-panel-heading > *, .login-panel > .auth-button, .login-panel > .login-separator, .login-panel > .email-auth-form, .login-panel > .account-switch, .login-panel > .legal, .login-panel > .prototype-note",
     ),
-    1300,
-    { offset: -10, duration: 600, stagger: 80 },
+    40,
+    { offset: -10, duration: 200, stagger: 20 },
   );
-  descend(query(".login-footer"), 1800, { offset: -8, duration: 600 });
+  descend(query(".login-footer"), 100, { offset: -8, duration: 200 });
 
   return animations;
 }
@@ -3941,6 +3827,8 @@ function AppShell({
         );
       }
     }
+    const direction = Math.sign(VIEWS.indexOf(next) - VIEWS.indexOf(displayedRef.current));
+    if (direction && !swipeExitRef.current) swipeEnterRef.current = direction;
     pendingRef.current = next;
     // An exit is already running; it will show the latest requested page.
     if (exitRef.current) return;
@@ -3969,7 +3857,7 @@ function AppShell({
       commit();
       return;
     }
-    const exit = hidePage(root, swipeExitRef.current ?? undefined);
+    const exit = hidePage(root, swipeExitRef.current ?? (direction ? -direction * 0.01 : undefined));
     swipeExitRef.current = null;
     exitRef.current = exit;
     /*

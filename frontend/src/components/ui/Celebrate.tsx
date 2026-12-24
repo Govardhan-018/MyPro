@@ -45,13 +45,13 @@ export async function celebrate(
   try {
     const confetti = (await import("canvas-confetti")).default;
     confetti({
-      particleCount: 60,
+      particleCount: 28,
       spread: 70,
       startVelocity: 38,
-      ticks: 120,
+      ticks: 42,
       scalar: 0.9,
       disableForReducedMotion: true,
-      colors: ["#A78BFA", opts?.tint ?? "#C084FC"],
+      colors: [opts?.tint ?? (getComputedStyle(document.querySelector(".dark-app") ?? document.documentElement).getPropertyValue("--accent").trim() || "#ffffff")],
       origin: opts?.origin ?? { x: 0.5, y: 0.7 },
     });
   } catch {

@@ -17,7 +17,7 @@ import {
   Copy,
   Plus,
   Send,
-  Sparkles,
+  MessageCircle,
   X,
 } from "lucide-react";
 import {
@@ -778,7 +778,7 @@ export function AssistantView({
         <div className="assistant-top">
           <div className="assistant-identity">
             <span className="assistant-identity-mark">
-              <Sparkles size={16} />
+              <MessageCircle size={16} />
             </span>
             <span className="assistant-identity-name" title={characterName}>
               {characterName}

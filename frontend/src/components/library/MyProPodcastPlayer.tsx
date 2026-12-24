@@ -1,4 +1,6 @@
-import { useState, useEffect, useRef } from "react";
+import { useRowSwipe } from "../../lib/useRowSwipe";
+import { animateChange, MOTION, reducedMotion } from "../../lib/experienceMotion";
+import { useState, useEffect, useRef, useLayoutEffect } from "react";
 import { DeliberateSeekBar } from './DeliberateSeekBar';
 import { formatPlaybackTime } from './seekGesture';
 import { EMPTY_DRAFT, episodeNotesKey, overlayEpisodeNotes, readEpisodeValue, updateEpisodeDraft, writeEpisodeValue, type EpisodeDraft } from './podcastNotes';
@@ -117,6 +119,7 @@ export function MyProPodcastPlayer({
   const [toastMessage, setToastMessage] = useState("");
   const [tab,setTab] = useState<'player'|'notes'>('player');
   const [query,setQuery] = useState('');
+  const noteSwipe=useRowSwipe((el)=>el.querySelector<HTMLButtonElement>('[aria-label="Edit note"]')?.click());
   const [undoSeek,setUndoSeek] = useState<number|null>(null);
   const [deleted,setDeleted] = useState<{note:NoteItem;index:number}|null>(null);
   const deletion=useRef<{note:NoteItem;index:number}|null>(null);
@@ -394,7 +397,6 @@ export function MyProPodcastPlayer({
     triggerToast("Podcast details updated");
   };
 
-  if (!isOpen) return null;
 
   // `totalDuration` is 0 until YouTube reports it, so every derived number
   // has to survive that — `0/0` rendered as "NaN% listened".
@@ -403,8 +405,30 @@ export function MyProPodcastPlayer({
     : 0;
   const remainingSeconds = Math.max(0, totalDuration - currentTime);
 
+  const panelRef = useRef<HTMLDivElement>(null);
+  const miniRef = useRef<HTMLDivElement>(null);
+  const expandFrom = useRef<DOMRect|null>(null);
+  const drag = useRef<{x:number;y:number;id:number;locked:boolean;offset:number}|null>(null);
+  const [dragOffset,setDragOffset] = useState(0);
   const collapse = () => onExpandedChange?.(false);
-  const expand = () => onExpandedChange?.(true);
+  const expand = () => { expandFrom.current=miniRef.current?.getBoundingClientRect()??null; onExpandedChange?.(true); };
+  useLayoutEffect(()=>{
+    const el=panelRef.current, from=expandFrom.current;
+    if(!expanded||!el||!from)return;
+    expandFrom.current=null;
+    const to=el.getBoundingClientRect();
+    if(to.width&&to.height)animateChange(el,[{opacity:.6,transformOrigin:"top left",transform:`translate(${from.left-to.left}px,${from.top-to.top}px) scale(${from.width/to.width},${Math.max(.12,from.height/to.height)})`},{opacity:1,transformOrigin:"top left",transform:"none"}],MOTION.panel);
+  },[expanded]);
+  const finishDrag=(cancel:boolean)=>{
+    if(!drag.current)return;
+    const offset=drag.current.offset;
+    const close=!cancel&&drag.current.locked&&offset>=80;
+    drag.current=null;setDragOffset(0);
+    if(close)collapse();
+    else if(offset&&panelRef.current)animateChange(panelRef.current,[{transform:`translateY(${offset}px)`},{transform:"none"}],MOTION.panel);
+  };
+
+  if (!isOpen) return null;
 
   /*
    * One wrapper, always rendered, expanded or not.
@@ -429,6 +453,8 @@ export function MyProPodcastPlayer({
         className={`mypro-podcast-modal glass-card ${colorMode ? "color-mode" : ""} ${
           expanded ? "" : "collapsed"
         }`}
+        ref={panelRef}
+        style={expanded&&dragOffset&&!reducedMotion()?{transform:`translateY(${dragOffset}px)`}:undefined}
         data-no-tab-swipe
         onPointerDown={(e) => e.stopPropagation()}
         role="dialog"
@@ -437,6 +463,7 @@ export function MyProPodcastPlayer({
       >
         {/* Mini bar — the persistent player shown when minimised. */}
         <div
+          ref={miniRef}
           className="podcast-mini-bar"
           role="button"
           tabIndex={0}
@@ -487,6 +514,10 @@ export function MyProPodcastPlayer({
         </div>
 
         {/* Modal Top Header */}
+        <div className="podcast-grip" aria-hidden="true"
+          onPointerDown={e=>{if(e.button!==0)return;drag.current={x:e.clientX,y:e.clientY,id:e.pointerId,locked:false,offset:0};e.currentTarget.setPointerCapture?.(e.pointerId);}}
+          onPointerMove={e=>{const d=drag.current;if(!d||d.id!==e.pointerId)return;const dy=e.clientY-d.y,dx=e.clientX-d.x;if(!d.locked&&Math.abs(dx)>10&&Math.abs(dx)>Math.abs(dy)){drag.current=null;return;}if(!d.locked&&dy>10&&dy>Math.abs(dx))d.locked=true;if(d.locked){d.offset=Math.max(0,dy);setDragOffset(d.offset);}}}
+          onPointerUp={()=>finishDrag(false)} onPointerCancel={()=>finishDrag(true)} onLostPointerCapture={()=>finishDrag(true)}><i/></div>
         <div className="podcast-modal-header">
           <div className="header-meta">
             <h2 className="podcast-title-header"><Headphones size={17}/> Listening</h2>
@@ -734,7 +765,7 @@ export function MyProPodcastPlayer({
               <button
                 type="button"
                 className="control-icon-btn skip-btn"
-                onClick={handleSkipBackward}
+                onClick={e=>{const svg=e.currentTarget.querySelector("svg");if(svg)animateChange(svg,[{transform:"rotate(0deg)"},{transform:"rotate(-360deg)"}],MOTION.panel);handleSkipBackward();}}
                 title="Rewind 15 seconds"
               >
                 <RotateCcw size={20} />
@@ -751,9 +782,9 @@ export function MyProPodcastPlayer({
                 title={finished?"Replay":isPlaying?"Pause":"Play inside MyPro"}
               >
                 {finished ? <RotateCcw size={24}/> : isPlaying ? (
-                  <Pause size={24} fill="currentColor" />
+                  <Pause key="pause" size={24} fill="currentColor" className="transport-morph" />
                 ) : (
-                  <Play size={24} fill="currentColor" className="play-triangle" />
+                  <Play size={24} fill="currentColor" key="play" className="play-triangle transport-morph" />
                 )}
               </button>
 
@@ -761,7 +792,7 @@ export function MyProPodcastPlayer({
               <button
                 type="button"
                 className="control-icon-btn skip-btn"
-                onClick={handleSkipForward}
+                onClick={e=>{const svg=e.currentTarget.querySelector("svg");if(svg)animateChange(svg,[{transform:"rotate(0deg)"},{transform:"rotate(360deg)"}],MOTION.panel);handleSkipForward();}}
                 title="Fast-forward 15 seconds"
               >
                 <RotateCw size={20} />
@@ -831,8 +862,8 @@ export function MyProPodcastPlayer({
             <div className="notes-mini-player">
               <button type="button" className="mini-play" onClick={togglePlayback} disabled={!videoId||!playerReady} aria-label={finished?'Replay':isPlaying?'Pause':'Play'}>{finished?<RotateCcw size={18}/>:isPlaying?<Pause size={18} fill="currentColor"/>:<Play size={18} fill="currentColor"/>}</button>
               <div className="mini-meta"><strong>{episodeTitle}</strong><span>{formatTime(currentTime)} / {formatTime(totalDuration)}</span></div>
-              <button type="button" className="icon-button" aria-label="Back 15 seconds" onClick={handleSkipBackward}><RotateCcw size={18}/></button>
-              <button type="button" className="icon-button" aria-label="Forward 15 seconds" onClick={handleSkipForward}><RotateCw size={18}/></button>
+              <button type="button" className="icon-button" aria-label="Back 15 seconds" onClick={e=>{const svg=e.currentTarget.querySelector("svg");if(svg)animateChange(svg,[{transform:"rotate(0deg)"},{transform:"rotate(-360deg)"}],MOTION.panel);handleSkipBackward();}}><RotateCcw size={18}/></button>
+              <button type="button" className="icon-button" aria-label="Forward 15 seconds" onClick={e=>{const svg=e.currentTarget.querySelector("svg");if(svg)animateChange(svg,[{transform:"rotate(0deg)"},{transform:"rotate(360deg)"}],MOTION.panel);handleSkipForward();}}><RotateCw size={18}/></button>
               <div className="mini-progress" style={{width:`${progressPercent}%`}}/>
             </div>
             <div className="podcast-notes-section">
@@ -851,7 +882,7 @@ export function MyProPodcastPlayer({
                 {notes.length===0&&<p className="podcast-notes-empty">Notes appear here and in your Knowledge.</p>}
                 {notes.length>0&&!notes.some(n=>(n.text+' '+formatTime(n.page)).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))&&<p className="podcast-notes-empty">No matching notes.</p>}
                 {notes.filter(n=>(n.text+' '+formatTime(n.page)).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(note=>(
-                  <article className="podcast-note-card" key={note.id}>
+                  <article className="podcast-note-card" key={note.id} {...noteSwipe}>
                     {draft.editId===note.id?<><textarea className="podcast-note-edit" aria-label="Edit note text" autoFocus value={draft.editText??''} onChange={e=>persistDraft({...draftRef.current,editText:e.target.value})}/>
                       <div className="notes-edit-actions"><button type="button" className="secondary-button" onClick={()=>persistDraft({...draftRef.current,editId:null,editText:''})}>Cancel</button><button type="button" className="primary-button" onClick={()=>saveNoteEdit(note.id)}>Save</button></div></>:<p className="podcast-note-text">{note.text}</p>}
                     <div className="podcast-note-foot">

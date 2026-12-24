@@ -19,7 +19,7 @@ export function ProgressBar({
   tint?: string;
 }) {
   const pct = clamp(value);
-  const done = pct >= 1;
+  const reduce = useReducedMotion();
   return (
     <div
       style={{
@@ -35,14 +35,15 @@ export function ProgressBar({
       aria-valuemax={100}
     >
       <motion.div
-        className={done ? undefined : "ds-ribbing"}
-        initial={false}
-        animate={{ width: `${pct * 100}%` }}
-        transition={{ type: "spring", stiffness: 260, damping: 30 }}
+
+        initial={{scaleX:reduce?pct:0}}
+        animate={{ scaleX:pct }}
+        transition={{ duration:reduce?0:.28, ease:[.22,1,.36,1] }}
         style={{
           position: "absolute",
           inset: 0,
-          right: "auto",
+          width:"100%",
+          transformOrigin:"left center",
           background: tint,
           borderRadius: "var(--r-full)",
         }}
@@ -96,7 +97,7 @@ export function ProgressRing({
           strokeWidth={stroke}
           strokeLinecap="round"
           strokeDasharray={c}
-          initial={false}
+          initial={{strokeDashoffset:reduce?c*(1-pct):c}}
           animate={{ strokeDashoffset: c * (1 - pct) }}
           transition={{ duration: reduce ? 0 : 0.32, ease: [0.16, 1, 0.3, 1] }}
         />

@@ -94,7 +94,7 @@
   align-items: center;
   justify-content: space-between;
   background: rgba(14, 14, 16, 0.94);
-  backdrop-filter: blur(25px);
+  backdrop-filter: none;
   border-bottom: 1px solid rgba(255, 255, 255, 0.09);
   z-index: 10;
 }
@@ -247,7 +247,7 @@
   right: 0;
   width: 290px;
   background: rgba(18, 18, 22, 0.96);
-  backdrop-filter: blur(30px);
+  backdrop-filter: none;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 16px;
   padding: 16px;
@@ -545,7 +545,7 @@
 
 .color-mode .thumbnail-card.active .thumbnail-paper {
   border-color: #b69af5;
-  box-shadow: 0 0 14px rgba(182, 154, 245, 0.4);
+  box-shadow: none;
 }
 
 .thumb-lines {
@@ -750,7 +750,7 @@
   overflow-y: auto;
   padding: 40px 20px 100px;
   position: relative;
-  background: radial-gradient(circle at 50% 20%, rgba(255, 255, 255, 0.02), transparent 70%), #000000;
+  background: #111113;
 }
 
 .canvas-nav-arrow {
@@ -769,7 +769,7 @@
   cursor: pointer;
   z-index: 20;
   transition: all 0.2s ease;
-  backdrop-filter: blur(16px);
+  backdrop-filter: none;
 }
 
 .canvas-nav-arrow:hover:not(:disabled) {
@@ -980,7 +980,7 @@
   padding: 0 18px;
   border-radius: 9999px;
   background: rgba(18, 18, 22, 0.94);
-  backdrop-filter: blur(30px);
+  backdrop-filter: none;
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.8);
   z-index: 50;
@@ -1076,8 +1076,8 @@
 }
 
 .color-mode .scrubber-fill {
-  background: linear-gradient(90deg, #b69af5, #71b7f5);
-  box-shadow: 0 0 10px rgba(182, 154, 245, 0.5);
+  background: var(--accent);
+  box-shadow: none;
 }
 
 .scrubber-percent {
@@ -1130,7 +1130,7 @@
   display: flex;
   flex-direction: column;
   background: rgba(16, 16, 20, 0.96);
-  backdrop-filter: blur(40px);
+  backdrop-filter: none;
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 24px;
   box-shadow: 0 32px 80px rgba(0, 0, 0, 0.85);
@@ -1184,8 +1184,8 @@
   border-radius: 16px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(18, 18, 22, 0.96);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
   animation: none;
   pointer-events: auto;
@@ -1289,7 +1289,7 @@
   color: #000;
 }
 .color-mode .mini-play {
-  background: linear-gradient(135deg, #b69af5, #71b7f5);
+  background: var(--accent);
   color: #fff;
 }
 .mini-close {
@@ -1307,7 +1307,7 @@
   max-width: 100%;
 }
 .color-mode .mini-progress {
-  background: linear-gradient(90deg, #b69af5, #71b7f5);
+  background: var(--accent);
 }
 
 /* Keep page content clear of the mini bar (which sits just above the nav). */
@@ -1393,7 +1393,7 @@
   border: 1px solid rgba(255, 255, 255, 0.055);
 }
 .color-mode .podcast-note-card {
-  background: linear-gradient(180deg, rgba(182, 154, 245, 0.08), rgba(182, 154, 245, 0.02));
+  background: var(--accent-soft);
   border-color: rgba(182, 154, 245, 0.16);
 }
 .podcast-note-text {
@@ -1626,7 +1626,7 @@
 }
 
 .color-mode .timeline-fill {
-  background: linear-gradient(90deg, #71b7f5, #b69af5);
+  background: var(--accent);
   box-shadow: 0 0 14px rgba(113, 183, 245, 0.4);
 }
 
@@ -1722,7 +1722,7 @@
 }
 
 .color-mode .master-play-btn {
-  background: linear-gradient(135deg, #71b7f5, #b69af5);
+  background: var(--accent);
   color: #000000;
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
 }
@@ -2097,7 +2097,7 @@
 .color-mode .continue-primary-button:hover {
   background: #b69af5;
   color: #000000;
-  box-shadow: 0 0 16px rgba(182, 154, 245, 0.5);
+  box-shadow: none;
 }
 
 /* --------------------------------------------------------------------------
@@ -2110,7 +2110,7 @@
   display: flex;
   flex-direction: column;
   background: rgba(16, 16, 18, 0.96);
-  backdrop-filter: blur(40px);
+  backdrop-filter: none;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 22px;
   overflow: hidden;
@@ -2445,7 +2445,7 @@
 }
 
 .cloud-fill {
-  background: linear-gradient(90deg, #b69af5, #71b7f5);
+  background: var(--accent);
 }
 
 .stat-card-note {
@@ -2725,7 +2725,7 @@
   width: 100%;
   max-width: 480px;
   background: rgba(20, 20, 24, 0.98);
-  backdrop-filter: blur(40px);
+  backdrop-filter: none;
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 20px;
   padding: 28px;
@@ -3123,7 +3123,7 @@ button.learning-thumbnail {
 
 .mypro-dark-reader.color-mode .reader-highlight.hl-lavender {
   background: rgba(182, 154, 245, 0.26);
-  box-shadow: inset 0 -0.55em 0 rgba(182, 154, 245, 0.18);
+  box-shadow: none;
 }
 .mypro-dark-reader.color-mode .reader-highlight.hl-cyan {
   background: rgba(112, 220, 229, 0.24);
@@ -3169,7 +3169,7 @@ button.learning-thumbnail {
   background: rgba(20, 20, 22, 0.96);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(12px);
+  backdrop-filter: none;
   max-width: calc(100vw - 24px);
 }
 .selection-toolbar > button {
@@ -3609,16 +3609,10 @@ button.learning-thumbnail {
 
 /* Ambient stage — the app-shell's signature top glow + a floor vignette */
 .mypro-dark-reader {
-  background:
-    radial-gradient(circle at 76% -6%, rgba(255, 255, 255, 0.075), transparent 34%),
-    radial-gradient(circle at 18% 112%, rgba(255, 255, 255, 0.04), transparent 44%),
-    #000000;
+  background: #111113;
 }
 .mypro-dark-reader.color-mode {
-  background:
-    radial-gradient(circle at 76% -6%, rgba(182, 154, 245, 0.11), transparent 34%),
-    radial-gradient(circle at 16% 114%, rgba(112, 220, 229, 0.07), transparent 46%),
-    #000000;
+  background: var(--accent-soft);
 }
 
 /* Glass top toolbar that floats over the reading space */
@@ -3639,14 +3633,10 @@ button.learning-thumbnail {
 /* Reading stage — soft glow so the page appears to float */
 .mypro-dark-reader .reader-main-canvas {
   padding: 48px 30px 128px;
-  background:
-    radial-gradient(62% 46% at 50% 15%, rgba(255, 255, 255, 0.05), transparent 72%),
-    #000000;
+  background: #111113;
 }
 .mypro-dark-reader.color-mode .reader-main-canvas {
-  background:
-    radial-gradient(62% 46% at 50% 15%, rgba(182, 154, 245, 0.07), transparent 72%),
-    #000000;
+  background: var(--accent-soft);
 }
 
 /* The hero reading sheet — a premium graphite paper that reads as elevated glass */
@@ -3681,11 +3671,7 @@ button.learning-thumbnail {
   background: linear-gradient(180deg, #221b15, #1a1410);
 }
 .mypro-dark-reader.color-mode.dark-theme .reader-page-sheet {
-  box-shadow:
-    0 44px 130px rgba(0, 0, 0, 0.72),
-    0 0 54px rgba(182, 154, 245, 0.07),
-    inset 0 0 0 1px rgba(182, 154, 245, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  box-shadow: none;
 }
 
 /* Typographic rhythm */
@@ -3803,7 +3789,7 @@ button.learning-thumbnail {
   inset: 0;
   z-index: 40;
   background: rgba(0, 0, 0, 0.62);
-  backdrop-filter: blur(2px);
+  backdrop-filter: none;
 }
 @media (min-width: 1024px) {
   .mypro-dark-reader .reader-sidebar-backdrop {
@@ -4164,8 +4150,8 @@ button.learning-thumbnail {
   padding: 0 14px;
   border-bottom: 1px solid var(--reader-edge);
   background: var(--reader-glass);
-  backdrop-filter: blur(22px) saturate(1.1);
-  -webkit-backdrop-filter: blur(22px) saturate(1.1);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .mypro-dark-reader .toolbar-left {
@@ -4428,7 +4414,7 @@ button.learning-thumbnail {
   background: rgba(255, 255, 255, 0.9);
 }
 .mypro-dark-reader.color-mode .reader-toggle-row.on .reader-toggle-switch {
-  background: linear-gradient(135deg, #b69af5, #71b7f5);
+  background: var(--accent);
 }
 .mypro-dark-reader .reader-toggle-row.on .reader-toggle-switch::after {
   transform: translateX(17px);
@@ -4623,8 +4609,8 @@ button.learning-thumbnail {
   flex-direction: column;
   border-right: 1px solid var(--reader-edge);
   background: var(--reader-glass);
-  backdrop-filter: blur(26px) saturate(1.1);
-  -webkit-backdrop-filter: blur(26px) saturate(1.1);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   transform: translateX(-100%);
   transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -4642,7 +4628,7 @@ button.learning-thumbnail {
   inset: var(--reader-bar) 0 0 0;
   z-index: 24;
   background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(2px);
+  backdrop-filter: none;
 }
 
 .mypro-dark-reader .reader-sidebar-tabs {
@@ -4729,8 +4715,8 @@ button.learning-thumbnail {
   border-radius: 999px;
   border: 1px solid var(--reader-edge);
   background: var(--reader-glass);
-  backdrop-filter: blur(22px) saturate(1.1);
-  -webkit-backdrop-filter: blur(22px) saturate(1.1);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.6);
 }
 
@@ -4814,8 +4800,8 @@ button.learning-thumbnail {
 .mypro-dark-reader .canvas-nav-arrow {
   background: var(--reader-glass);
   border: 1px solid var(--reader-edge);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   color: rgba(255, 255, 255, 0.75);
 }
 
@@ -5498,10 +5484,7 @@ button.learning-thumbnail {
   animation: modal-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 .book-sheet.color-mode {
-  background:
-    radial-gradient(110% 55% at 0% 0%, rgba(182, 154, 245, 0.12), transparent 55%),
-    radial-gradient(80% 40% at 100% 100%, rgba(112, 220, 229, 0.06), transparent 60%),
-    linear-gradient(180deg, #141417, #0b0b0d);
+  background: var(--accent-soft);
 }
 .bo-grabber {
   display: none;
@@ -5693,7 +5676,7 @@ button.learning-thumbnail {
   transition: width 400ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .color-mode .bo-bar i {
-  background: linear-gradient(90deg, #b69af5, #70dce5);
+  background: var(--accent);
 }
 .bo-updated {
   display: inline-flex;
@@ -5759,7 +5742,7 @@ button.learning-thumbnail {
 .color-mode .bo-stepper input:focus,
 .color-mode .bo-length input:focus {
   border-color: #b69af5;
-  box-shadow: 0 0 0 4px rgba(182, 154, 245, 0.18);
+  box-shadow: none;
 }
 .bo-slider {
   width: 100%;
@@ -6031,7 +6014,7 @@ button.learning-thumbnail {
 }
 .color-mode .bo-btn-primary {
   background: #b69af5;
-  box-shadow: 0 10px 28px rgba(182, 154, 245, 0.25);
+  box-shadow: none;
 }
 .bo-btn:focus-visible,
 .bo-tabs button:focus-visible,
@@ -6125,7 +6108,7 @@ button.learning-thumbnail {
   transition: transform 0.35s ease;
 }
 .mypro-dark-reader.color-mode .reader-progress-line span {
-  background: linear-gradient(90deg, #b69af5, #71b7f5);
+  background: var(--accent);
 }
 
 .mypro-dark-reader .dock-time-left {
@@ -6163,8 +6146,8 @@ button.learning-thumbnail {
   inset: 0;
   z-index: 80;
   background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .mypro-dark-reader .reader-shortcuts {
   position: fixed;
@@ -6246,9 +6229,7 @@ button.learning-thumbnail {
       #000;
   }
   .mypro-dark-reader.color-mode.dark-theme .reader-main-canvas {
-    background:
-      radial-gradient(70% 55% at 50% 0%, rgba(182, 154, 245, 0.09), transparent 70%),
-      #000;
+    background: var(--accent-soft);
   }
   .mypro-dark-reader.sepia-theme .reader-main-canvas {
     background:
@@ -6515,8 +6496,8 @@ button.learning-thumbnail {
   inset: 0;
   z-index: 84;
   background: rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(2px);
-  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .mypro-dark-reader .reader-ask {
   position: fixed;
@@ -6555,7 +6536,7 @@ button.learning-thumbnail {
   color: #fff;
 }
 .mypro-dark-reader.color-mode .reader-ask-badge {
-  background: linear-gradient(135deg, #b69af5, #71b7f5);
+  background: var(--accent);
   color: #000;
 }
 .mypro-dark-reader .reader-ask-title {
@@ -6824,9 +6805,7 @@ button.learning-thumbnail {
     linear-gradient(160deg, #141417, #0c0c0e);
 }
 .color-mode .reading-stats {
-  background:
-    radial-gradient(80% 100% at 0% 0%, rgba(182, 154, 245, 0.09), transparent 60%),
-    linear-gradient(160deg, #141417, #0c0c0e);
+  background: var(--accent-soft);
 }
 .reading-stats-head {
   display: flex;
@@ -7340,7 +7319,7 @@ button.learning-thumbnail {
 }
 .color-mode .library-rings-switch button.selected {
   background: rgba(182, 154, 245, 0.2);
-  box-shadow: inset 0 0 0 1px rgba(182, 154, 245, 0.35);
+  box-shadow: none;
 }
 .library-rings-switch button:focus-visible {
   outline: 2px solid rgba(255, 255, 255, 0.7);
@@ -7431,8 +7410,8 @@ button.learning-thumbnail {
 }
 .mypro-dark-reader .reader-bottom-dock {
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .mypro-dark-reader .reader-progress-line {
   transition: none;

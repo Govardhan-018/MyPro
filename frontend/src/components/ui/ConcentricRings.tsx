@@ -37,7 +37,6 @@ export function ConcentricRings({
         {rings.map((ring, i) => {
           const r = c - stroke / 2 - i * (stroke + gap);
           if (r <= stroke) return null;
-          const circumference = 2 * Math.PI * r;
           const v = Math.min(1, Math.max(0, Number.isFinite(ring.value) ? ring.value : 0));
           const shown = v > 0 ? Math.max(v, MIN_VISIBLE) : 0;
           return (
@@ -45,14 +44,16 @@ export function ConcentricRings({
               <circle className="rings-track" cx={c} cy={c} r={r} fill="none" strokeWidth={stroke} />
               {shown > 0 && (
                 <circle
-                  className="rings-value"
+                  className="rings-value ring-draw"
+                  pathLength={1}
+                  style={{strokeDasharray:`${shown} 1`}}
                   cx={c}
                   cy={c}
                   r={r}
                   fill="none"
                   strokeWidth={stroke}
                   strokeLinecap="round"
-                  strokeDasharray={`${circumference * shown} ${circumference}`}
+
                   transform={`rotate(-90 ${c} ${c})`}
                 />
               )}

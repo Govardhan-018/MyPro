@@ -6,7 +6,7 @@
  * nothing is unreachable on a phone just because the bar only fits five.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bell, ChevronUp, LogOut, Palette, Settings, Sparkles } from "lucide-react";
+import { Bell, ChevronUp, LogOut, Palette, Settings, MessageCircle } from "lucide-react";
 import { tabAt, windowStartForView } from "../lib/navigationRing";
 import "./mobile-nav-ring.css";
 
@@ -59,6 +59,8 @@ export function MobileNavSheet({
   // Live finger offset while dragging; null when the sheet is resting.
   const [drag, setDrag] = useState<number | null>(null);
   const startY = useRef(0);
+  const suppressClick = useRef(false);
+  const dragRef = useRef<number | null>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
   /** The always-visible parts, measured for `--mobile-nav-height`. */
   const grabberRef = useRef<HTMLButtonElement>(null);
@@ -110,20 +112,26 @@ export function MobileNavSheet({
 
   const onPointerDown = (e: React.PointerEvent) => {
     startY.current = e.clientY;
+    suppressClick.current = false;
+    dragRef.current = 0;
     setDrag(0);
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
-    if (drag === null) return;
+    if (dragRef.current === null) return;
     const delta = startY.current - e.clientY; // up is positive
-    setDrag(open ? Math.min(0, delta) : Math.max(0, delta));
+    dragRef.current = open ? Math.min(0, delta) : Math.max(0, delta);
+    if (Math.abs(delta) > 8) suppressClick.current = true;
+    setDrag(dragRef.current);
   };
 
   const onPointerUp = () => {
-    if (drag === null) return;
-    if (!open && drag > OPEN_THRESHOLD) setOpen(true);
-    else if (open && drag < -OPEN_THRESHOLD) setOpen(false);
+    const offset = dragRef.current;
+    if (offset === null) return;
+    if (!open && offset > OPEN_THRESHOLD) setOpen(true);
+    else if (open && offset < -OPEN_THRESHOLD) setOpen(false);
+    dragRef.current = null;
     setDrag(null);
   };
 
@@ -180,6 +188,7 @@ export function MobileNavSheet({
     </div>
   );
 
+  const activeSlot = view === "assistant" ? 2 : [tabAt(start), tabAt(start+1), "", tabAt(start+2), tabAt(start+3)].indexOf(view);
   return (
     <>
       {open && <div className="mobile-nav-backdrop" onClick={close} aria-hidden="true" />}
@@ -195,8 +204,8 @@ export function MobileNavSheet({
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          onPointerCancel={onPointerUp}
-          onClick={() => setOpen((v) => !v)}
+          onPointerCancel={() => { dragRef.current = null; suppressClick.current = true; setDrag(null); }}
+          onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } setOpen((v) => !v); }}
           aria-expanded={open}
           aria-label={open ? "Close navigation" : "More sections"}
         >
@@ -205,6 +214,7 @@ export function MobileNavSheet({
         </button>
 
         <div className="mobile-nav-tabs" ref={tabsRef}>
+          <span aria-hidden="true" className="mobile-active-indicator" style={{transform: `translateX(${Math.max(0, activeSlot)*100}%)`, opacity: activeSlot<0?0:1}}/>
           {renderTabPair(start)}
           <button
             key="assistant"
@@ -214,7 +224,7 @@ export function MobileNavSheet({
             aria-label="AI Assistant"
             aria-current={view === "assistant" ? "page" : undefined}
           >
-            <span><Sparkles size={20} /></span>
+            <span><MessageCircle size={20} /></span>
           </button>
           {renderTabPair(start + 2)}
         </div>

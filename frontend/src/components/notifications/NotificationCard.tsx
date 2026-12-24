@@ -17,7 +17,7 @@ import {
   Check,
   Mail,
   Newspaper,
-  Sparkles,
+  MessageCircle as Sparkles,
   Sun,
   type LucideIcon,
 } from "lucide-react";

@@ -14,7 +14,7 @@ import {
   Ellipsis,
   Flame,
   Pencil,
-  Sparkles,
+  MessageCircle as Sparkles,
   Trash,
   Trophy,
 } from "lucide-react";

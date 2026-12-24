@@ -9,7 +9,7 @@ import {
   Download,
   FileText,
   Info,
-  Sparkles,
+  MessageCircle as Sparkles,
   Upload,
   X,
   AlertTriangle,

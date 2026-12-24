@@ -24,7 +24,7 @@ export const Pressable = forwardRef<HTMLButtonElement, PressableProps>(function 
       type="button"
       disabled={disabled}
       whileTap={disabled || reduce ? undefined : { scale: 0.97 }}
-      transition={{ type: "spring", stiffness: 400, damping: 30 }}
+      transition={{ duration:.15,ease:[.22,1,.36,1] }}
       onPointerDown={(event) => {
         if (!disabled && haptic) navigator.vibrate?.(8);
         onPointerDown?.(event);

@@ -1,3 +1,5 @@
+import { AnimatedNumber } from "../ui/AnimatedNumber";
+import { useRowSwipe } from "../../lib/useRowSwipe";
 /**
  * Schedules — three things, at a time you choose:
  *
@@ -216,6 +218,7 @@ function ScheduleCountdown({ next }: { next: string | null }) {
 
 export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void }) {
   const schedules = useSchedules(true);
+  const rowSwipe=useRowSwipe((el)=>{const toggle=el.querySelector<HTMLButtonElement>(".sched-card-toggle"); if(toggle&&toggle.getAttribute("aria-expanded")==="false")toggle.click();else el.querySelector<HTMLButtonElement>(".sched-row-actions button:not(:disabled)")?.click();});
   const gmail = useGmail(true);
   const canEmail = gmail.accounts.some((account) => gmailScopesGrantSend(account.scopes));
   // In the app, reminders are the phone's own notifications: say so plainly
@@ -427,6 +430,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
                     key={row.id}
                     className={`glass-card sched-row type-${row.action_type} ${compact ? "is-compact" : "is-upcoming"} ${isExpanded ? "is-expanded" : ""}`}
                     data-sched-motion-id={row.id}
+                    {...rowSwipe}
                   >
                     {compact ? (
                       <button
@@ -634,7 +638,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
           {loading ? (
             <SkeletonLine width={28} height={28} />
           ) : (
-            <strong>{showStats ? groups.upcoming.length : "—"}</strong>
+            <strong>{showStats ? <AnimatedNumber value={groups.upcoming.length}/> : "—"}</strong>
           )}
         </div>
         <div className="sched-stat">
@@ -642,7 +646,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
           {loading ? (
             <SkeletonLine width={28} height={28} />
           ) : (
-            <strong>{showStats ? groups.done.length : "—"}</strong>
+            <strong>{showStats ? <AnimatedNumber value={groups.done.length}/> : "—"}</strong>
           )}
         </div>
         <div className="sched-stat sched-stat-next">

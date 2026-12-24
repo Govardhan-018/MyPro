@@ -114,13 +114,12 @@ function draw(): { quote: Quote | null; bg: number } {
 
 export function QuoteCard() {
   // Lazy initial state: one draw per mount, stable across re-renders.
-  const [{ quote, bg }] = useState(draw);
+  const [{ quote }] = useState(draw);
   if (!quote) return null;
-  const look = QUOTE_BACKGROUNDS[bg];
   return (
     <figure
       className="glass-card quote-card"
-      style={{ background: look.background, ["--quote-accent" as string]: look.accent }}
+      style={{ background: "#171717", ["--quote-accent" as string]: "var(--accent)" }}
     >
       <span className="quote-kicker">
         <QuoteMark size={14} aria-hidden="true" /> TODAY’S QUOTE

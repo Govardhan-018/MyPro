@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { AnimatePresence, motion, useReducedMotion, type PanInfo } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion, useDragControls, type PanInfo } from "framer-motion";
 
 /**
  * Sheet (UI upgrade §3.6) — the one bottom sheet; replaces the app's modals.
@@ -18,6 +18,7 @@ export function Sheet({
   title?: string;
 }) {
   const reduce = useReducedMotion();
+  const dragControls = useDragControls();
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -62,8 +63,10 @@ export function Sheet({
             initial={reduce ? { opacity: 0 } : { y: "100%" }}
             animate={reduce ? { opacity: 1 } : { y: 0 }}
             exit={reduce ? { opacity: 0 } : { y: "100%" }}
-            transition={reduce ? { duration: 0.12 } : { type: "spring", stiffness: 260, damping: 26 }}
+            transition={{ duration: reduce ? 0 : .28, ease: [0.22, 1, 0.36, 1] }}
             drag={reduce ? false : "y"}
+            dragListener={false}
+            dragControls={dragControls}
             dragConstraints={{ top: 0, bottom: 0 }}
             dragElastic={{ top: 0, bottom: 0.6 }}
             onDragEnd={onDragEnd}
@@ -84,7 +87,7 @@ export function Sheet({
               outline: "none",
             }}
           >
-            <div style={{ display: "flex", justifyContent: "center", padding: "10px 0 2px" }}>
+            <div onPointerDown={e=>dragControls.start(e)} style={{ touchAction:"none", display: "flex", justifyContent: "center", padding: "10px 0 12px" }}>
               <div style={{ width: 40, height: 4, borderRadius: 999, background: "var(--border-strong)" }} />
             </div>
             {title ? (

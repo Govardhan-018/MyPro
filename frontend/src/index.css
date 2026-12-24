@@ -98,8 +98,7 @@ button {
 .app-shell {
   min-height: 100dvh;
   display: flex;
-  background:
-    radial-gradient(circle at 75% 0%, rgba(255, 255, 255, 0.08), transparent 30%), #000000;
+  background: #111113;
   transition:
     background 0.25s,
     color 0.25s;
@@ -115,7 +114,7 @@ button {
   display: flex;
   flex-direction: column;
   background: rgba(255, 255, 255, 0.78);
-  backdrop-filter: blur(30px);
+  backdrop-filter: none;
   border-right: 1px solid rgba(0, 0, 0, 0.09);
 }
 .sidebar-top {
@@ -290,7 +289,7 @@ button {
   gap: 8px;
   font-size: 11px;
   font-weight: 600;
-  backdrop-filter: blur(18px);
+  backdrop-filter: none;
   transition:
     transform 0.2s,
     background 0.2s,
@@ -319,7 +318,7 @@ button {
 .color-mode-button.active i {
   background: #b69af5;
   border-color: #b69af5;
-  box-shadow: 0 0 12px rgba(182, 154, 245, 0.75);
+  box-shadow: none;
 }
 .icon-button {
   width: 38px;
@@ -394,7 +393,7 @@ button {
 .primary-button {
   border: 0;
   color: #ffffff;
-  background: linear-gradient(135deg, #ffffff, #000000);
+  background: var(--accent);
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.18);
 }
 .primary-button:hover {
@@ -413,7 +412,7 @@ button {
   box-shadow:
     var(--shadow),
     inset 0 0 0 1px rgba(0, 0, 0, 0.035);
-  backdrop-filter: blur(22px);
+  backdrop-filter: none;
 }
 .day-grid {
   display: grid;
@@ -555,7 +554,7 @@ button {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: conic-gradient(from 25deg, #b69af5, #9168dc, #71b7f5, #70dce5, #b69af5);
+  background: var(--accent);
   opacity: 0;
 }
 .orb-small {
@@ -569,7 +568,7 @@ button {
   display: grid;
   place-items: center;
   color: #ffffff;
-  background: radial-gradient(circle at 35% 28%, #ffffff, #ffffff 48%, #000000);
+  background: var(--accent);
   box-shadow: inset 0 0 12px rgba(255, 255, 255, 0.5);
   position: relative;
   overflow: hidden;
@@ -579,7 +578,7 @@ button {
   content: "";
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at 35% 28%, #70dce5, #9168dc 52%, #000000);
+  background: var(--accent);
   opacity: 0;
 }
 .orb-core > svg {
@@ -599,8 +598,7 @@ button {
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 18px;
-  background:
-    radial-gradient(circle at 0% 0%, rgba(255, 255, 255, 0.12), transparent 42%), var(--glass);
+  background: #111113;
 }
 .mail-icon {
   width: 48px;
@@ -678,7 +676,7 @@ button {
   height: 112px;
   border-radius: 8px;
   color: #ffffff;
-  background: linear-gradient(145deg, #000000, #000000);
+  background: #111113;
   box-shadow: 0 10px 20px rgba(0, 0, 0, 0.18);
   display: flex;
   flex-direction: column;
@@ -740,7 +738,7 @@ button {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(90deg, #b69af5, #70dce5);
+  background: var(--accent);
   opacity: 0;
 }
 .book-info > small {
@@ -786,7 +784,7 @@ button {
   inset: 0;
   z-index: 100;
   background: rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(8px);
+  backdrop-filter: none;
   display: grid;
   place-items: center;
   padding: 20px;
@@ -903,7 +901,7 @@ button {
   height: 64px;
   border-radius: 50%;
   color: #ffffff;
-  background: linear-gradient(135deg, #ffffff, #000000);
+  background: var(--accent);
   display: grid;
   place-items: center;
   box-shadow: 0 12px 35px rgba(0, 0, 0, 0.25);
@@ -1148,7 +1146,7 @@ button {
   inset: 0;
   z-index: 60;
   background: rgba(0, 0, 0, 0.6);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none;
   display: grid;
   place-items: center;
   padding: 20px;
@@ -1396,7 +1394,7 @@ button {
   padding: 13px 13px 9px;
   background: rgba(255, 255, 255, 0.79);
   box-shadow: 0 15px 45px rgba(0, 0, 0, 0.09);
-  backdrop-filter: blur(20px);
+  backdrop-filter: none;
 }
 .composer textarea {
   width: 100%;
@@ -1431,7 +1429,7 @@ button {
   height: 34px;
   border: 0;
   border-radius: 10px;
-  background: linear-gradient(135deg, #ffffff, #000000);
+  background: var(--accent);
   color: #ffffff;
   display: grid;
   place-items: center;
@@ -1499,7 +1497,7 @@ button {
   padding: 12px 15px 9px;
   background: rgba(255, 255, 255, 0.055);
   box-shadow: 0 10px 32px rgba(0, 0, 0, 0.16);
-  backdrop-filter: blur(14px);
+  backdrop-filter: none;
 }
 .message-bubble p {
   margin: 0;
@@ -2289,7 +2287,7 @@ button {
   background: rgba(8, 8, 10, 0.96);
   color: #ffffff;
   box-shadow: 0 30px 90px rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(28px);
+  backdrop-filter: none;
 }
 .health-detail-modal > .modal-heading,
 .health-form-modal > .modal-heading {
@@ -2539,7 +2537,7 @@ button {
   display: grid;
   place-items: center;
   color: #ffffff;
-  background: radial-gradient(circle at 50% 37%, #000000 0, #000000 26%, #000000 63%);
+  background: #111113;
   transition: 0.35s;
 }
 .auth-button {
@@ -2621,7 +2619,7 @@ button {
   --card-border: rgba(255, 255, 255, 0.055);
   --card-shadow: 0 1px 0 rgba(255, 255, 255, 0.03), 0 10px 30px rgba(0, 0, 0, 0.5);
   color: #ffffff;
-  background: radial-gradient(circle at 72% 0%, rgba(0, 0, 0, 0.15), transparent 30%), #000000;
+  background: #111113;
 }
 /* Cards read as gently lifted surfaces, not outlined boxes: a near-invisible
    border, a faint translucent fill above the black canvas, and a soft shadow
@@ -2719,13 +2717,13 @@ button {
   color: #b69af5;
 }
 .color-mode .primary-button {
-  background: linear-gradient(135deg, #b69af5, #9168dc);
+  background: var(--accent);
   box-shadow: 0 8px 22px rgba(145, 104, 220, 0.28);
 }
 .color-mode .sidebar nav button.active {
   color: #ffffff;
-  background: linear-gradient(110deg, rgba(182, 154, 245, 0.18), rgba(145, 104, 220, 0.06));
-  box-shadow: inset 0 0 0 1px rgba(182, 154, 245, 0.2);
+  background: var(--accent-soft);
+  box-shadow: none;
 }
 .color-mode .sidebar nav button:nth-of-type(1) svg {
   color: #b69af5;
@@ -2750,9 +2748,7 @@ button {
   color: #b69af5;
 }
 .color-mode .orb {
-  box-shadow:
-    0 0 40px rgba(182, 154, 245, 0.3),
-    0 0 68px rgba(112, 220, 229, 0.12);
+  box-shadow: none;
 }
 .color-mode .orb::before,
 .color-mode .orb-core::before {
@@ -2804,7 +2800,7 @@ button {
 }
 .color-mode .library-search:focus-within {
   border-color: rgba(182, 154, 245, 0.5);
-  box-shadow: 0 0 0 3px rgba(182, 154, 245, 0.08);
+  box-shadow: none;
 }
 .color-mode .library-categories button.active {
   color: #000000;
@@ -2887,7 +2883,7 @@ button {
 .color-mode .health-history-filters label:focus-within,
 .color-mode .health-history-filters select:focus {
   border-color: rgba(182, 154, 245, 0.45);
-  box-shadow: 0 0 0 3px rgba(182, 154, 245, 0.07);
+  box-shadow: none;
 }
 .color-mode .illness-timeline-dot.status-recovered,
 .color-mode .recovery-status.status-recovered {
@@ -2945,7 +2941,7 @@ button {
   color: #b69af5;
   border-color: rgba(182, 154, 245, 0.28);
   background: rgba(182, 154, 245, 0.12);
-  box-shadow: 0 0 24px rgba(182, 154, 245, 0.14);
+  box-shadow: none;
 }
 .color-mode .message.ai .message-bubble {
   border-color: rgba(182, 154, 245, 0.18);
@@ -2956,7 +2952,7 @@ button {
   background: #b69af5;
 }
 .color-mode .send-button {
-  background: linear-gradient(135deg, #b69af5, #9168dc);
+  background: var(--accent);
 }
 .welcome-color-toggle {
   position: absolute;
@@ -2973,7 +2969,7 @@ button {
   align-items: center;
   gap: 8px;
   font-size: 10px;
-  backdrop-filter: blur(18px);
+  backdrop-filter: none;
 }
 .welcome.color-mode .auth-button {
   border-color: rgba(182, 154, 245, 0.2);
@@ -3027,7 +3023,7 @@ button {
 .login-topbar .welcome-color-toggle.active i {
   border-color: #b69af5;
   background: #b69af5;
-  box-shadow: 0 0 10px rgba(182, 154, 245, 0.6);
+  box-shadow: none;
 }
 .login-layout {
   width: min(1200px, 100%);
@@ -3073,7 +3069,7 @@ button {
   box-shadow:
     0 28px 80px rgba(0, 0, 0, 0.48),
     inset 0 1px 0 rgba(255, 255, 255, 0.035);
-  backdrop-filter: blur(24px);
+  backdrop-filter: none;
 }
 .login-panel-heading {
   margin-bottom: 22px;
@@ -3293,7 +3289,7 @@ button {
 }
 .color-mode .email-auth-form input:focus {
   border-color: rgba(182, 154, 245, 0.52);
-  box-shadow: 0 0 0 3px rgba(182, 154, 245, 0.08);
+  box-shadow: none;
 }
 .color-mode .login-panel .auth-primary,
 .color-mode .email-signin-button {
@@ -3556,7 +3552,7 @@ button {
     outline-offset: 3px;
   }
   .color-mode .email-signin-button {
-    box-shadow: 0 10px 30px rgba(182, 154, 245, 0.22);
+    box-shadow: none;
   }
   .login-panel .login-separator {
     margin: 12px 0 14px;
@@ -3603,7 +3599,7 @@ button {
   .color-mode .email-auth-form input:focus,
   .color-mode .email-auth-form input:focus-visible {
     border-color: #b69af5;
-    box-shadow: 0 0 0 4px rgba(182, 154, 245, 0.18);
+    box-shadow: none;
   }
   .password-field > button:focus-visible,
   .forgot-password:focus-visible,
@@ -3669,7 +3665,7 @@ button {
     gap: 7px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     background: rgba(0, 0, 0, 0.78);
-    backdrop-filter: blur(24px);
+    backdrop-filter: none;
   }
   .mobile-header .icon-button {
     border: 0;
@@ -3744,7 +3740,7 @@ button {
     justify-content: space-around;
     background: rgba(255, 255, 255, 0.88);
     border-top: 1px solid var(--line);
-    backdrop-filter: blur(24px);
+    backdrop-filter: none;
     padding-bottom: max(0px, env(safe-area-inset-bottom));
   }
   .bottom-nav button {
@@ -3767,7 +3763,7 @@ button {
     width: 38px;
     height: 30px;
     border-radius: 11px;
-    background: linear-gradient(135deg, #ffffff, #000000);
+    background: var(--accent);
     color: #ffffff;
     display: grid;
     place-items: center;
@@ -4016,7 +4012,7 @@ button {
   align-items: center;
   gap: 9px;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(20px);
+  backdrop-filter: none;
   font-size: 12px;
   animation: toast-in 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
   transform: translateX(-50%);
@@ -4104,8 +4100,8 @@ button {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: linear-gradient(110deg, rgba(182, 154, 245, 0.18), rgba(145, 104, 220, 0.06));
-  box-shadow: inset 0 0 0 1px rgba(182, 154, 245, 0.2);
+  background: var(--accent-soft);
+  box-shadow: none;
   opacity: 0;
   transition: opacity 1000ms ease-in-out;
 }
@@ -4198,7 +4194,7 @@ button {
     justify-content: space-between;
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
     background: rgba(0, 0, 0, 0.82);
-    backdrop-filter: blur(24px);
+    backdrop-filter: none;
   }
   .dark-app .mobile-header .brand {
     width: 92px;
@@ -4255,7 +4251,7 @@ button {
     border-radius: 24px;
     background: rgba(17, 17, 17, 0.86);
     box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
-    backdrop-filter: blur(26px) saturate(140%);
+    backdrop-filter: none;
   }
   .dark-app .bottom-nav button {
     width: auto;
@@ -4303,7 +4299,7 @@ button {
     transform: scale(0.94);
   }
   .color-mode.dark-app .bottom-nav .assistant-tab > span {
-    background: linear-gradient(135deg, #b69af5, #71b7f5);
+    background: var(--accent);
     box-shadow: 0 8px 26px rgba(145, 104, 220, 0.35);
   }
 
@@ -5242,7 +5238,7 @@ button {
   gap: 8px;
   font-size: 11px;
   font-weight: 600;
-  backdrop-filter: blur(18px);
+  backdrop-filter: none;
   cursor: pointer;
   transition: transform 0.2s ease, border-color 0.2s ease;
 }
@@ -5346,7 +5342,7 @@ button {
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(14, 14, 14, 0.96);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(14px);
+  backdrop-filter: none;
   animation: notification-toast-in 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -5442,7 +5438,7 @@ button {
     inset: 0;
     z-index: 39;
     background: rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(3px);
+    backdrop-filter: none;
     animation: mobile-nav-fade 0.24s ease;
   }
 
@@ -5475,8 +5471,8 @@ button {
     border-radius: 22px 22px 0 0;
     background: rgba(9, 9, 11, 0.9);
     box-shadow: 0 -10px 34px rgba(0, 0, 0, 0.5);
-    backdrop-filter: blur(28px) saturate(1.2);
-    -webkit-backdrop-filter: blur(28px) saturate(1.2);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
     will-change: transform;
   }
@@ -5622,7 +5618,7 @@ button {
 
   .color-mode.dark-app .bottom-nav .mobile-nav-tabs .assistant-tab > span,
   .color-mode .mobile-nav-tabs .assistant-tab > span {
-    background: linear-gradient(135deg, #b69af5, #71b7f5);
+    background: var(--accent);
     color: #ffffff;
     box-shadow: 0 6px 20px rgba(145, 104, 220, 0.4);
   }
@@ -7858,7 +7854,7 @@ button {
   padding: 28px;
   background: color-mix(in srgb, var(--pale) 94%, transparent);
   color: var(--graphite);
-  backdrop-filter: blur(24px);
+  backdrop-filter: none;
 }
 .book-opening-back {
   position: absolute;
@@ -9620,7 +9616,7 @@ button.agenda-row {
 }
 .color-mode .cal-tool-new {
   background: #b69af5;
-  box-shadow: 0 8px 24px rgba(182, 154, 245, 0.22);
+  box-shadow: none;
 }
 .color-mode .cal-tool-new:hover,
 .color-mode .cal-tool-new:focus-visible {
@@ -10404,10 +10400,7 @@ button.agenda-row {
     linear-gradient(160deg, #141417, #0c0c0e);
 }
 .color-mode .library-rings {
-  background:
-    radial-gradient(70% 90% at 0% 100%, rgba(212, 236, 104, 0.08), transparent 60%),
-    radial-gradient(80% 100% at 100% 0%, rgba(182, 154, 245, 0.09), transparent 60%),
-    linear-gradient(160deg, #141417, #0c0c0e);
+  background: var(--accent-soft);
 }
 .library-rings-copy {
   grid-area: copy;
@@ -11146,7 +11139,7 @@ button.agenda-row {
   justify-content: space-between;
   padding: 0 18px;
   color: #000000;
-  background: linear-gradient(90deg, #9fe3c2, #b69af5);
+  background: var(--accent);
   font-size: 13px;
   font-weight: 700;
   pointer-events: none;
@@ -11571,7 +11564,7 @@ button.agenda-row {
   font-weight: 700;
 }
 .color-mode .mail-avatar {
-  background: linear-gradient(135deg, #b69af5, #70dce5);
+  background: var(--accent);
 }
 .mail-account-main {
   min-width: 0;

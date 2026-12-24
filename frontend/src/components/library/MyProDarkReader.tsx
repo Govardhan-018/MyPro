@@ -37,7 +37,7 @@ import {
   X,
   ZoomIn,
   ZoomOut,
-  Sparkles,
+  MessageCircle as Sparkles,
   Info,
   Check,
 } from "lucide-react";

@@ -9,7 +9,7 @@ import {
   StickyNote,
   X,
   Clock,
-  Sparkles,
+  MessageCircle as Sparkles,
 } from "lucide-react";
 import type { LibraryItem } from "../../types/library";
 

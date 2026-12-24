@@ -11,9 +11,9 @@
  */
 :root {
   --motion-stagger: 35ms;
-  --motion-press: 100ms;
+  --motion-press: 150ms;
   --motion-small: 200ms;
-  --motion-panel: 300ms;
+  --motion-panel: 280ms;
   --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
   /* Surfaces — graded, dark-mode friendly. --bg stays the app's true black. */
   --bg: #000000;
@@ -57,11 +57,11 @@
   /* Elevation — border + subtle glow, not heavy shadow. */
   --e1: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 1px 2px rgba(0, 0, 0, 0.4);
   --e2: 0 8px 24px rgba(0, 0, 0, 0.5);
-  --e-accent: 0 8px 32px color-mix(in srgb, var(--accent) 25%, transparent);
+  --e-accent: 0 2px 8px rgba(0,0,0,.3);
 
   /* Motion */
-  --dur-instant: 80ms;
-  --dur-fast: 120ms;
+  --dur-instant: 150ms;
+  --dur-fast: 150ms;
   --dur-base: 200ms;
   --dur-slow: 320ms;
   --dur-reward: 700ms;
