@@ -137,6 +137,39 @@ const localRow = (body: LedgerInput, id: string, user_id: string): LedgerRow => 
 });
 const labelPerson = (r: LedgerRow) =>
   r.person === "Unspecified merchant" ? r.category || "Uncategorized" : r.person;
+function LedgerLoading() {
+  return (
+    <div className="pocket-dashboard pocket-loading" role="status" aria-live="polite">
+      <div className="pocket-skeleton pocket-skeleton-hero" aria-hidden="true">
+        <div className="pocket-skeleton-top">
+          <span className="pocket-placeholder label" />
+          <span className="pocket-loading-icon"><Wallet size={24} /></span>
+        </div>
+        <span className="pocket-placeholder amount" />
+        <div className="pocket-skeleton-footer">
+          <span className="pocket-placeholder short" />
+          <span className="pocket-placeholder tiny" />
+        </div>
+      </div>
+      <div className="pocket-tiles" aria-hidden="true">
+        {[ArrowDownLeft, ArrowUpRight].map((Icon, i) => (
+          <div className="pocket-skeleton pocket-skeleton-tile" key={i}>
+            <div className="pocket-skeleton-top">
+              <span className="pocket-placeholder short" />
+              <Icon size={19} className="pocket-skeleton-direction" />
+            </div>
+            <span className="pocket-placeholder medium" />
+            <span className="pocket-placeholder tiny" />
+          </div>
+        ))}
+      </div>
+      <div className="pocket-loading-status">
+        <span className="pocket-loading-dots" aria-hidden="true"><i /><i /><i /></span>
+        Loading your ledger…
+      </div>
+    </div>
+  );
+}
 export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
   const [rows, setRows] = useState<LedgerRow[]>([]),
     [loading, setLoading] = useState(true),
@@ -412,7 +445,9 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
           aria-pressed={hidden}
           onClick={() => setHidden(!hidden)}
         >
-          {hidden ? <EyeOff size={20} /> : <Eye size={20} />}
+          <span className="pocket-eye-icon" key={hidden ? "hidden" : "visible"}>
+            {hidden ? <EyeOff size={20} /> : <Eye size={20} />}
+          </span>
         </button>
       </header>
       {error && (
@@ -421,9 +456,7 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
         </div>
       )}
       {loading ? (
-        <div className="ledger-loading" role="status">
-          Loading your ledger…
-        </div>
+        <LedgerLoading />
       ) : (
         <>
           {page === "dashboard" && (
@@ -699,7 +732,7 @@ function HistoryPanel({
           </div>
         </div>
       </section>
-      <nav className="ledger-tabs" aria-label="History sections">
+      <nav className="ledger-tabs" data-tab={tab} aria-label="History sections">
         {(["Activity", "Reports"] as const).map((t) => (
           <button
             key={t}
@@ -757,7 +790,9 @@ function HistoryPanel({
               </div>
             ) : (
               visible.map((r, i) => (
-                <div key={r.id}>
+                <div key={r.id} className="ledger-activity-entry" style={{
+                  "--entry-delay": `${Math.min(i, 5) * 30}ms`,
+                } as React.CSSProperties}>
                   {(!i || ledgerDay(visible[i - 1].occurred_at) !== ledgerDay(r.occurred_at)) && (
                     <div className="ledger-date">{dayLabel(ledgerDay(r.occurred_at))}</div>
                   )}
@@ -1078,7 +1113,7 @@ function QuickEntry({
         </p>
       )}
       <button className="pocket-save" disabled={busy} onClick={() => void save()}>
-        {busy ? "Saving…" : "Save entry"} <Check size={20} />
+        {busy ? "Saving…" : "Save entry"} {busy ? <span className="pocket-save-spinner" aria-hidden="true" /> : <Check size={20} />}
       </button>
     </PocketDialog>
   );
@@ -1269,7 +1304,7 @@ function IouTicket({
           </strong>
           {!hidden ? (
             <span className="pocket-progress" aria-label="Repayment progress">
-              <i style={{ width: ratio(paid, BigInt(r.amount_paise)) + "%" }} />
+              <i style={{ transform: `scaleX(${ratio(paid, BigInt(r.amount_paise)) / 100})` }} />
             </span>
           ) : (
             <span className="pocket-progress" aria-label="Repayment progress hidden" />
@@ -1357,7 +1392,7 @@ function IouDetail({
             placeholder="0.00"
           />
           <button className="pocket-save" onClick={() => void pay()} disabled={busy}>
-            Save payment <Check size={18} />
+            {busy ? "Saving…" : "Save payment"} {busy ? <span className="pocket-save-spinner" aria-hidden="true" /> : <Check size={18} />}
           </button>
         </>
       ) : (
@@ -1367,7 +1402,7 @@ function IouDetail({
             onClick={() => void pay(true)}
             disabled={busy || remaining <= 0n}
           >
-            Mark done <Check size={18} />
+            {busy ? "Saving…" : "Mark done"} {busy ? <span className="pocket-save-spinner" aria-hidden="true" /> : <Check size={18} />}
           </button>
           <button
             className="pocket-secondary"
