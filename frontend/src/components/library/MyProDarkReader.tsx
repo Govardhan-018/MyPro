@@ -68,8 +68,7 @@ import { inShell } from "../../lib/shell";
 import { pageAtReadingLine } from "./readerNavigation";
 import { usePageSwipe } from "./usePageSwipe";
 import { selectedPassages, highlightSegments, type PassagePart } from "./readerSelection";
-import { activeTick, captureReadingAnchor, countReading, estimatedFinish, readHabit, restoreReadingAnchor, saveReadingAnchor, todayReading, useReadingHabit, type ReadingAnchor } from "../../lib/readingHabit";
-import { ReadingRibbon } from "./ReadingHabitCard";
+import { captureReadingAnchor, readReadingPositions, restoreReadingAnchor, saveReadingAnchor, type ReadingAnchor } from "../../lib/readingHabit";
 import { OriginalPdfPage } from "./OriginalPdfPage";
 import { resolveExperience, resolvePalette, READER_EXPERIENCES, type ReaderExperience, type ReaderPalette } from "./readerAppearance";
 
@@ -580,9 +579,7 @@ export function MyProDarkReader({
    * pausing, or scrolling back up, brings it straight back — the same bargain
    * Books and Readwise make, and the reason the page feels taller than it is.
    */
-  const habit = useReadingHabit();
-  const daily = todayReading(habit);
-  const [readingMoment, setReadingMoment] = useState<"goal" | "chapter" | null>(null);
+  const [readingMoment, setReadingMoment] = useState<"chapter" | null>(null);
   const anchorTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const restorePending = useRef(Boolean(openAt?.anchor));
   const saveAnchor = useRef<() => void>(() => {});
@@ -590,7 +587,7 @@ export function MyProDarkReader({
     if (!hasAttachedPdf || !pagePainted || !canvasRef.current || restorePending.current || pendingJump.current) return;
     const anchor = captureReadingAnchor(canvasRef.current, readVisiblePage());
     if (anchor) {
-      const old = readHabit().anchors[book.id ?? book.title];
+      const old = readReadingPositions().anchors[book.id ?? book.title];
       if (!old || old.page !== anchor.page || old.paragraph !== anchor.paragraph || old.offset !== anchor.offset)
         saveReadingAnchor(book.id ?? book.title, anchor);
     }
@@ -624,38 +621,6 @@ export function MyProDarkReader({
   const [pendingScroll, setPendingScroll] = useState<string | null>(null);
 
   const busyChrome = Boolean(selection || editor || ask || originalPage !== null || isSidebarOpen || isSettingsOpen || moreOpen || isSearching || activeMarker || shortcutsOpen || focusMode);
-  const activeReading = useRef(false);
-  activeReading.current = isOpen && hasAttachedPdf && pagePainted && !selection && !editor && !ask &&
-    originalPage === null && !isSettingsOpen && !moreOpen && !isSearching && !activeMarker &&
-    !shortcutsOpen && (!isSidebarOpen || isDesktop) && !restorePending.current;
-  useEffect(() => {
-    if (!isOpen || !hasAttachedPdf) return;
-    let last = performance.now(), activity = last, seconds = 0;
-    const interact = () => { activity = performance.now(); };
-    const flush = () => {
-      if (seconds && countReading(seconds)) setReadingMoment("goal");
-      seconds = 0;
-    };
-    const reset = () => { flush(); last = performance.now(); if (!document.hidden) interact(); };
-    const timer = window.setInterval(() => {
-      const now = performance.now();
-      seconds += activeTick(now - last, now - activity, !document.hidden && document.hasFocus(), activeReading.current);
-      last = now;
-      if (seconds >= 4) flush();
-    }, 1000);
-    const root = readerContainerRef.current;
-    const events = ["pointerdown", "touchstart", "keydown", "wheel", "scroll"];
-    events.forEach(event => root?.addEventListener(event, interact, { capture: true, passive: true }));
-    window.addEventListener("blur", reset); window.addEventListener("focus", reset);
-    document.addEventListener("visibilitychange", reset);
-    window.addEventListener("pagehide", flush);
-    return () => {
-      clearInterval(timer); flush();
-      events.forEach(event => root?.removeEventListener(event, interact, true));
-      window.removeEventListener("blur", reset); window.removeEventListener("focus", reset);
-      document.removeEventListener("visibilitychange", reset); window.removeEventListener("pagehide", flush);
-    };
-  }, [isOpen, hasAttachedPdf]);
   useEffect(() => {
     if (!readingMoment) return;
     const timer = setTimeout(() => setReadingMoment(null), 12_000);
@@ -1966,7 +1931,6 @@ const key = `${page}-${idx}`;
     spreadActive, readingWidth, sheetFontSize, lineSpacing, readerFont, annotations, activeMarker, emphasis, pdfStatus, book.title]);
   if (!isOpen) return null;
 
-  const finishDate = timeLeft ? estimatedFinish(timeLeft.book, habit.goal, daily.seconds / 60) : null;
   const momentHighlight = [...annotations].reverse().find(a => a.kind === "highlight" && a.anchorText.trim());
   return (
     <div
@@ -1985,12 +1949,9 @@ const key = `${page}-${idx}`;
         <span style={{ transform: `scaleX(${progressPercent / 100})` }} />
       </div>
 
-      {hasAttachedPdf && <div className="reader-habit-ribbon" role="progressbar" aria-label="Daily reading goal" aria-valuemin={0} aria-valuemax={daily.goal * 60} aria-valuenow={Math.min(daily.goal * 60, Math.round(daily.seconds))} title={`${Math.floor(daily.seconds / 60)} of ${daily.goal} minutes today`}>
-        <ReadingRibbon progress={daily.seconds / (daily.goal * 60)} />
-      </div>}
       {readingMoment && <aside className="reader-reading-moment" role="status">
         <button type="button" aria-label="Dismiss reading moment" onClick={() => setReadingMoment(null)}><X size={16} /></button>
-        <strong>{readingMoment === "goal" ? "Today's reading goal is complete." : "A chapter finished."}</strong>
+        <strong>A chapter finished.</strong>
         {momentHighlight && <blockquote>{momentHighlight.anchorText}</blockquote>}
       </aside>}
       {/* ================= TOP TOOLBAR ================= */}
@@ -2154,7 +2115,6 @@ const key = `${page}-${idx}`;
                   <div className="settings-menu-header">
                   <span className="section-kicker">READING ENVIRONMENT</span>
                   <h4>Display & Theme</h4>
-                  {hasAttachedPdf && timeLeft && <p className="reader-finish-estimate">{formatMinutes(timeLeft.chapter)} left in chapter · Estimated finish {finishDate?.toLocaleDateString(undefined, { month: "short", day: "numeric" })} at {habit.goal} min/day</p>}
                 </div>
 
                 <div className="setting-section">
@@ -2768,7 +2728,7 @@ const key = `${page}-${idx}`;
           {timeLeft && (
             <span
               className="dock-time-left"
-              title={`About ${formatMinutes(timeLeft.book)} left at ${READING_WPM} words/min. Estimated finish: ${finishDate?.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`}
+              title={`About ${formatMinutes(timeLeft.book)} left in the book, at ${READING_WPM} words a minute`}
             >
               <Clock size={13} aria-hidden="true" />
               {formatMinutes(timeLeft.chapter)} left in chapter

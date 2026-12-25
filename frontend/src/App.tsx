@@ -82,8 +82,7 @@ import { Markdown } from "./components/assistant/Markdown";
 import { CapabilityReadout } from "./components/assistant/CapabilityReadout";
 import { WatchingPanel } from "./components/assistant/WatchingPanel";
 import { QuoteCard } from "./components/QuoteCard";
-import { ReadingHabitCard } from "./components/library/ReadingHabitCard";
-import { dayKey } from "./lib/readingHabit";
+import { readReadingPositions } from "./lib/readingHabit";
 import {
   NotificationHistoryItem,
   SwipeNotificationCard,
@@ -597,18 +596,13 @@ function TodayView({
   items,
   libraryLoading,
   onOpenMedia,
-  onOpenBookAt,
 }: {
   navigate: (v: View) => void;
   items: LibraryItem[];
   libraryLoading: boolean;
   onOpenMedia: (item: LibraryItem) => void;
-  onOpenBookAt: (item: LibraryItem, jump: ReaderJump) => void;
 }) {
   const now = new Date();
-  const knowledge = useKnowledge();
-  const olderHighlights = (knowledge.entries ?? []).filter(e => e.kind === "Highlight" && e.sourceType === "book" && e.text.trim() && e.date && dayKey(new Date(e.date)) < dayKey(now)).sort((a,b) => a.id.localeCompare(b.id));
-  const saved = olderHighlights[Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000) % olderHighlights.length];
   // The same list the Calendar reads: events, reminders, Schedules reminders.
   const { items: agendaItems } = useAgenda(now);
   const todaysEvents = dayOrder(groupByDate(agendaItems).get(isoDate(now)) ?? []);
@@ -690,10 +684,9 @@ function TodayView({
           )}
         </div>
 
-        <QuoteCard savedQuote={saved ? { id: saved.id, text: saved.text, author: saved.bookTitle } : undefined} />
+        <QuoteCard />
       </section>
 
-      <ReadingHabitCard items={items} onContinue={(item, anchor) => anchor ? onOpenBookAt(item, { page: anchor.page, paragraph: anchor.paragraph, query: "", anchor }) : onOpenMedia(item)} />
       <section className="dashboard-lower">
         <div className="glass-card library-peek">
           <div className="card-heading compact">
@@ -4037,10 +4030,16 @@ function AppShell({
       if (item.type === "Podcasts") openPodcast(item);
       else if (item.type === "Articles") setArticleItem(item);
       else if (item.type === "Notes") navigate("knowledge");
-      else if (item.pdfFileName || item.pdfUrl) void openReader(item);
+      else if (item.pdfFileName || item.pdfUrl) {
+        if (openingLocked.current || reader) return;
+        const anchor = readReadingPositions().anchors[item.id ?? item.title];
+        if (anchor && anchor.page === (item.currentPage || 1))
+          setReaderJump({ page: anchor.page, paragraph: anchor.paragraph, query: "", anchor });
+        void openReader(item);
+      }
       else setBookOptions(item);
     },
-    [navigate, openReader, openPodcast],
+    [navigate, openReader, openPodcast, reader],
   );
 
   const openBookAt = useCallback(
@@ -4247,7 +4246,7 @@ function AppShell({
 
   const renderView = () => {
     if (displayedView === "today")
-      return <TodayView navigate={navigate} items={libraryItems} libraryLoading={libraryLoading} onOpenMedia={openMedia} onOpenBookAt={openBookAt} />;
+      return <TodayView navigate={navigate} items={libraryItems} libraryLoading={libraryLoading} onOpenMedia={openMedia} />;
     if (displayedView === "calendar") return <CalendarView focus={deepLinkFocus} />;
     if (displayedView === "habits") return (
         <HabitsView

@@ -7712,24 +7712,6 @@ button.learning-thumbnail {
   .mypro-dark-reader.quiet-chrome :is(.reader-top-toolbar,.reader-bottom-dock,.canvas-nav-arrow) { transition: none !important; }
 }
 
-/* A single ribbon is the reading habit's quiet, shared visual. */
-.reading-ribbon { position: relative; display: block; width: 18px; height: 46px; flex: 0 0 18px; overflow: hidden; background: color-mix(in srgb, currentColor 16%, transparent); color: var(--book-accent, #b8a28a); clip-path: polygon(0 0,100% 0,100% 100%,50% 84%,0 100%); }
-.reading-ribbon i { position: absolute; inset: 0 0 auto; background: currentColor; transition: height .3s ease; }
-.reader-habit-ribbon { position: absolute; right: max(20px, env(safe-area-inset-right)); top: max(3px, env(safe-area-inset-top)); z-index: 8; pointer-events: none; }
-.reader-habit-ribbon .reading-ribbon { width: 8px; height: 28px; opacity: .8; }
-.mypro-dark-reader:not(.quiet-chrome) .reader-habit-ribbon { top: 2px; height: 20px; }
-.reading-habit-card { position: relative; display: flex; gap: 16px; padding: 18px 20px; margin: 0 0 14px; align-items: flex-start; }
-.reading-habit-copy { flex: 1; min-width: 0; }
-.reading-habit-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.reading-habit-top h2 { margin: 0; font-size: 1rem; }
-.reading-continue { display: block; text-align: left; width: 100%; padding: 12px 0 5px; background: transparent; border: 0; color: inherit; cursor: pointer; }
-.reading-continue strong, .reading-continue span { display: block; overflow-wrap: anywhere; }
-.reading-continue span, .reading-habit-copy p { font-size: .8rem; opacity: .75; margin: 5px 0; }
-.reading-goal-form, .reading-reminder-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; font-size: .8rem; }
-.reading-goal-form input, .reading-reminder-form input { max-width: 110px; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; padding: 5px; }
-.reading-goal-form button, .reading-reminder-form button { color: inherit; background: transparent; border: 1px solid currentColor; padding: 6px 10px; border-radius: 6px; }
 .reader-reading-moment { position: absolute; z-index: 30; bottom: max(80px, calc(env(safe-area-inset-bottom) + 60px)); inset-inline: 16px; margin-inline: auto; width: min(90%, 420px); padding: 18px; border: 1px solid var(--book-line); background: var(--book-paper, #f4efe5); color: var(--book-ink, #302a23); box-shadow: 0 6px 24px #0002; border-radius: 10px; font-size: 14px; }
 .reader-reading-moment blockquote { margin: 12px 0 0; font-style: italic; max-height: 8em; overflow: auto; }
 .reader-reading-moment button { float: right; border: 0; background: transparent; color: inherit; }
-.reader-finish-estimate { font-size: 12px; margin: 6px 0; opacity: .8; }
-@media(prefers-reduced-motion: reduce) { .reading-ribbon i { transition: none; } }

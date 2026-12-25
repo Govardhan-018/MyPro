@@ -162,6 +162,15 @@ describe('Reader opening and Contents', () => {
     expect(JSON.parse(localStorage.getItem('mypro.reader.display')!).experience).toBe('river');
   });
 
+  it('keeps daily goals and reminders out of Reader settings and the reading surface', async () => {
+    pdf.source = source('ready', true);
+    await render(); await frame(); await frame();
+    expect(host.querySelector('.reader-habit-ribbon')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('button[title="Reading settings ( S )"]')!.click());
+    expect(host.querySelector('.reading-settings-menu')).not.toBeNull();
+    expect(host.querySelector('.reading-settings-menu')?.textContent).not.toMatch(/daily goal|daily reading|reading reminder|minutes a day/i);
+  });
+
   it('docks selection in place of the page bar and saves cross-page highlights separately', async () => {
     pdf.source = source('ready', true);
     await render(); await frame(); await frame();
