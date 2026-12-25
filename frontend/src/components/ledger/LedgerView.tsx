@@ -43,6 +43,7 @@ import {
 } from "@mypro/shared";
 import { api } from "../../lib/api";
 import { usePreference } from "../../lib/preferences";
+import { useSheetTabs } from "../../lib/useSheetTabs";
 import "./ledger.css";
 import "./pocket.css";
 import { useHabitSwipe } from "../habits/useHabitSwipe";
@@ -905,7 +906,7 @@ function AmountPad({
   disabled?: boolean;
 }) {
   return (
-    <div className="pocket-keypad" aria-label="Number keypad">
+    <div className="pocket-keypad" aria-label="Number keypad" data-no-sheet-swipe>
       {["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "backspace"].map((k) => (
         <button
           key={k}
@@ -945,7 +946,8 @@ function QuickEntry({
     locked = useRef(false);
   const input = useRef<HTMLInputElement>(null),
     dateInput = useRef<HTMLInputElement>(null);
-  const choices = recentOptions(rows, kind);
+  const tabs = Object.keys(QUICK_LABELS) as QuickKind[];
+  const tabRoot = useRef<HTMLDivElement>(null);
   const changeKind = (k: QuickKind) => {
     if (k !== kind) {
       setKind(k);
@@ -955,6 +957,7 @@ function QuickEntry({
       setErr("");
     }
   };
+  const swipe = useSheetTabs(tabRoot, tabs.indexOf(kind), tabs.length, (i) => changeKind(tabs[i]), !busy);
   const save = async () => {
     if (locked.current) return;
     setErr("");
@@ -994,118 +997,130 @@ function QuickEntry({
     BigInt(whole || "0").toLocaleString("en-IN") + (fraction !== undefined ? "." + fraction : "");
   return (
     <PocketDialog title="New entry" onClose={onClose} busy={busy} extra={"quick-entry " + kind}>
-      <div className="pocket-mode" aria-label="Entry type">
-        {(Object.keys(QUICK_LABELS) as QuickKind[]).map((k) => (
-          <button
-            type="button"
-            key={k}
-            aria-pressed={kind === k}
-            className={kind === k ? "chosen" : ""}
-            onClick={() => changeKind(k)}
-          >
-            {QUICK_LABELS[k]}
-          </button>
-        ))}
-      </div>
-      <div className="pocket-entry-amount" aria-label="Amount in rupees">
-        <span>₹</span>
-        <output>{pretty}</output>
-        <i />
-      </div>
-      <label className="pocket-field-label" htmlFor="quick-choice">
-        {kind === "expense" ? "Category" : "Person"}
-      </label>
-      {choices.length > 0 && (
-        <div className="pocket-chips">
-          {choices.map((c) => (
-            <button
-              type="button"
-              className={choice === c ? "chosen" : ""}
-              aria-pressed={choice === c}
-              key={c}
-              onClick={() => setChoice(c)}
-            >
-              {choice === c && <Check size={13} />} {c}
+      <div className="pocket-tab-group" ref={tabRoot} style={swipe.style}>
+        <div className="pocket-mode" aria-label="Entry type" role="tablist">
+          <span className="pocket-mode-indicator sheet-tab-indicator" aria-hidden="true" />
+          {tabs.map((k) => (
+            <button type="button" role="tab" key={k} aria-selected={kind === k}
+              id={`quick-tab-${k}`} aria-controls={`quick-panel-${k}`}
+              className={kind === k ? "chosen" : ""} disabled={busy} onClick={() => changeKind(k)}>
+              {QUICK_LABELS[k]}
             </button>
           ))}
         </div>
-      )}
-      <div className="pocket-inline">
-        <Plus size={16} />
-        <input
-          id="quick-choice"
-          ref={input}
-          maxLength={kind === "expense" ? 100 : 200}
-          value={choice}
-          onChange={(e) => setChoice(e.target.value)}
-          placeholder={kind === "expense" ? "New category" : "Type a name"}
-          autoComplete="off"
-        />
-      </div>
-      {kind !== "expense" && (
-        <div className="pocket-due">
-          <div className="pocket-field-label">
-            Due date{" "}
-            <small>
-              optional{" "}
-              {due && (
-                <button
-                  type="button"
-                  aria-label="Clear due date"
-                  onClick={() => {
-                    setDue(null);
-                    setPick(false);
-                  }}
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </small>
-          </div>
-          <div className="pocket-due-chips">
-            {(["tomorrow", "week", "month"] as const).map((p, i) => {
-              const d = duePreset(p, today);
-              return (
-                <button
-                  type="button"
-                  key={p}
-                  className={due === d ? "chosen" : ""}
-                  aria-pressed={due === d}
-                  onClick={() => {
-                    setDue(due === d ? null : d);
-                    setPick(false);
-                  }}
-                >
-                  {["Tomorrow", "1 week", "Month end"][i]}
-                </button>
-              );
+        <div className="sheet-tab-viewport" {...swipe.handlers}>
+          <div className="sheet-tab-track">
+            {tabs.map((panelKind, i) => {
+              const active = kind === panelKind;
+              const choices = recentOptions(rows, panelKind);
+              return <div key={panelKind} className="sheet-tab-panel pocket-entry-panel" data-active={active}
+                style={{ "--panel-index": i } as React.CSSProperties}
+                role="tabpanel" id={`quick-panel-${panelKind}`} aria-labelledby={`quick-tab-${panelKind}`}
+                inert={!active} aria-hidden={!active}>
+                  <div className="pocket-entry-amount" aria-label="Amount in rupees">
+                    <span>₹</span>
+                    <output>{pretty}</output>
+                    <i />
+                  </div>
+                  <label className="pocket-field-label" htmlFor={`quick-choice-${panelKind}`}>
+                    {panelKind === "expense" ? "Category" : "Person"}
+                  </label>
+                  {choices.length > 0 && (
+                    <div className="pocket-chips">
+                      {choices.map((c) => (
+                        <button
+                          type="button"
+                          className={(active && choice === c) ? "chosen" : ""}
+                          aria-pressed={(active && choice === c)}
+                          key={c}
+                          onClick={() => setChoice(c)}
+                        >
+                          {(active && choice === c) && <Check size={13} />} {c}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="pocket-inline">
+                    <Plus size={16} />
+                    <input
+                      id={`quick-choice-${panelKind}`}
+                      ref={active ? input : undefined}
+                      maxLength={panelKind === "expense" ? 100 : 200}
+                      value={active ? choice : ""}
+                      onChange={(e) => setChoice(e.target.value)}
+                      placeholder={panelKind === "expense" ? "New category" : "Type a name"}
+                      autoComplete="off"
+                    />
+                  </div>
+                  {panelKind !== "expense" && (
+                    <div className="pocket-due">
+                      <div className="pocket-field-label">
+                        Due date{" "}
+                        <small>
+                          optional{" "}
+                          {active && due && (
+                            <button
+                              type="button"
+                              aria-label="Clear due date"
+                              onClick={() => {
+                                setDue(null);
+                                setPick(false);
+                              }}
+                            >
+                              <X size={13} />
+                            </button>
+                          )}
+                        </small>
+                      </div>
+                      <div className="pocket-due-chips">
+                        {(["tomorrow", "week", "month"] as const).map((p, i) => {
+                          const d = duePreset(p, today);
+                          return (
+                            <button
+                              type="button"
+                              key={p}
+                              className={(active && due === d) ? "chosen" : ""}
+                              aria-pressed={(active && due === d)}
+                              onClick={() => {
+                                setDue((active && due === d) ? null : d);
+                                setPick(false);
+                              }}
+                            >
+                              {["Tomorrow", "1 week", "Month end"][i]}
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          className={active && pick ? "chosen" : ""}
+                          onClick={() => {
+                            setPick(true);
+                            requestAnimationFrame(() => {
+                              try {
+                                dateInput.current?.showPicker?.();
+                              } catch {}
+                            });
+                          }}
+                        >
+                          Pick <CalendarDays size={13} />
+                        </button>
+                      </div>
+                      {active && pick && (
+                        <input
+                          aria-label="Pick due date"
+                          ref={active ? dateInput : undefined}
+                          type="date"
+                          value={due ?? ""}
+                          onChange={(e) => setDue(e.target.value || null)}
+                        />
+                      )}
+                    </div>
+                  )}
+              </div>;
             })}
-            <button
-              type="button"
-              className={pick ? "chosen" : ""}
-              onClick={() => {
-                setPick(true);
-                requestAnimationFrame(() => {
-                  try {
-                    dateInput.current?.showPicker?.();
-                  } catch {}
-                });
-              }}
-            >
-              Pick <CalendarDays size={13} />
-            </button>
           </div>
-          {pick && (
-            <input
-              aria-label="Pick due date"
-              ref={dateInput}
-              type="date"
-              value={due ?? ""}
-              onChange={(e) => setDue(e.target.value || null)}
-            />
-          )}
         </div>
-      )}
+      </div>
       <AmountPad value={amount} setValue={setAmount} disabled={busy} />
       {err && (
         <p className="pocket-error" role="alert">

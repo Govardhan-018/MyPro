@@ -3,7 +3,6 @@ import {
   memo,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,8 +31,9 @@ import {
   type AssistantMessageRow,
 } from "../../lib/api";
 import { isApiConfigured } from "../../lib/env";
-import { Loading, SkeletonBlock, SkeletonLine, prefersReducedMotion } from "../ui";
-import { motionTiming } from "../../lib/motion";
+import { usePreference } from "../../lib/preferences";
+import { EffortChip } from "./EffortChip";
+import { ThreadLine } from "./ThreadLine";
 import { usePinnedChatScroll, useComposerMotion } from "./useChatMotion";
 import { characterInitial } from "./CharacterPanel";
 import { Markdown } from "./Markdown";
@@ -95,56 +95,21 @@ const ChatMessageRow = memo(function ChatMessageRow({
 }) {
   const [entrance, setEntrance] = useState(Boolean(m.fresh));
   const wasThinking = useRef(Boolean(m.thinking));
-  const bubbleSurface = useRef<HTMLSpanElement>(null);
-  const pendingSize = useRef<{ width: number; height: number } | null>(null);
   const [replyMotion, setReplyMotion] = useState(false);
   useEffect(() => {
     if (!entrance) return;
-    // Hidden tabs and reduced motion may suppress animationend.
     const timer = window.setTimeout(() => setEntrance(false), 350);
     return () => window.clearTimeout(timer);
   }, [entrance]);
-  useLayoutEffect(() => {
-    const surface = bubbleSurface.current;
-    if (m.thinking && surface) {
-      const measure = () => {
-        const rect = surface.getBoundingClientRect();
-        if (rect.width && rect.height)
-          pendingSize.current = { width: rect.width, height: rect.height };
-      };
-      measure();
-      const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
-      observer?.observe(surface);
-      return () => observer?.disconnect();
-    }
-    if (wasThinking.current && !m.thinking) {
-      wasThinking.current = false;
-      setReplyMotion(true);
-      const previous = pendingSize.current;
-      const rect = surface?.getBoundingClientRect();
-      const animation =
-        surface &&
-        previous &&
-        rect?.width &&
-        rect.height &&
-        typeof surface.animate === "function" &&
-        !prefersReducedMotion()
-          ? surface.animate(
-              [
-                {
-                  transform: `scale(${previous.width / rect.width}, ${previous.height / rect.height})`,
-                },
-                { transform: "scale(1, 1)" },
-              ],
-              motionTiming(surface, "small"),
-            )
-          : null;
-      const timer = window.setTimeout(() => setReplyMotion(false), 300);
-      return () => {
-        window.clearTimeout(timer);
-        animation?.cancel();
-      };
-    }
+  // Keep the pending row's identity. The full response is committed immediately;
+  // only its visual reveal changes, never the text or its final layout.
+  const arriving = wasThinking.current && !m.thinking;
+  useEffect(() => {
+    if (!arriving) return;
+    wasThinking.current = false;
+    setReplyMotion(true);
+    const timer = window.setTimeout(() => setReplyMotion(false), 360);
+    return () => window.clearTimeout(timer);
   }, [m.thinking]);
   const scheduled = m.from === "user" ? scheduledInstruction(m.text) : null;
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
@@ -187,31 +152,18 @@ const ChatMessageRow = memo(function ChatMessageRow({
         {avatar}
       </div>
       <div
-        className={`message-bubble${m.from === "ai" ? " chat-live-bubble" : ""}${m.thinking ? " thinking-bubble" : ""}${replyMotion ? " reply-arrived" : ""}`}
+        className={`message-bubble${m.from === "ai" ? " chat-live-bubble" : ""}${m.thinking ? " thinking-bubble" : ""}${arriving || replyMotion ? " reply-arrived" : ""}`}
         role={m.thinking ? "status" : undefined}
+        aria-label={m.thinking ? `${characterName} is thinking` : undefined}
       >
         {m.from === "ai" && (
-          <span ref={bubbleSurface} className="chat-bubble-surface" aria-hidden="true" />
+          <span className="chat-bubble-surface" aria-hidden="true" />
         )}
-        {replyMotion && (
-          <span className="chat-thinking-exit" aria-hidden="true">
-            {characterName} is thinking{" "}
-            <span className="typing-dots">
-              <i />
-              <i />
-              <i />
-            </span>
-          </span>
+        {(m.thinking || arriving || replyMotion) && (
+          <ThreadLine phase={m.thinking ? "thinking" : "reply"} />
         )}
         {m.thinking ? (
-          <>
-            <span>{characterName} is thinking</span>
-            <span className="typing-dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
-          </>
+          <span className="chat-sr-only">{characterName} is thinking</span>
         ) : (
           <>
             {m.proactive != null && (
@@ -328,34 +280,10 @@ function historyMessage(row: AssistantMessageRow): ChatMessage {
   };
 }
 
-function ChatSkeleton() {
-  return (
-    <div className="chat-skeleton" role="status" aria-label="Loading conversation history">
-      <div className="chat-date">
-        <SkeletonLine width={80} height={12} />
-      </div>
-      {[0, 1].map((index) => (
-        <Fragment key={index}>
-          <div className="message user">
-            <div className="message-bubble chat-placeholder-user">
-              <SkeletonLine width="86%" height={14} />
-              <SkeletonLine width="52%" height={14} />
-              <SkeletonLine width={38} height={10} />
-            </div>
-          </div>
-          <div className="message ai">
-            <SkeletonBlock width={28} height={28} radius={9} />
-            <div className="message-bubble chat-placeholder-ai">
-              <SkeletonLine width="95%" height={14} />
-              <SkeletonLine width="89%" height={14} />
-              <SkeletonLine width="64%" height={14} />
-              <SkeletonLine width={42} height={10} />
-            </div>
-          </div>
-        </Fragment>
-      ))}
-    </div>
-  );
+function ChatHistoryLoading() {
+  return <div className="chat-history-loading" role="status" aria-label="Loading conversation history">
+    <ThreadLine phase="history" />
+  </div>;
 }
 
 export function AssistantView({
@@ -375,7 +303,7 @@ export function AssistantView({
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [contextError, setContextError] = useState<string | null>(null);
   const [failedTurn, setFailedTurn] = useState<FailedTurn | null>(null);
-  const [turnMode, setTurnMode] = useState<EffortMode | null>(null);
+  const [turnMode, setTurnMode] = usePreference("assistantEffort");
   const [characterName, setCharacterName] = useState("MyPro");
   const [agentOnline, setAgentOnline] = useState<boolean | null>(null);
   const [pending, setPending] = useState<PendingActionRow[]>([]);
@@ -818,7 +746,7 @@ export function AssistantView({
         </div>
         <div className={`assistant-center ${messages.length || historyLoading ? "chatting" : ""}`}>
           {historyLoading && messages.length === 0 ? (
-            <ChatSkeleton />
+            <ChatHistoryLoading />
           ) : messages.length === 0 ? (
             <div className="assistant-intro">
               <IntroAnimation thinking={isThinking} />
@@ -900,37 +828,6 @@ export function AssistantView({
               )}
             </div>
           )}
-          {configured && (
-            <div className="chat-composer-header">
-              <div className="chat-effort">
-                <label htmlFor="chat-effort-mode">Effort</label>
-                <select
-                  id="chat-effort-mode"
-                  className="chat-effort-select"
-                  aria-label="Effort for the next message"
-                  value={turnMode ?? "default"}
-                  onChange={(e) => setTurnMode(e.target.value as EffortMode)}
-                >
-                  <option value="light">Light</option>
-                  <option value="default">Normal</option>
-                  <option value="deep">Deep</option>
-                </select>
-              </div>
-              <span className="chat-composer-status" role="status">
-                {historyLoading
-                  ? "Loading history…"
-                  : contextLoading
-                    ? "Loading context…"
-                    : clearing
-                      ? "Clearing…"
-                      : isThinking
-                        ? "Replying…"
-                        : offline
-                          ? "Agent offline"
-                          : ""}
-              </span>
-            </div>
-          )}
           <div className="composer-field">
             <span className="composer-motion-surface" ref={surfaceRef} aria-hidden="true" />
             <textarea
@@ -949,6 +846,9 @@ export function AssistantView({
               placeholder={offline ? "Write a message while offline…" : "Ask MyPro anything..."}
             />
             <div className="composer-tools">
+              {configured && <EffortChip mode={turnMode} onChange={setTurnMode} />}
+              {configured && (offline || clearing || (contextLoading && !historyLoading)) &&
+                <span className="chat-composer-status" role="status">{offline ? "Agent offline" : clearing ? "Clearing…" : "Loading context…"}</span>}
               <button
                 type="button"
                 className={`send-button ${isThinking ? "sending" : ""}`}
@@ -956,7 +856,7 @@ export function AssistantView({
                 disabled={blocked || offline || !message.trim()}
                 aria-label={isThinking ? "Sending" : "Send"}
               >
-                {isThinking ? <Loading variant="inline" size={17} /> : <Send size={19} />}
+                <Send size={19} />
               </button>
             </div>
           </div>

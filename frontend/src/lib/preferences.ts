@@ -14,12 +14,14 @@ export interface Preferences {
   librarySearch: boolean;
   ledgerHideAmounts: boolean;
   ledgerQuickKind: "expense" | "receivable" | "payable";
+  assistantEffort: "light" | "default" | "deep" | null;
 }
 
 const DEFAULTS: Preferences = {
   librarySearch: true,
   ledgerHideAmounts: false,
   ledgerQuickKind: "expense",
+  assistantEffort: null,
 };
 
 const keyOf = (name: keyof Preferences) => `mypro.pref.${name}`;

@@ -1,4 +1,5 @@
 import { useRowSwipe } from "../../lib/useRowSwipe";
+import { useSheetTabs } from "../../lib/useSheetTabs";
 import { animateChange, MOTION, reducedMotion } from "../../lib/experienceMotion";
 import { useState, useEffect, useRef, useLayoutEffect } from "react";
 import { DeliberateSeekBar } from './DeliberateSeekBar';
@@ -406,6 +407,7 @@ export function MyProPodcastPlayer({
   const remainingSeconds = Math.max(0, totalDuration - currentTime);
 
   const panelRef = useRef<HTMLDivElement>(null);
+  const swipe = useSheetTabs(panelRef, tab === "player" ? 0 : 1, 2, (i) => setTab(i === 0 ? "player" : "notes"), expanded && !isEditingMeta);
   const miniRef = useRef<HTMLDivElement>(null);
   const expandFrom = useRef<DOMRect|null>(null);
   const drag = useRef<{x:number;y:number;id:number;locked:boolean;offset:number}|null>(null);
@@ -454,7 +456,7 @@ export function MyProPodcastPlayer({
           expanded ? "" : "collapsed"
         }`}
         ref={panelRef}
-        style={expanded&&dragOffset&&!reducedMotion()?{transform:`translateY(${dragOffset}px)`}:undefined}
+        style={{ ...swipe.style, ...(expanded&&dragOffset&&!reducedMotion()?{transform:`translateY(${dragOffset}px)`}:{}) }}
         data-no-tab-swipe
         onPointerDown={(e) => e.stopPropagation()}
         role="dialog"
@@ -557,7 +559,7 @@ export function MyProPodcastPlayer({
           <div className="podcast-tabs" role="tablist" aria-label="Episode sections">
             <button type="button" role="tab" id="podcast-tab-player" aria-selected={tab==='player'} aria-controls="podcast-panel-player" onClick={()=>setTab('player')}>Player</button>
             <button type="button" role="tab" id="podcast-tab-notes" aria-selected={tab==='notes'} aria-controls="podcast-panel-notes" onClick={()=>setTab('notes')}>Notes <span>{notes.length}</span></button>
-            <span className="podcast-tab-indicator" style={{transform:tab==='notes'?'translateX(100%)':'translateX(0)'}} aria-hidden="true"/>
+            <span className="podcast-tab-indicator sheet-tab-indicator" aria-hidden="true"/>
           </div>
         )}
 
@@ -658,11 +660,14 @@ export function MyProPodcastPlayer({
           `display: none` (which is what minimising did) takes it out of the
           render tree, which the browser treats as a reason to suspend it — so
           the audio stopped the moment you minimised, and the mini bar's play
-          button then had nothing left to control. Hidden states shrink it to a
-          1px sliver instead, the same trick "Audio Only" already used.
+          button then had nothing left to control. Inactive tabs remain rendered offscreen; minimizing/editing shrinks the viewport to a 1px sliver.
         */}
+        <div className={`sheet-tab-viewport podcast-tab-viewport ${isEditingMeta || !expanded ? "stowed" : ""}`} {...swipe.handlers}>
+          <div className="sheet-tab-track podcast-tab-track">
         <div
-          className={`podcast-player-content ${isEditingMeta || !expanded || tab==='notes' ? "stowed" : ""}`}
+          className="podcast-player-content sheet-tab-panel"
+          data-active={tab === "player"}
+          style={{ "--panel-index": 0 } as React.CSSProperties}
           id="podcast-panel-player" role="tabpanel" aria-labelledby="podcast-tab-player"
           inert={isEditingMeta || !expanded || tab==='notes'}
           aria-hidden={isEditingMeta || !expanded || tab==='notes'}
@@ -857,8 +862,9 @@ export function MyProPodcastPlayer({
 
         </div>
 
-        {expanded&&!isEditingMeta&&tab==='notes'&&(
-          <div className="podcast-notes-panel" id="podcast-panel-notes" role="tabpanel" aria-labelledby="podcast-tab-notes" data-no-tab-swipe>
+                  <div className="podcast-notes-panel sheet-tab-panel" id="podcast-panel-notes" role="tabpanel" aria-labelledby="podcast-tab-notes"
+            data-active={tab === "notes"} style={{ "--panel-index": 1 } as React.CSSProperties}
+            inert={isEditingMeta || !expanded || tab !== "notes"} aria-hidden={isEditingMeta || !expanded || tab !== "notes"} data-no-tab-swipe>
             <div className="notes-mini-player">
               <button type="button" className="mini-play" onClick={togglePlayback} disabled={!videoId||!playerReady} aria-label={finished?'Replay':isPlaying?'Pause':'Play'}>{finished?<RotateCcw size={18}/>:isPlaying?<Pause size={18} fill="currentColor"/>:<Play size={18} fill="currentColor"/>}</button>
               <div className="mini-meta"><strong>{episodeTitle}</strong><span>{formatTime(currentTime)} / {formatTime(totalDuration)}</span></div>
@@ -882,7 +888,7 @@ export function MyProPodcastPlayer({
                 {notes.length===0&&<p className="podcast-notes-empty">Notes appear here and in your Knowledge.</p>}
                 {notes.length>0&&!notes.some(n=>(n.text+' '+formatTime(n.page)).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))&&<p className="podcast-notes-empty">No matching notes.</p>}
                 {notes.filter(n=>(n.text+' '+formatTime(n.page)).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(note=>(
-                  <article className="podcast-note-card" key={note.id} {...noteSwipe}>
+                  <article className="podcast-note-card" key={note.id} {...noteSwipe} data-no-sheet-swipe>
                     {draft.editId===note.id?<><textarea className="podcast-note-edit" aria-label="Edit note text" autoFocus value={draft.editText??''} onChange={e=>persistDraft({...draftRef.current,editText:e.target.value})}/>
                       <div className="notes-edit-actions"><button type="button" className="secondary-button" onClick={()=>persistDraft({...draftRef.current,editId:null,editText:''})}>Cancel</button><button type="button" className="primary-button" onClick={()=>saveNoteEdit(note.id)}>Save</button></div></>:<p className="podcast-note-text">{note.text}</p>}
                     <div className="podcast-note-foot">
@@ -897,7 +903,8 @@ export function MyProPodcastPlayer({
               </div>
             </div>
           </div>
-        )}
+          </div>
+        </div>
 
         {/* Toast */}
         {toastMessage && (

@@ -1204,3 +1204,25 @@
 @media (prefers-reduced-motion: reduce) {
   .pocket-history .ledger-tabs::after { transition: none; }
 }
+
+/* Keep the shared amount keypad and Save stationary; only the form panels
+   and their tab indicator follow the user's finger. */
+.pocket-tab-group { min-width: 0; display: flex; flex-direction: column; gap: 9px; }
+.pocket-tab-group .pocket-mode { position: relative; isolation: isolate; }
+.pocket-tab-group .pocket-mode button { position: relative; z-index: 1; }
+.pocket-tab-group .pocket-mode button.chosen { background: transparent; }
+.pocket-tab-group .pocket-mode-indicator {
+  position: absolute;
+  pointer-events: none;
+  left: 4px;
+  top: 4px;
+  bottom: 4px;
+  width: calc((100% - 16px) / 3);
+  border-radius: 9px;
+  background: var(--p-hero);
+  transform: translate3d(calc(var(--sheet-index, 0) * (100% + 4px) - var(--sheet-drag, 0%)), 0, 0);
+}
+.pocket-entry-panel { display: flex; flex-direction: column; gap: 9px; }
+@media(max-height:720px) {
+  .pocket-tab-group, .pocket-entry-panel { gap: 6px; }
+}

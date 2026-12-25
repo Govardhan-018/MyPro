@@ -54,3 +54,28 @@
 }
 @media(max-height:620px){.mypro-podcast-modal .artwork-container{width:76px;height:76px;}.mypro-podcast-modal .player-stage{margin-bottom:4px;}}
 @media(prefers-reduced-motion:reduce){.podcast-tab-indicator{transition:none;}}
+
+/* Both tab panels stay mounted; the same YouTube iframe keeps playing. */
+.podcast-tab-viewport { display: flex; flex: 0 1 auto; min-height: 0; }
+.podcast-tab-track { display: flex; flex-direction: column; min-height: 0; }
+.podcast-tab-track > .sheet-tab-panel { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.podcast-tab-track > .sheet-tab-panel[data-active="false"] { max-height: 100%; }
+.podcast-tab-viewport.stowed {
+  position: absolute; left: 0; bottom: 0; width: 1px; height: 1px;
+  opacity: .01; overflow: hidden; pointer-events: none;
+}
+.mypro-podcast-modal.collapsed .podcast-tab-viewport .podcast-player-content {
+  position: relative; width: 1px; height: 1px;
+}
+.podcast-tabs .sheet-tab-indicator {
+  transform: translate3d(calc(var(--sheet-index, 0) * 100% - var(--sheet-drag, 0%)), 0, 0);
+  transition: transform 300ms var(--motion-ease);
+}
+.mypro-podcast-modal[data-sheet-rebound] .podcast-tab-indicator { transition-timing-function: cubic-bezier(.22, 1.16, .36, 1); }
+.mypro-podcast-modal[data-sheet-dragging] .podcast-tab-indicator { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .podcast-tabs .sheet-tab-indicator { transition: none; }
+}
+/* The player/notes panes are scroll containers themselves, so their touch
+   policy must also leave horizontal movement available to the sheet strip. */
+.podcast-tab-track > .sheet-tab-panel { touch-action: pan-y pinch-zoom; }

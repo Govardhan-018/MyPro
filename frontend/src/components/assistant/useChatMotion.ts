@@ -115,7 +115,6 @@ export function useComposerMotion(value: string) {
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const surfaceRef = useRef<HTMLSpanElement>(null);
   const animation = useRef<Animation | null>(null);
-  const headerAnimation = useRef<Animation | null>(null);
   const resize = useCallback((animate: boolean) => {
     const el = composerRef.current;
     const field = el?.parentElement;
@@ -123,8 +122,6 @@ export function useComposerMotion(value: string) {
     const style = getComputedStyle(el);
     const line = parseFloat(style.lineHeight) || 23.2;
     const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
-    const header = field.parentElement?.querySelector<HTMLElement>(".chat-composer-header");
-    const oldHeaderTop = header?.getBoundingClientRect().top;
     const oldHeight = el.style.height;
     const surface = surfaceRef.current;
     const oldSurface = surface?.getBoundingClientRect().height ?? 0;
@@ -134,8 +131,6 @@ export function useComposerMotion(value: string) {
     if (!animate || height !== oldHeight) {
       animation.current?.cancel();
       animation.current = null;
-      headerAnimation.current?.cancel();
-      headerAnimation.current = null;
     }
     const newSurface = surface?.getBoundingClientRect().height ?? 0;
     if (
@@ -152,14 +147,6 @@ export function useComposerMotion(value: string) {
         [{ transform: `scaleY(${oldSurface / newSurface})` }, { transform: "scaleY(1)" }],
         { ...motionTiming(surface, "small") },
       );
-      if (header && oldHeaderTop !== undefined && typeof header.animate === "function") {
-        const delta = oldHeaderTop - header.getBoundingClientRect().top;
-        if (Math.abs(delta) >= 1)
-          headerAnimation.current = header.animate(
-            [{ transform: `translateY(${delta}px)` }, { transform: "translateY(0)" }],
-            motionTiming(header, "small"),
-          );
-      }
     }
   }, []);
   useLayoutEffect(() => resize(true), [value, resize]);
@@ -186,7 +173,6 @@ export function useComposerMotion(value: string) {
       window.visualViewport?.removeEventListener("resize", onResize);
       observer?.disconnect();
       animation.current?.cancel();
-      headerAnimation.current?.cancel();
     };
   }, [resize]);
   return { composerRef, surfaceRef };

@@ -104,6 +104,7 @@ describe("Assistant chat UI (mock server, real component)", () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     vi.resetAllMocks();
+    localStorage.clear();
     mocks.messages.mockResolvedValue([]);
     mocks.persona.mockResolvedValue({ name: "MyPro" });
     mocks.status.mockResolvedValue({ agent: { online: true } });
@@ -123,13 +124,13 @@ describe("Assistant chat UI (mock server, real component)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows history skeleton and blocks Send/Enter through history and context loading, while allowing typing", async () => {
+  it("shows the history thread and blocks Send/Enter through history and context loading, while allowing typing", async () => {
     const hist = deferred<AssistantMessageRow[]>();
     const persona = deferred<{ name: string }>();
     mocks.messages.mockReturnValueOnce(hist.promise);
     mocks.persona.mockReturnValueOnce(persona.promise);
     await mount();
-    expect(find(".chat-skeleton")).toBeTruthy();
+    expect(find(".chat-history-loading")).toBeTruthy();
     await type("Draft while loading");
     expect(composer().value).toBe("Draft while loading");
     expect(composer().disabled).toBe(false);
@@ -137,7 +138,7 @@ describe("Assistant chat UI (mock server, real component)", () => {
     await enter();
     expect(mocks.send).not.toHaveBeenCalled();
     await act(async () => hist.resolve([]));
-    expect(find(".chat-skeleton")).toBeNull();
+    expect(find(".chat-history-loading")).toBeNull();
     expect(sendButton().disabled).toBe(true);
     await enter();
     expect(mocks.send).not.toHaveBeenCalled();
@@ -145,18 +146,18 @@ describe("Assistant chat UI (mock server, real component)", () => {
     expect(sendButton().disabled).toBe(false);
     expect(find(".assistant-identity-name").textContent).toBe("MyPro");
     expect(find(".assistant-top select")).toBeNull();
-    expect(find(".composer select")).toBeTruthy();
+    expect(find(".composer select")).toBeNull();
+    expect(find(".effort-chip").textContent).toContain("Normal");
   });
 
   it("gates repeated Send/Enter with a pending bubble and keeps a new draft", async () => {
     const response = deferred<SendResult>();
     mocks.send.mockReturnValueOnce(response.promise);
     await mount();
-    const effort = find<HTMLSelectElement>("#chat-effort-mode");
-    await act(async () => {
-      effort.value = "deep";
-      effort.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await click(find(".effort-chip"));
+    await click(button("Deep"));
+    expect(find(".effort-chip").textContent).toContain("Deep");
+    expect(JSON.parse(localStorage.getItem("mypro.pref.assistantEffort")!)).toBe("deep");
     await type("Original");
     await enter();
     expect(mocks.send).toHaveBeenCalledWith("Original", "deep");
@@ -176,6 +177,28 @@ describe("Assistant chat UI (mock server, real component)", () => {
     expect(container.querySelectorAll(".message-fresh")).toHaveLength(2);
   });
 
+  it.each(["monochrome", "color"])("keeps the effort chip and draft at 390px through keyboard-sized resize (%s)", async (theme) => {
+    container.className = theme === "color" ? "app-shell color-mode" : "app-shell";
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    await mount();
+    await type("Draft while choosing effort");
+    composer().focus();
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 490 });
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    await click(find(".effort-chip"));
+    await click(button("Deep"));
+    expect(find(".effort-chip").textContent).toContain("Deep");
+    expect(composer().value).toBe("Draft while choosing effort");
+    expect(find(".effort-popover").textContent).toContain("More planning and verification.");
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    expect(composer().value).toBe("Draft while choosing effort");
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await mount();
+    expect(find(".effort-chip").textContent).toContain("Deep");
+  });
+
   it("releases the send lock on error and retries the original text/mode, not the new draft", async () => {
     const response = deferred<SendResult>();
     mocks.send.mockReturnValueOnce(response.promise);
@@ -187,11 +210,8 @@ describe("Assistant chat UI (mock server, real component)", () => {
     expect(find(".chat-feedback")?.textContent).toContain("Disconnected");
     expect(sendButton().disabled).toBe(false);
     expect(button("Retry")).toBeTruthy();
-    const effort = find<HTMLSelectElement>("#chat-effort-mode");
-    await act(async () => {
-      effort.value = "light";
-      effort.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await click(find(".effort-chip"));
+    await click(button("Light"));
     await click(button("Retry"));
     expect(mocks.send).toHaveBeenLastCalledWith("First attempt", undefined);
     expect(container.querySelectorAll(".message.user")).toHaveLength(1);

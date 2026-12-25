@@ -1,0 +1,36 @@
+/* A viewport-wide strip: adjacent panels stay rendered but only the active
+   panel contributes height/focus. The shared drag offset also moves the tab. */
+.sheet-tab-viewport {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  overflow: clip;
+  touch-action: pan-y pinch-zoom;
+}
+.sheet-tab-track {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  transform: translate3d(calc(var(--sheet-index, 0) * -100% + var(--sheet-drag, 0%)), 0, 0);
+  transition: transform 300ms var(--motion-ease);
+}
+.sheet-tab-panel {
+  position: absolute;
+  top: 0;
+  left: calc(var(--panel-index, 0) * 100%);
+  width: 100%;
+  min-width: 0;
+}
+.sheet-tab-panel[data-active="true"] { position: relative; }
+.sheet-tab-panel[data-active="false"] { pointer-events: none; }
+.sheet-tab-indicator {
+  transform: translate3d(calc(var(--sheet-index, 0) * 100% - var(--sheet-drag, 0%)), 0, 0);
+  transition: transform 300ms var(--motion-ease);
+}
+[data-sheet-rebound] .sheet-tab-track,
+[data-sheet-rebound] .sheet-tab-indicator { transition-timing-function: cubic-bezier(.22, 1.16, .36, 1); }
+[data-sheet-dragging] .sheet-tab-track,
+[data-sheet-dragging] .sheet-tab-indicator { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .sheet-tab-track, .sheet-tab-indicator { transition: none !important; }
+}
