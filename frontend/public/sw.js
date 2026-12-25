@@ -133,6 +133,7 @@ self.addEventListener('fetch', (event) => {
  * Android shade renders these as tappable buttons; `resume` carries a
  * dedicated deeplink so "Resume" lands on the exact book/episode. */
 const KIND_ACTIONS = {
+  ledger_nudge: [{action:'done',title:'Mark done'},{action:'snooze',title:'Snooze 10 min'}],
   reading: [{ action: 'resume', title: 'Resume' }],
   podcast: [{ action: 'resume', title: 'Resume' }],
   schedule: [{ action: 'open', title: 'Open MyPro' }],
@@ -186,7 +187,8 @@ self.addEventListener('notificationclick', (event) => {
   const data = event.notification.data || {};
   /* "Resume" uses the resume target; the body tap and "Open MyPro" use the
    * plain deeplink. */
-  const deeplink =
+  const ledgerAction = data.kind==='ledger_nudge' && ['done','snooze'].includes(event.action) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.id || '');
+  const deeplink = ledgerAction ? `/ledger?job=${data.id}&action=${event.action}` :
     event.action === 'resume' ? data.resumeDeeplink || data.deeplink || '/' : data.deeplink || '/';
 
   event.waitUntil(
@@ -206,7 +208,7 @@ self.addEventListener('notificationclick', (event) => {
           return;
         }
       }
-      await self.clients.openWindow(deeplink);
+      await self.clients.openWindow(ledgerAction ? `/#${deeplink.slice(1)}` : deeplink);
     })(),
   );
 });

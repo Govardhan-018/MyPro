@@ -11710,3 +11710,6 @@ button.agenda-row {
     transition: none !important;
   }
 }
+
+.notif-ledger-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.notif-ledger-actions button{padding:7px 10px;min-height:36px;border-radius:9px;border:1px solid var(--border-strong,#ffffff30);background:#ffffff10;color:inherit;font-size:12px}

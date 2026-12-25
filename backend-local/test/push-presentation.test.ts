@@ -59,6 +59,7 @@ afterEach(() => {
 
 describe('pushPresentation (mirror of shared/src/notify.ts)', () => {
   it('only reminders and habit nudges get buttons', () => {
+    expect(pushPresentation('ledger_nudge')).toEqual({ categoryId: 'ledger', subtitle: 'Ledger' });
     expect(pushPresentation('habit_nudge')).toEqual({ categoryId: 'habit', subtitle: 'Habit' });
     expect(pushPresentation('reminder')).toEqual({ categoryId: 'event', subtitle: 'Reminder' });
     for (const kind of ['schedule', 'schedule_result', 'pulse:email', 'brief', undefined, null]) {

@@ -42,6 +42,7 @@ import {
   Flame,
   Headphones,
   HeartPulse,
+  Wallet,
   Home,
   Library,
   LogOut,
@@ -74,7 +75,7 @@ import { BookOptionsModal } from "./components/library/BookOptionsModal";
 import { StorageSyncView } from "./components/settings/StorageSyncView";
 import { SchedulesView } from "./components/schedules/SchedulesView";
 import { HabitsView } from "./components/habits/HabitsView";
-import { parseHabitDone } from "@mypro/shared";
+import { parseHabitDone, parseLedgerReminder, type LedgerReminderRoute } from "@mypro/shared";
 import { NotificationToasts } from "./components/NotificationToasts";
 import { AssistantView } from "./components/assistant/AssistantView";
 import { Markdown } from "./components/assistant/Markdown";
@@ -146,6 +147,7 @@ import {
   type KnowledgeGroup,
   type SourceType,
 } from "./lib/knowledgeGroups";
+import { LedgerView } from "./components/ledger/LedgerView";
 import { HealthView } from "./components/health/HealthView";
 import { motionTiming } from "./lib/motion";
 import { useTabSwipe } from "./lib/useTabSwipe";
@@ -159,6 +161,7 @@ type View =
   | "library"
   | "knowledge"
   | "health"
+  | "ledger"
   | "schedules"
   | "assistant"
   | "settings";
@@ -182,6 +185,7 @@ const VIEWS: View[] = [
   "library",
   "knowledge",
   "health",
+  "ledger",
   "schedules",
   "assistant",
 ];
@@ -218,6 +222,7 @@ export interface DeepLinkFocus {
   habit?: string;
   /** `#habits?done=<id>&date=<day>` — a habit nudge's "Done" (Phase 30.2). */
   done?: { habitId: string; date: string };
+  ledgerReminder?: LedgerReminderRoute;
   token: number;
 }
 
@@ -230,6 +235,7 @@ function focusFromHash(token: number): DeepLinkFocus {
     at: params.get("at") ?? undefined,
     habit: params.get("habit") ?? undefined,
     done: parseHabitDone(query) ?? undefined,
+    ledgerReminder: viewFromHash() === "ledger" ? parseLedgerReminder(query) ?? undefined : undefined,
     token,
   };
 }
@@ -299,6 +305,7 @@ const navItems: { id: View; label: string; icon: typeof Home }[] = [
   { id: "library", label: "My Library", icon: Library },
   { id: "knowledge", label: "My Knowledge", icon: Brain },
   { id: "health", label: "Health Records", icon: HeartPulse },
+  { id: "ledger", label: "Ledger", icon: Wallet },
   { id: "schedules", label: "Schedules", icon: AlarmClock },
   { id: "assistant", label: "AI Assistant", icon: MessageCircle },
 ];
@@ -3840,7 +3847,7 @@ function AppShell({
       // deep link (the hashchange below) has just set its focus — keep it.
       if (!options?.keepFocus) {
         setDeepLinkFocus((prev) =>
-          prev.event || prev.at || prev.habit || prev.done ? { token: prev.token + 1 } : prev,
+          prev.event || prev.at || prev.habit || prev.done || prev.ledgerReminder ? { token: prev.token + 1 } : prev,
         );
       }
     }
@@ -3966,6 +3973,14 @@ function AppShell({
       const data = event.data as { type?: string; deeplink?: string } | null;
       if (data?.type !== "mypro:navigate") return;
       const target = (data.deeplink ?? "").replace(/^\//, "");
+      if (target.startsWith("ledger?")) {
+        const focus = parseLedgerReminder(target.split("?")[1] ?? "");
+        if (focus) {
+          setDeepLinkFocus((prev) => ({ token: prev.token + 1, ledgerReminder: focus }));
+          navigate("ledger", { keepFocus: true });
+          return;
+        }
+      }
       if (NOTIFICATION_VIEWS.includes(target as View)) navigate(target as View);
     };
 
@@ -4212,6 +4227,8 @@ function AppShell({
       );
     if (displayedView === "knowledge")
       return <KnowledgeView items={libraryItems} onJumpToSource={jumpToSource} />;
+    if (displayedView === "ledger")
+      return <LedgerView focus={deepLinkFocus.ledgerReminder ? {...deepLinkFocus.ledgerReminder, token:deepLinkFocus.token} : undefined} />;
     if (displayedView === "health") return <HealthView />;
     if (displayedView === "schedules")
       return <SchedulesView onOpenSettings={() => navigate("settings")} />;
@@ -4402,6 +4419,12 @@ function AppShell({
                             item={item}
                             onRead={(id) => void notifications.markRead(id)}
                             onOpen={openNotification}
+                            onLedgerAction={(item, action) => {
+                              void notifications.markRead(item.id);
+                              setBellOpen(false);
+                              setDeepLinkFocus((prev) => ({token:prev.token+1,ledgerReminder:{jobId:item.id,action}}));
+                              navigate("ledger", { keepFocus: true });
+                            }}
                           />
                         ))}
                       </ul>

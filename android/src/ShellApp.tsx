@@ -23,6 +23,7 @@ import {
   clearDeviceForSignOut,
   fireTestNotification,
   habitDoneRoute,
+  ledgerReminderRoute,
   handleNotificationAction,
   notificationStatus,
   requestPermissionOrOpenSettings,
@@ -218,6 +219,8 @@ function Shell() {
     // nudge's "Done" opens Habits with the day to log; a body tap, "Open" or
     // "Read brief" goes to the notification's route.
     const routeResponse = async (response: Notifications.NotificationResponse) => {
+      const ledgerRoute=await ledgerReminderRoute(response);
+      if(ledgerRoute){openHash(ledgerRoute);return;}
       if (await handleNotificationAction(response)) return;
       const done = await habitDoneRoute(response);
       openHash(done ?? hashOf(response));

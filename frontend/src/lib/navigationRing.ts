@@ -1,5 +1,5 @@
 /** The four ordinary tab slots are a moving window on this circular order. */
-export const SWIPE_TABS = ["today", "calendar", "library", "habits", "knowledge", "health", "schedules"] as const;
+export const SWIPE_TABS = ["today", "calendar", "library", "habits", "knowledge", "health", "ledger", "schedules"] as const;
 export type SwipeTab = (typeof SWIPE_TABS)[number];
 export type SwipeDirection = 1 | -1;
 export const WINDOW_SIZE = 4;

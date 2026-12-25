@@ -142,3 +142,17 @@ describe('Phase 30.2 — pushed notifications and the habit "Done" button', () =
     expect(hashFromDeeplink('/habits')).toBe('habits');
   });
 });
+
+describe("ledger notification actions", () => {
+  it("accepts only a UUID and supported action", async () => {
+    const { ledgerReminderHash, parseLedgerReminder, pushPresentation } = await import("./notify");
+    const id = "00000000-0000-4000-8000-000000000001";
+    expect(parseLedgerReminder(ledgerReminderHash(id, "done").split("?")[1])).toEqual({
+      jobId: id,
+      action: "done",
+    });
+    expect(parseLedgerReminder("job=bad&action=done")).toBeNull();
+    expect(ledgerReminderHash(id, "delete")).toBe("ledger");
+    expect(pushPresentation("ledger_nudge")).toEqual({ categoryId: "ledger", label: "Ledger" });
+  });
+});

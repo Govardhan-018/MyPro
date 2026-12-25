@@ -28,6 +28,7 @@ export const NOTIFICATION_VIEWS = [
   'library',
   'knowledge',
   'health',
+  'ledger',
   'schedules',
   'habits',
   'assistant',
@@ -96,7 +97,7 @@ export function notificationHash(o: OccurrenceLike): string {
  *  - `brief`: a generated brief — a single "Read" that opens the assistant.
  *  - `habit`: a habit nudge (pushed by the laptop) — "Done" and "Open".
  */
-export type NotificationCategory = 'event' | 'brief' | 'habit';
+export type NotificationCategory = 'event' | 'brief' | 'habit' | 'ledger';
 
 /** Ids of the buttons inside the categories above. */
 export const NOTIFICATION_ACTIONS = { snooze: 'snooze', open: 'open', done: 'done' } as const;
@@ -134,6 +135,7 @@ export function notificationCategoryFor(o: Pick<OccurrenceLike, 'action_type'>):
 export function pushPresentation(
   kind: string | null | undefined,
 ): { categoryId?: NotificationCategory; label?: string } {
+  if (kind === 'ledger_nudge') return { categoryId: 'ledger', label: 'Ledger' };
   if (kind === 'habit_nudge') return { categoryId: 'habit', label: 'Habit' };
   if (kind === 'reminder') return { categoryId: 'event', label: 'Reminder' };
   return {};
@@ -161,4 +163,14 @@ export function parseHabitDone(query: string): { habitId: string; date: string }
   const date = params.get('date');
   if (!habitId || !UUID_RE.test(habitId) || !date || !DATE_RE.test(date)) return null;
   return { habitId, date };
+}
+
+export type LedgerReminderRoute = {jobId:string; action:'done'|'snooze'};
+export function ledgerReminderHash(jobId:unknown,action:unknown):string {
+  if(typeof jobId!=='string'||!UUID_RE.test(jobId)||(action!=='done'&&action!=='snooze'))return 'ledger';
+  return 'ledger?'+new URLSearchParams({job:jobId,action}).toString();
+}
+export function parseLedgerReminder(query:string):LedgerReminderRoute|null {
+  const p=new URLSearchParams(query),jobId=p.get('job'),action=p.get('action');
+  return jobId&&UUID_RE.test(jobId)&&(action==='done'||action==='snooze')?{jobId,action}:null;
 }

@@ -24,6 +24,7 @@ const SHORT_LABELS: Record<string, string> = {
   library: "Library",
   knowledge: "Knowledge",
   health: "Health",
+  ledger: "Ledger",
   schedules: "Schedules",
   assistant: "Assistant",
   settings: "Settings",

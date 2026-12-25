@@ -27,6 +27,7 @@ import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import {
   habitDoneHash,
+  ledgerReminderHash,
   notificationCategoryFor,
   notificationChannelFor,
   notificationHash,
@@ -150,6 +151,10 @@ const CATEGORIES: Record<NotificationCategory, Notifications.NotificationAction[
   // A habit nudge, pushed by the laptop. "Done" opens the app on Habits and
   // the web logs it — the server is the one that decides it counts, and it
   // refuses any day but today, so a tap on yesterday's nudge changes nothing.
+  ledger: [
+    {identifier:NOTIFICATION_ACTIONS.done,buttonTitle:"Mark done",options:{opensAppToForeground:true}},
+    {identifier:NOTIFICATION_ACTIONS.snooze,buttonTitle:"Snooze 10 min",options:{opensAppToForeground:true}},
+  ],
   habit: [
     { identifier: NOTIFICATION_ACTIONS.done, buttonTitle: 'Done', options: { opensAppToForeground: true } },
     { identifier: NOTIFICATION_ACTIONS.open, buttonTitle: 'Open', options: { opensAppToForeground: true } },
@@ -176,6 +181,13 @@ function ensureCategories(): Promise<void> {
  * here (Snooze), so the caller does not also navigate. A body tap or "Open"
  * returns false and routes as usual.
  */
+export async function ledgerReminderRoute(response:Notifications.NotificationResponse):Promise<string|null>{
+  const {request}=response.notification;
+  const data=request.content.data??{};
+  if(data.kind!=='ledger_nudge'||!['done','snooze'].includes(response.actionIdentifier))return null;
+  await Notifications.dismissNotificationAsync(request.identifier).catch(()=>undefined);
+  return ledgerReminderHash(data.id,response.actionIdentifier);
+}
 export async function handleNotificationAction(
   response: Notifications.NotificationResponse,
 ): Promise<boolean> {

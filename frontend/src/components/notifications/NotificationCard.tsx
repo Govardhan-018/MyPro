@@ -26,6 +26,7 @@ import type { NotificationRow } from "@mypro/shared";
 /** The icon and accent for a notification's kind ("reminder", "pulse:email", …). */
 export function kindOf(kind: string | null | undefined): { icon: LucideIcon; tone: string; label: string } {
   const k = (kind ?? "").toLowerCase();
+  if (k === "ledger_nudge") return { icon: AlarmClock, tone: "mint", label: "Ledger" };
   if (k.includes("reminder")) return { icon: AlarmClock, tone: "mint", label: "Reminder" };
   if (k.includes("calendar") || k.includes("event")) return { icon: CalendarDays, tone: "blue", label: "Calendar" };
   if (k.includes("brief") || k.includes("morning")) return { icon: Sun, tone: "amber", label: "Brief" };
@@ -69,10 +70,12 @@ export function SwipeNotificationCard({
   item,
   onRead,
   onOpen,
+  onLedgerAction,
 }: {
   item: NotificationRow;
   onRead: (id: string) => void;
   onOpen?: (item: NotificationRow) => void;
+  onLedgerAction?: (item:NotificationRow,action:"done"|"snooze")=>void;
 }) {
   const x = useMotionValue(0);
   const rotate = useTransform(x, (v) => v * 0.03);
@@ -133,6 +136,7 @@ export function SwipeNotificationCard({
             <time dateTime={item.created_at}>{relativeTime(item.created_at)}</time>
           </div>
           {item.body && <p>{item.body}</p>}
+          {item.kind==="ledger_nudge"&&onLedgerAction&&<div className="notif-ledger-actions">{(["done","snooze"] as const).map(action=><button key={action} type="button" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();onLedgerAction(item,action)}}>{action==="done"?"Mark done":"Snooze"}</button>)}</div>}
         </div>
         <button
           type="button"

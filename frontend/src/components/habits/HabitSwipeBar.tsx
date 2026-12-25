@@ -15,17 +15,13 @@
  *    progress are written straight to the DOM; React only hears about the
  *    two moments that change markup (direction, threshold crossed).
  */
-import { useRef, useState, type CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 import { Check, ChevronsLeftRight, Flame, Undo2 } from "lucide-react";
 import { frequencyLabel, type HabitRow, type HabitSummary } from "@mypro/shared";
 import { habitIcon } from "./habitStyle";
 
-/** Release past this to commit. */
-export const SWIPE_THRESHOLD = 85;
-/** Travel before a gesture is decided. */
-const SLOP = 8;
-/** Sideways must beat vertical by this much to claim the gesture. */
-const AXIS_RATIO = 1.5;
+import { useHabitSwipe } from "./useHabitSwipe";
+export { SWIPE_THRESHOLD } from "./useHabitSwipe";
 
 export function HabitSwipeBar({
   habit,
@@ -44,100 +40,13 @@ export function HabitSwipeBar({
 }) {
   const Icon = habitIcon(habit.icon);
   const done = summary.doneToday;
-  const rootRef = useRef<HTMLDivElement>(null);
-  const cardRef = useRef<HTMLDivElement>(null);
-  const gesture = useRef<{
-    id: number;
-    x: number;
-    y: number;
-    axis: "x" | "y" | null;
-    dx: number;
-    armed: boolean;
-  } | null>(null);
-  /** A swipe ends with a click on whatever it started on; swallow it. */
-  const swallowClick = useRef(false);
-  const [dir, setDir] = useState<"left" | "right" | null>(null);
-  const [armed, setArmed] = useState(false);
   const [pulse, setPulse] = useState(0);
-
-  const paint = (dx: number) => {
-    const card = cardRef.current;
-    if (!card) return;
-    const abs = Math.abs(dx);
-    // Rubber-band past the threshold: it keeps following, reluctantly.
-    const eased = abs <= SWIPE_THRESHOLD ? abs : SWIPE_THRESHOLD + (abs - SWIPE_THRESHOLD) * 0.35;
-    card.style.transform = `translate3d(${Math.sign(dx) * eased}px, 0, 0)`;
-    rootRef.current?.style.setProperty("--swipe-p", Math.min(1, abs / SWIPE_THRESHOLD).toFixed(3));
-  };
-
-  const onPointerDown = (e: React.PointerEvent) => {
-    if (e.pointerType === "mouse" && e.button !== 0) return;
-    gesture.current = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: null, dx: 0, armed: false };
-    swallowClick.current = false;
-  };
-
-  const onPointerMove = (e: React.PointerEvent) => {
-    const g = gesture.current;
-    if (!g || e.pointerId !== g.id) return;
-    const dx = e.clientX - g.x;
-    const dy = e.clientY - g.y;
-
-    if (!g.axis) {
-      if (Math.abs(dx) < SLOP && Math.abs(dy) < SLOP) return;
-      if (Math.abs(dx) > Math.abs(dy) * AXIS_RATIO) {
-        g.axis = "x";
-        cardRef.current?.classList.add("dragging");
-        try {
-          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-        } catch {
-          // Capture is a nicety; the gesture works without it.
-        }
-      } else {
-        gesture.current = null; // a scroll: let the page have it
-        return;
-      }
-    }
-
-    g.dx = dx;
-    const nextDir = dx > 0 ? "right" : "left";
-    if (nextDir !== dir) setDir(nextDir);
-    paint(dx);
-
-    const past = Math.abs(dx) >= SWIPE_THRESHOLD;
-    if (past !== g.armed) {
-      g.armed = past;
-      setArmed(past);
-      if (past) navigator.vibrate?.(10);
-    }
-  };
-
-  const finish = (commit: boolean) => {
-    const g = gesture.current;
-    gesture.current = null;
-    if (!g || g.axis !== "x") return;
-    swallowClick.current = true;
-    const card = cardRef.current;
-    card?.classList.remove("dragging");
-    if (card) card.style.transform = "";
-    rootRef.current?.style.setProperty("--swipe-p", "0");
-    setArmed(false);
-    window.setTimeout(() => setDir(null), 320);
-    if (commit && Math.abs(g.dx) >= SWIPE_THRESHOLD) fire();
-  };
-
   const fire = () => {
     if (busy) return;
     onToggle();
     setPulse((n) => n + 1);
   };
-
-  const swallow = (e: React.MouseEvent) => {
-    if (swallowClick.current) {
-      e.preventDefault();
-      e.stopPropagation();
-      swallowClick.current = false;
-    }
-  };
+  const { rootRef, cardRef, dir, armed, handlers } = useHabitSwipe(fire, busy);
 
   const pct = summary.monthPct;
   const action = done ? "Revoke Done" : "Mark Done";
@@ -163,17 +72,14 @@ export function HabitSwipeBar({
         </span>
       </div>
 
-      <div
-        ref={cardRef}
-        className={`hb-card ${pulse ? `pulse-${pulse % 2}` : ""}`}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={() => finish(true)}
-        onPointerCancel={() => finish(false)}
-        onClickCapture={swallow}
-      >
+      <div ref={cardRef} className={`hb-card ${pulse ? `pulse-${pulse % 2}` : ""}`} {...handlers}>
         <div className="hb-row">
-          <button type="button" className="hb-open" onClick={onOpen} aria-label={`Open ${habit.title}`}>
+          <button
+            type="button"
+            className="hb-open"
+            onClick={onOpen}
+            aria-label={`Open ${habit.title}`}
+          >
             <span className="hb-badge">
               <Icon size={20} strokeWidth={2} />
             </span>
@@ -195,7 +101,9 @@ export function HabitSwipeBar({
                   </span>
                 )}
                 {summary.atRisk ? (
-                  <span className="hb-note risk">{summary.week ? "Every day left counts" : "Ends tonight"}</span>
+                  <span className="hb-note risk">
+                    {summary.week ? "Every day left counts" : "Ends tonight"}
+                  </span>
                 ) : !summary.week && !done && !summary.dueToday && nextDueLabel ? (
                   <span className="hb-note">{nextDueLabel}</span>
                 ) : null}
@@ -206,10 +114,12 @@ export function HabitSwipeBar({
           <button
             type="button"
             className={`hb-status ${done ? "done" : ""}`}
-            onClick={fire}
+            onClick={() => fire()}
             disabled={busy}
             aria-pressed={done}
-            aria-label={done ? `${habit.title}: done today. Revoke` : `Mark ${habit.title} done today`}
+            aria-label={
+              done ? `${habit.title}: done today. Revoke` : `Mark ${habit.title} done today`
+            }
           >
             {done ? (
               <>
@@ -222,7 +132,10 @@ export function HabitSwipeBar({
           </button>
         </div>
 
-        <div className="hb-progress" aria-label={pct === null ? "No consistency score yet" : `${pct}% this month`}>
+        <div
+          className="hb-progress"
+          aria-label={pct === null ? "No consistency score yet" : `${pct}% this month`}
+        >
           <div className="hb-track">
             <div className="hb-fill" style={{ "--fill": `${pct ?? 0}%` } as CSSProperties} />
           </div>

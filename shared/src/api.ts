@@ -1,3 +1,4 @@
+import type { LedgerInput, LedgerRow } from './ledger';
 import type { EnvConfig } from './platform';
 import type { RealtimeConfig } from './realtime';
 import type { ReadingSessionRow } from './readingStats';
@@ -383,6 +384,13 @@ export function createApi(
       remove: (id: string) => del(`/tasks/${id}`),
     },
 
+    ledger: {
+      list: () => get<LedgerRow[]>('/ledger'),
+      reminderAction: (id:string,action:'done'|'snooze') => post<{status:'settled'|'snoozed'|'obsolete';repayment_id?:string}>(`/ledger/reminders/${id}/action`,{action}),
+      create: (body: LedgerInput & {id:string}) => post<{id:string}>('/ledger', body),
+      edit: (id:string, body:LedgerInput) => patch<{id:string}>(`/ledger/${id}`,body),
+      remove: (id:string) => del(`/ledger/${id}`),
+    },
     health: {
       records: () => get<HealthRecordRow[]>('/health/records'),
       /** Only `name` and `started_on` are required; medications ride along. */

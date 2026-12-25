@@ -38,7 +38,7 @@ export interface NotifyPayload {
   data?: Record<string, string>;
 }
 
-export interface NotificationJob { id:string; user_id:string; occurrence_key:string; payload:NotifyPayload & {fanOut?:boolean}; category:string; automatic:boolean; status:string; reason?:string; due_at:string; attempts:number; notification_id?:string|null }
+export interface NotificationJob { id:string; user_id:string; occurrence_key:string; payload:NotifyPayload & {fanOut?:boolean}; category:string; automatic:boolean; status:string; reason?:string; due_at:string; attempts:number; notification_id?:string|null; ledger_iou_id?:string|null; ledger_due_on?:string|null; ledger_action?:string|null }
 interface DeviceRow {
   id: string;
   channel_type: 'web_push' | 'fcm' | 'telegram';
@@ -93,6 +93,7 @@ function channelForKind(kind?: string): 'reminders' | 'briefs' {
  * whose buttons work are listed: everything else arrives with none, as before.
  */
 export function pushPresentation(kind?: string | null): { categoryId?: string; subtitle?: string } {
+  if (kind === 'ledger_nudge') return { categoryId: 'ledger', subtitle: 'Ledger' };
   if (kind === 'habit_nudge') return { categoryId: 'habit', subtitle: 'Habit' };
   if (kind === 'reminder') return { categoryId: 'event', subtitle: 'Reminder' };
   return {};
@@ -188,6 +189,14 @@ export class PushService {
           db.from('habit_logs').select('habit_id').eq('habit_id',p.data.habit_id).eq('completed_date',p.data.date).maybeSingle()]);
         if(h.error||l.error)return finish('failed','Could not recheck habit');
         if(!h.data||h.data.archived||l.data)return finish('suppressed','Habit no longer needs a reminder');
+      }
+      if(j.ledger_iou_id){
+        const [e,links]=await Promise.all([
+          db.from('ledger_entries').select('kind,person,status,due_on,amount_paise').eq('user_id',j.user_id).eq('id',j.ledger_iou_id).maybeSingle(),
+          db.from('ledger_entries').select('amount_paise').eq('user_id',j.user_id).eq('iou_id',j.ledger_iou_id).eq('status','confirmed')]);
+        if(e.error||links.error)return finish('failed','Could not recheck ledger IOU');
+        const paid=(links.data??[]).reduce((n,p)=>n+BigInt(p.amount_paise),0n);
+        if(!e.data||j.ledger_action||e.data.status!=='confirmed'||e.data.due_on!==j.ledger_due_on||(p.kind==='ledger_nudge'&&p.body!==Array.from(String(e.data.person)).slice(0,80).join('')+(e.data.kind==='receivable'?' · I’ll get':' · I’ll give'))||paid>=BigInt(e.data.amount_paise))return finish('suppressed','Ledger IOU no longer needs a reminder');
       }
       // Dynamic AI facts are checked by their producer; do not retry them
       // later without re-running the research.

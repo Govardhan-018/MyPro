@@ -16,6 +16,7 @@ import { InterestsModule } from './interests/interests.module';
 import { GmailModule } from './gmail/gmail.module';
 import { SchedulesModule } from './schedules/schedules.module';
 import { SchedulerModule } from './scheduler/scheduler.module';
+import { LedgerModule } from './ledger/ledger.module';
 import { HabitsModule } from './habits/habits.module';
 
 /**
@@ -42,6 +43,7 @@ import { HabitsModule } from './habits/habits.module';
     SchedulesModule,
     SchedulerModule,
     HabitsModule,
+    LedgerModule,
   ],
 })
 export class AppModule {}

@@ -12,10 +12,14 @@ const EVENT = "mypro:preference";
 export interface Preferences {
   /** Show the search bar at the top of the Library. */
   librarySearch: boolean;
+  ledgerHideAmounts: boolean;
+  ledgerQuickKind: "expense" | "receivable" | "payable";
 }
 
 const DEFAULTS: Preferences = {
   librarySearch: true,
+  ledgerHideAmounts: false,
+  ledgerQuickKind: "expense",
 };
 
 const keyOf = (name: keyof Preferences) => `mypro.pref.${name}`;

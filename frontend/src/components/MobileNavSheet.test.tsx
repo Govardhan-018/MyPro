@@ -6,7 +6,7 @@ import { MobileNavSheet } from "./MobileNavSheet";
 import { SWIPE_TABS, swipeTarget, tabAt, windowStartForView } from "../lib/navigationRing";
 import { useTabSwipe } from "../lib/useTabSwipe";
 
-const names = ["Today", "Calendar", "Library", "Habits", "Knowledge", "Health", "Schedules"];
+const names = ["Today", "Calendar", "Library", "Habits", "Knowledge", "Health", "Ledger", "Schedules"];
 const items = [...SWIPE_TABS, "assistant"].map((id) => ({ id, label: id, icon: () => <svg /> }));
 
 function Probe({ initial = "today" }: { initial?: string }) {
@@ -28,7 +28,7 @@ describe("circular navigation window", () => {
   it("moves exactly one slot at an edge through repeated forward and reverse wraps", () => {
     for (const dir of [1, -1] as const) {
       let start = 0, view = "today";
-      for (let i = 0; i < 21; i++) {
+      for (let i = 0; i < SWIPE_TABS.length * 3; i++) {
         view = swipeTarget(view, dir)!;
         const next = windowStartForView(start, view);
         expect([0, dir]).toContain(next - start);
