@@ -1,0 +1,292 @@
+/* First-pass surface treatment: Today, Library and Calendar only.
+   Keep the app's layout, motion, covers and existing colour-mode semantics. */
+.dark-app :is(.dashboard-view, .library-view, .cal-view) {
+  --section-space: 30px;
+  --item-border: rgba(255, 255, 255, 0.09);
+}
+
+/* A section is a heading and content, not another card. */
+.dark-app .dashboard-view :is(.agenda-card, .library-peek),
+.dark-app .library-view :is(.continue-learning-card, .library-rings, .reading-stats, .book-text-search),
+.dark-app .cal-view :is(.cal-month, .cal-day) {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.dark-app .dashboard-view :is(.day-grid, .dashboard-lower),
+.dark-app .library-view .library-groups,
+.dark-app .cal-view .cal-layout {
+  gap: var(--section-space);
+}
+
+.dark-app .dashboard-view .dashboard-lower,
+.dark-app .library-view :is(.library-rings, .reading-stats) {
+  margin-top: var(--section-space);
+}
+
+.dark-app .library-view :is(.library-toolbar, .book-text-search, .library-groups) {
+  margin-bottom: var(--section-space);
+}
+
+.dark-app .dashboard-view .library-peek {
+  min-height: 0;
+}
+
+/* Today: agenda rows use dividers; the standalone book card has an outline. */
+.dark-app .dashboard-view .agenda-list {
+  gap: 0;
+}
+
+.dark-app .dashboard-view .agenda-row {
+  border: 0;
+  background: transparent;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--item-border);
+}
+
+.dark-app .dashboard-view .agenda-row:first-child {
+  padding-top: 0;
+}
+
+.dark-app .dashboard-view .agenda-event {
+  margin-bottom: 0;
+  min-width: 0;
+  padding-inline: 14px 0;
+  border: 0;
+  background: transparent;
+  filter: none;
+  color: #fff;
+}
+
+.dark-app .dashboard-view .agenda-event::before {
+  inset-block: 10px;
+  border-radius: var(--r-full);
+}
+
+.dark-app .dashboard-view .agenda-event :is(strong, svg) {
+  color: #fff;
+}
+
+.dark-app .dashboard-view .agenda-event span {
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.dark-app .dashboard-view .free-time {
+  border-top: 0;
+}
+
+.dark-app .dashboard-view .book-row {
+  border: 1px solid var(--item-border);
+  border-radius: var(--r-lg);
+  padding: 12px;
+  background: transparent;
+}
+
+.dark-app .dashboard-view .book-cover,
+.dark-app .library-view .learning-thumbnail {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  border-radius: var(--r-lg);
+}
+
+.dark-app .dashboard-view .quote-card {
+  border-radius: var(--r-lg);
+}
+
+/* Library: desktop lists use dividers; mobile retains its swipeable shelves. */
+.dark-app .library-view .continue-learning-card .card-heading {
+  padding-right: 0;
+}
+
+.dark-app .library-view .library-result-count {
+  border: 0;
+  padding: 0;
+}
+
+.dark-app .library-view :is(.library-rings-legend li, .reading-stats-tiles li, .reading-stats-paces li) {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  border-inline-start: 1px solid var(--item-border);
+}
+
+.dark-app .library-view .library-rings-icon {
+  background: transparent;
+}
+
+.dark-app .library-view .learning-list {
+  padding-right: 0;
+}
+
+.dark-app .library-view .book-text-result li button {
+  background: transparent;
+  border-color: var(--item-border);
+  border-radius: var(--r-lg);
+}
+
+@media (min-width: 761px) {
+  .dark-app .library-view .learning-row + .learning-row {
+    border-top-color: var(--item-border);
+  }
+}
+
+@media (max-width: 760px) {
+  .dark-app .library-view .learning-row {
+    border: 1px solid var(--item-border);
+    border-radius: var(--r-lg);
+    background: transparent;
+    box-shadow: none;
+  }
+}
+
+/* Calendar: the month has no outer surface. Dates keep outline selection and
+   event dots. The month deck uses the canvas colour only behind moving grids,
+   so overlapping months never show through each other during a swipe. */
+.dark-app .cal-view .cal-deck-card {
+  background: #000;
+}
+
+.dark-app .cal-view .cal-nav {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.dark-app .cal-view .cal-tool:not(.cal-tool-new) {
+  background: transparent;
+  border: 1px solid var(--item-border);
+}
+
+.dark-app .cal-view .cal-cell {
+  border-radius: var(--r-lg);
+  background: transparent;
+}
+
+.dark-app .cal-view .cal-cell.is-today .cal-day-num {
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid currentColor;
+}
+
+.dark-app .cal-view .cal-cell-titles span {
+  background: transparent;
+  border-inline-start: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 0;
+}
+
+.dark-app.color-mode .cal-view .cal-cell-titles span {
+  border-inline-start-color: var(--tone);
+}
+
+.dark-app .cal-view .cal-day-list {
+  gap: 0;
+}
+
+.dark-app .cal-view .cal-item {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--item-border);
+  border-radius: 0;
+}
+
+.dark-app .cal-view .cal-day-empty {
+  border: 1px solid var(--item-border);
+  border-radius: var(--r-lg);
+}
+
+.dark-app .cal-view .cal-action.is-on {
+  color: #fff;
+  background: transparent;
+  border: 1px solid currentColor;
+}
+
+.dark-app.color-mode .cal-view .cal-action.is-on {
+  color: #83d9b0;
+}
+
+/* Inputs are 12px; action buttons are pills. Keep primary fills and sheets. */
+.dark-app :is(.dashboard-view, .library-view, .cal-view) :is(.primary-button, .secondary-button, .icon-button, .filter-button, .filter-chip, .cal-tool, .cal-action, .learning-row-menu > button, .cal-kind-switch button) {
+  border-radius: var(--r-full);
+}
+
+.dark-app :is(.library-view, .cal-view) :is(.library-search, .field-label input, .field-label select, .field-label textarea) {
+  border-radius: var(--r-md);
+}
+
+.dark-app :is(.library-view, .cal-view) :is(.filter-button, .filter-chip, .secondary-button),
+.dark-app .cal-view .cal-badge {
+  background: transparent;
+  border-color: var(--item-border);
+}
+
+.dark-app .library-view .filter-button.is-active,
+.dark-app .library-view .filter-chip:focus-visible {
+  border-color: var(--accent);
+}
+
+.dark-app .library-view .library-rings-switch {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.dark-app .library-view .library-rings-switch button,
+.dark-app .cal-view .cal-kind-switch button,
+.dark-app .library-view .filter-option {
+  border: 1px solid var(--item-border);
+  border-radius: var(--r-full);
+  background: transparent;
+}
+
+.dark-app .library-view .library-rings-switch button.selected,
+.dark-app .cal-view .cal-kind-switch button.selected,
+.dark-app .library-view .filter-option.is-on {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: transparent;
+}
+
+.dark-app .cal-view .cal-kind-switch {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.dark-app .cal-view .cal-action-confirm {
+  background: transparent;
+}
+
+.dark-app .dashboard-view .agenda-row {
+  padding-block-end: 4px;
+  padding-block-start: 4px;
+}
+
+.dark-app .dashboard-view .agenda-time strong {
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .dark-app .dashboard-view .agenda-row {
+    grid-template-columns: 76px minmax(0, 1fr);
+  }
+}
+
+.dark-app .library-view .learning-footer button {
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--item-border);
+  border-radius: var(--r-full);
+}
+
+.dark-app .cal-view .cal-day-head {
+  padding-inline: 0;
+}
+
+.dark-app .cal-view .cal-cell.is-today.is-selected .cal-day-num {
+  border-color: transparent;
+}

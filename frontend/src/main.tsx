@@ -10,6 +10,7 @@ import "./reading-listening.css";
 import "./habits.css";
 import "./health.css";
 import "./styles/experience.css";
+import "./styles/flat-sections.css";
 import { installExperienceMotion } from "./lib/experienceMotion";
 
 // Adapt presentation when running inside the native shell (sets the .in-shell
