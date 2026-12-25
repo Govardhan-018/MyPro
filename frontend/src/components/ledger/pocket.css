@@ -70,12 +70,12 @@
   box-shadow: 0 12px 36px -23px var(--p-hero);
   position: relative;
   overflow: hidden;
-  animation: pocket-in 0.35s both;
+  animation: pocket-in 340ms var(--motion-ease) backwards;
 }
 .pocket-hero:active,
 .pocket-tile:active,
 .pocket-add:active {
-  transform: scale(0.985);
+  scale: 0.98;
 }
 .pocket-hero-top,
 .pocket-hero-bottom,
@@ -137,11 +137,11 @@
   color: var(--p-ink);
   background: var(--p-get);
   min-width: 0;
-  animation: pocket-in 0.36s 0.07s both;
+  animation: pocket-in 340ms var(--motion-ease) 45ms backwards;
 }
 .pocket-tile.give {
   background: var(--p-give);
-  animation-delay: 0.12s;
+  animation-delay: 80ms;
 }
 .pocket-tile-top {
   font-size: 13px;
@@ -175,7 +175,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 2px 0;
-  animation: pocket-in 0.36s 0.18s both;
+  animation: pocket-in 340ms var(--motion-ease) 115ms backwards;
 }
 .pocket-history-link {
   display: inline-flex;
@@ -198,7 +198,7 @@
   color: var(--p-ink);
   border: 0;
   box-shadow: 0 10px 27px -12px var(--p-accent);
-  transition: transform 0.18s;
+  transition: scale var(--motion-press) var(--motion-ease);
 }
 .pocket-add:disabled {
   opacity: 0.45;
@@ -208,7 +208,7 @@
   flex-direction: column;
   gap: 14px;
   transform-origin: top;
-  animation: pocket-expand 0.28s both;
+  animation: pocket-in var(--motion-panel) var(--motion-ease) backwards;
 }
 .pocket-income {
   align-self: flex-end;
@@ -265,11 +265,11 @@
   overflow: hidden;
   isolation: isolate;
   touch-action: pan-y;
-  animation: pocket-in 0.33s var(--ticket-delay, 0ms) both;
+  animation: pocket-in var(--motion-panel) var(--motion-ease) var(--ticket-delay, 0ms) backwards;
   --swipe-p: 0;
 }
-.pocket-ticket-wrap.arriving {
-  animation: pocket-drop 0.42s both;
+.pocket-ticket-wrap.arriving .pocket-ticket-content {
+  animation: pocket-receipt-pop 420ms var(--motion-ease);
 }
 .pocket-ticket-card {
   position: relative;
@@ -277,9 +277,8 @@
   border-radius: 22px;
   background: var(--ticket-paper);
   color: var(--p-ink);
-  transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.2, 1);
+  transition: transform var(--motion-panel) var(--motion-ease);
   touch-action: pan-y;
-  will-change: transform;
 }
 .pocket-ticket-card.dragging {
   transition: none !important;
@@ -350,7 +349,9 @@
   display: block;
   border-radius: 10px;
   background: #29203dcc;
-  transition: width 0.35s ease;
+  width: 100%;
+  transform-origin: left center;
+  transition: transform 360ms var(--motion-ease);
 }
 .pocket-ticket-bottom {
   display: flex;
@@ -537,10 +538,11 @@
   color: var(--p-text);
   overflow: auto;
   overscroll-behavior: contain;
-  animation: pocket-sheet-in 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: pocket-sheet-in var(--motion-panel) var(--motion-ease);
 }
 .pocket-dialog::backdrop {
   background: #0009;
+  animation: pocket-backdrop-in var(--motion-small) ease-out;
 }
 .pocket-dialog-inner {
   padding: 8px 18px max(14px, env(safe-area-inset-bottom));
@@ -875,25 +877,9 @@
     transform: translateY(0);
   }
 }
-@keyframes pocket-expand {
-  from {
-    opacity: 0.65;
-    transform: scale(0.97) translateY(-5px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-@keyframes pocket-drop {
-  from {
-    opacity: 0;
-    transform: translateY(-16px) scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+@keyframes pocket-receipt-pop {
+  0%, 100% { transform: none; }
+  42% { transform: scale(1.025); }
 }
 @keyframes pocket-fly {
   to {
@@ -987,13 +973,8 @@
   flex: none;
   min-height: 30px;
 }
-.pocket-tile.pocket-tile-arriving {
-  animation: pocket-drop 0.42s both;
-}
-@media (prefers-reduced-motion: reduce) {
-  .pocket-tile.pocket-tile-arriving {
-    animation: none !important;
-  }
+.pocket-tile.pocket-tile-arriving strong {
+  animation: pocket-receipt-pop 420ms var(--motion-ease);
 }
 
 .pocket-hero,
@@ -1009,4 +990,217 @@
   .pocket-history .ledger-net {
     view-transition-name: none;
   }
+}
+
+/* Loading placeholders mirror the real dashboard. No amounts are rendered. */
+.pocket-loading {
+  animation: pocket-in var(--motion-small) var(--motion-ease) backwards;
+}
+.pocket-skeleton {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--p-line);
+  background: var(--surface-1);
+}
+.pocket-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 25%, #ffffff09 50%, transparent 75%);
+  transform: translateX(-100%);
+  animation: pocket-shimmer 1.8s ease-in-out infinite;
+}
+.pocket-skeleton-hero {
+  min-height: 214px;
+  border-radius: 27px;
+  padding: 22px;
+  gap: 13px;
+}
+.pocket-skeleton-tile {
+  min-height: 147px;
+  padding: 16px;
+  border-radius: 22px;
+  gap: 12px;
+}
+.pocket-skeleton-tile:nth-child(2)::after {
+  animation-delay: 140ms;
+}
+.pocket-skeleton-top,
+.pocket-skeleton-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pocket-skeleton-footer {
+  margin-top: auto;
+  padding-top: 13px;
+  border-top: 1px dashed var(--p-line);
+}
+.pocket-loading-icon {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  background: var(--surface-3);
+  color: var(--p-accent);
+  animation: pocket-wallet-float 1.8s var(--motion-ease) infinite;
+}
+.pocket-skeleton-direction {
+  color: var(--p-accent);
+  opacity: 0.5;
+}
+.pocket-placeholder {
+  display: block;
+  border-radius: 7px;
+  height: 10px;
+  background: var(--surface-3);
+}
+.pocket-placeholder.label { width: 44%; height: 12px; }
+.pocket-placeholder.amount { width: 64%; height: 38px; margin-block: 8px; }
+.pocket-placeholder.short { width: 46%; }
+.pocket-placeholder.medium { width: 72%; height: 25px; }
+.pocket-placeholder.tiny { width: 30%; }
+.pocket-skeleton-tile > .tiny { margin-top: auto; }
+.pocket-loading-status {
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--text-2);
+  font-size: 14px;
+}
+.pocket-loading-dots {
+  display: inline-flex;
+  gap: 4px;
+  color: var(--p-accent);
+}
+.pocket-loading-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pocket-loading-dot 1.2s ease-in-out infinite;
+}
+.pocket-loading-dots i:nth-child(2) { animation-delay: 120ms; }
+.pocket-loading-dots i:nth-child(3) { animation-delay: 240ms; }
+
+@keyframes pocket-shimmer {
+  0% { transform: translateX(-100%); }
+  75%, 100% { transform: translateX(100%); }
+}
+@keyframes pocket-wallet-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes pocket-loading-dot {
+  0%, 65%, 100% { opacity: 0.4; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-3px); }
+}
+
+/* Independent press scale leaves entrance/swipe transforms untouched. */
+.pocket-hero,
+.pocket-tile,
+.pocket-view .ledger-icon,
+.pocket-view .ledger-row,
+.pocket-view .pocket-history-link,
+.pocket-view .pocket-income,
+.pocket-view .ledger-tabs button,
+.pocket-dialog button {
+  transition: scale var(--motion-press) var(--motion-ease);
+}
+.pocket-view .ledger-icon:active,
+.pocket-view .ledger-row:active,
+.pocket-view .pocket-history-link:active,
+.pocket-view .pocket-income:active,
+.pocket-view .ledger-tabs button:active,
+.pocket-dialog button:active:not(:disabled) {
+  scale: 0.97;
+}
+.pocket-eye-icon {
+  display: grid;
+  place-items: center;
+  animation: pocket-eye-in var(--motion-small) var(--motion-ease);
+}
+.pocket-iou-summary,
+.pocket-empty,
+.ledger-empty,
+.ledger-activity-entry,
+.ledger-reports > section {
+  animation: pocket-in var(--motion-panel) var(--motion-ease) var(--entry-delay, 0ms) backwards;
+}
+.ledger-activity-entry:nth-child(n + 7) {
+  animation: none;
+}
+.pocket-notice {
+  animation: pocket-notice-in var(--motion-panel) var(--motion-ease);
+}
+.pocket-save-spinner {
+  display: inline-block;
+  height: 18px;
+  width: 18px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: pocket-spin 700ms linear infinite;
+}
+@keyframes pocket-eye-in {
+  from { opacity: 0.45; transform: scale(0.8); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes pocket-notice-in {
+  from { opacity: 0; transform: translate(-50%, 10px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+@keyframes pocket-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes pocket-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 420px) {
+  .pocket-skeleton-hero { min-height: 202px; padding: 19px; }
+  .pocket-skeleton-tile { min-height: 139px; padding: 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pocket-skeleton::after,
+  .pocket-dialog::backdrop {
+    animation: none !important;
+  }
+  .pocket-skeleton::after { display: none; }
+  .pocket-view button:active,
+  .pocket-dialog button:active { scale: none; }
+}
+
+.pocket-history .ledger-tabs {
+  position: relative;
+}
+.pocket-history .ledger-tabs button.active {
+  border-color: transparent;
+}
+.pocket-history .ledger-tabs::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: calc((100% - 4px) / 2);
+  height: 2px;
+  background: var(--text-1);
+  pointer-events: none;
+  transition: transform var(--motion-small) var(--motion-ease);
+}
+.pocket-history .ledger-tabs[data-tab="Reports"]::after {
+  transform: translateX(calc(100% + 4px));
+}
+@media (prefers-reduced-motion: reduce) {
+  .pocket-history .ledger-tabs::after { transition: none; }
 }
