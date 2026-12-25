@@ -13,6 +13,7 @@ import {
 } from "../../lib/librarySearch";
 import { loadExtractedText, saveExtractedText } from "../../utils/pdfStorage";
 import type { LibraryItem } from "../../types/library";
+import type { ReadingAnchor } from "../../lib/readingHabit";
 import { BookCover } from "./BookCover";
 
 /** Where a search result opens the reader. */
@@ -20,6 +21,7 @@ export interface ReaderJump {
   page: number;
   paragraph: number;
   query: string;
+  anchor?: ReadingAnchor;
 }
 
 const DEBOUNCE_MS = 300;

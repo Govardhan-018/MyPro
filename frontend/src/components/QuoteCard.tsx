@@ -59,9 +59,10 @@ function draw(): Quote | null {
   return quote;
 }
 
-export function QuoteCard() {
+export function QuoteCard({ savedQuote }: { savedQuote?: Quote } = {}) {
   // Lazy initial state: one draw per mount, stable across re-renders.
-  const [quote] = useState(draw);
+  const [fallback] = useState(draw);
+  const quote = savedQuote ?? fallback;
   if (!quote) return null;
   return (
     <figure
@@ -69,7 +70,7 @@ export function QuoteCard() {
       style={{ background: QUOTE_LOOK.background, ["--quote-accent" as string]: QUOTE_LOOK.accent }}
     >
       <span className="quote-kicker">
-        <QuoteMark size={14} aria-hidden="true" /> TODAY’S QUOTE
+        <QuoteMark size={14} aria-hidden="true" /> {savedQuote ? "FROM YOUR READING" : "TODAY’S QUOTE"}
       </span>
       <blockquote>
         <p>{quote.text}</p>

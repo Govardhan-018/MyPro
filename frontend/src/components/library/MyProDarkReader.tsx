@@ -59,12 +59,19 @@ import {
 } from "../../data/sampleReadingData";
 import { chapterAt, type ReaderAskRequest } from "@mypro/shared";
 import { usePdfText, type PdfDownloadProgress } from "../../lib/usePdfText";
+import { uuid } from "../../lib/outbox";
+import { writeHighlightOffset, removeHighlightOffset } from "../../lib/highlightOffsets";
 import { api, AgentOfflineError, forgetAgentBase } from "../../lib/api";
 import { Markdown } from "../assistant/Markdown";
 import { annotationsToMarkdown, exportFileName } from "../../lib/annotationExport";
 import { inShell } from "../../lib/shell";
 import { pageAtReadingLine } from "./readerNavigation";
 import { usePageSwipe } from "./usePageSwipe";
+import { selectedPassages, highlightSegments, type PassagePart } from "./readerSelection";
+import { activeTick, captureReadingAnchor, countReading, estimatedFinish, readHabit, restoreReadingAnchor, saveReadingAnchor, todayReading, useReadingHabit, type ReadingAnchor } from "../../lib/readingHabit";
+import { ReadingRibbon } from "./ReadingHabitCard";
+import { OriginalPdfPage } from "./OriginalPdfPage";
+import { resolveExperience, resolvePalette, READER_EXPERIENCES, type ReaderExperience, type ReaderPalette } from "./readerAppearance";
 
 interface MyProDarkReaderProps {
   book: LibraryItem;
@@ -93,7 +100,7 @@ interface MyProDarkReaderProps {
    * search result (Phase 14.1). The query carries over into the in-book
    * search so the next match is one key away.
    */
-  openAt?: { page: number; paragraph: number; query?: string } | null;
+  openAt?: { page: number; paragraph: number; query?: string; anchor?: ReadingAnchor } | null;
 }
 
 type AnnFilter = "All" | AnnotationKind | "bookmark";
@@ -236,7 +243,9 @@ interface ReaderPrefs {
   fontSize: number;
   lineSpacing: number;
   readingWidth: number;
-  ruledPage: boolean;
+  experience: ReaderExperience;
+  palette: ReaderPalette;
+  haptics: boolean;
   readingMode: ReadingMode;
   /** The typeface the page is set in (lib/fonts READER_FONTS). */
   readerFont: ReaderFontId;
@@ -250,15 +259,17 @@ interface ReaderPrefs {
  * A laptop is read from further away than a phone, so it starts a size up.
  * Only the default: anything you have set yourself is kept.
  */
-const defaultFontSize = () => (matchesMedia(DESKTOP_QUERY) ? 19 : 17);
+const defaultFontSize = () => 19;
 
 const DEFAULT_PREFS: ReaderPrefs = {
-  theme: 'dark',
-  fontSize: 17,
-  lineSpacing: 1.7,
+  theme: 'original',
+  fontSize: 19,
+  lineSpacing: 1.6,
   readingWidth: 720,
-  ruledPage: false,
-  readingMode: 'continuous',
+  experience: 'auto',
+  palette: 'auto',
+  haptics: true,
+  readingMode: 'paginated',
   readerFont: DEFAULT_READER_FONT,
   spread: true,
   panelPinned: false,
@@ -281,7 +292,9 @@ function readPrefs(): ReaderPrefs {
       // A free range now, not three fixed steps — the slider can land anywhere.
       lineSpacing: clamp(saved.lineSpacing, LINE_MIN, LINE_MAX, DEFAULT_PREFS.lineSpacing),
       readingWidth: oneOf(saved.readingWidth, [640, 720, 800] as const, DEFAULT_PREFS.readingWidth),
-      ruledPage: saved.ruledPage === true,
+      experience: oneOf(saved.experience, ['auto', 'leaf', 'folio', 'river'] as const, DEFAULT_PREFS.experience),
+      palette: oneOf(saved.palette, ['auto', 'dark', 'sepia', 'original'] as const, DEFAULT_PREFS.palette),
+      haptics: saved.haptics !== false,
       readingMode: oneOf(
         saved.readingMode,
         ['paginated', 'continuous'] as const,
@@ -423,7 +436,12 @@ export function MyProDarkReader({
   }, []);
   /** This device's reading preferences, restored from the last session. */
   const [prefs] = useState<ReaderPrefs>(readPrefs);
-  const [theme, setTheme] = useState<ReaderTheme>(prefs.theme);
+  const [experience, setExperience] = useState<ReaderExperience>(prefs.experience);
+  const [sessionHour, setSessionHour] = useState(() => new Date().getHours());
+  const [palette, setPalette] = useState<ReaderPalette>(prefs.palette);
+  const [haptics, setHaptics] = useState(prefs.haptics);
+  const activeExperience = resolveExperience(experience, sessionHour);
+  const theme = resolvePalette(palette, activeExperience);
   const [zoomLevel, setZoomLevel] = useState<number>(100);
   /** A laptop-width window: the panel docks beside the page, focus mode, shortcuts. */
   const isDesktop = useMedia(DESKTOP_QUERY);
@@ -448,9 +466,6 @@ export function MyProDarkReader({
   const [fontSize, setFontSize] = useState<number>(prefs.fontSize);
   const [lineSpacing, setLineSpacing] = useState<number>(prefs.lineSpacing);
   const [readingWidth, setReadingWidth] = useState<number>(prefs.readingWidth);
-  // Optional lined-paper backdrop (Samsung/Apple Notes style), spaced to the
-  // current line height so rules sit behind each line of text.
-  const [ruledPage, setRuledPage] = useState<boolean>(prefs.ruledPage);
   const [readerFont, setReaderFont] = useState<ReaderFontId>(prefs.readerFont);
   // Continuous is the default: one column you scroll top to bottom, pages
   // loading in as you reach them. Paged mode is still a setting.
@@ -465,6 +480,9 @@ export function MyProDarkReader({
   const [focusMode, setFocusMode] = useState(false);
   const [reveal, setReveal] = useState<"top" | "bottom" | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [quietChrome, setQuietChrome] = useState(false);
+  const [turnMotion, setTurnMotion] = useState<1 | -1 | null>(null);
+  const chromeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** What is being typed in the page box, until Enter or blur commits it. */
   const [pageDraft, setPageDraft] = useState<string | null>(null);
   /** First page shown in the thumbnails panel (24 at a time). */
@@ -501,15 +519,15 @@ export function MyProDarkReader({
     });
   }, [book.annotations]);
 
-  // Active text selection → drives the floating contextual toolbar.
+  // Native selection drives the docked contextual toolbar.
   const [selection, setSelection] = useState<{
     text: string;
     page: number;
     paragraph: number;
-    x: number;
-    y: number;
+    parts: PassagePart[];
   } | null>(null);
   const [highlightPicker, setHighlightPicker] = useState(false);
+  const [originalPage, setOriginalPage] = useState<number | null>(null);
   /** The "Ask AI" panel, when open. */
   const [ask, setAsk] = useState<AskState | null>(null);
   /** Ignores an answer that arrives after its panel was closed or re-asked. */
@@ -562,6 +580,21 @@ export function MyProDarkReader({
    * pausing, or scrolling back up, brings it straight back — the same bargain
    * Books and Readwise make, and the reason the page feels taller than it is.
    */
+  const habit = useReadingHabit();
+  const daily = todayReading(habit);
+  const [readingMoment, setReadingMoment] = useState<"goal" | "chapter" | null>(null);
+  const anchorTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const restorePending = useRef(Boolean(openAt?.anchor));
+  const saveAnchor = useRef<() => void>(() => {});
+  saveAnchor.current = () => {
+    if (!hasAttachedPdf || !pagePainted || !canvasRef.current || restorePending.current || pendingJump.current) return;
+    const anchor = captureReadingAnchor(canvasRef.current, readVisiblePage());
+    if (anchor) {
+      const old = readHabit().anchors[book.id ?? book.title];
+      if (!old || old.page !== anchor.page || old.paragraph !== anchor.paragraph || old.offset !== anchor.offset)
+        saveReadingAnchor(book.id ?? book.title, anchor);
+    }
+  };
   const [dockHidden, setDockHidden] = useState(false);
   const lastScrollTop = useRef(0);
   const dockIdle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -573,6 +606,8 @@ export function MyProDarkReader({
    */
   const onCanvasScroll = (event: React.UIEvent<HTMLElement>) => {
     scheduleReadingPage();
+    clearTimeout(anchorTimer.current);
+    anchorTimer.current = setTimeout(() => saveAnchor.current(), 450);
     const top = event.currentTarget.scrollTop;
     const delta = top - lastScrollTop.current;
     lastScrollTop.current = top;
@@ -582,11 +617,72 @@ export function MyProDarkReader({
     dockIdle.current = setTimeout(() => setDockHidden(false), 900);
   };
 
-  useEffect(() => () => clearTimeout(dockIdle.current), []);
+  useEffect(() => () => { clearTimeout(dockIdle.current); clearTimeout(anchorTimer.current); }, []);
 
   const [activeMarker, setActiveMarker] = useState<string | null>(null);
   const [emphasis, setEmphasis] = useState<string | null>(null);
   const [pendingScroll, setPendingScroll] = useState<string | null>(null);
+
+  const busyChrome = Boolean(selection || editor || ask || originalPage !== null || isSidebarOpen || isSettingsOpen || moreOpen || isSearching || activeMarker || shortcutsOpen || focusMode);
+  const activeReading = useRef(false);
+  activeReading.current = isOpen && hasAttachedPdf && pagePainted && !selection && !editor && !ask &&
+    originalPage === null && !isSettingsOpen && !moreOpen && !isSearching && !activeMarker &&
+    !shortcutsOpen && (!isSidebarOpen || isDesktop) && !restorePending.current;
+  useEffect(() => {
+    if (!isOpen || !hasAttachedPdf) return;
+    let last = performance.now(), activity = last, seconds = 0;
+    const interact = () => { activity = performance.now(); };
+    const flush = () => {
+      if (seconds && countReading(seconds)) setReadingMoment("goal");
+      seconds = 0;
+    };
+    const reset = () => { flush(); last = performance.now(); if (!document.hidden) interact(); };
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      seconds += activeTick(now - last, now - activity, !document.hidden && document.hasFocus(), activeReading.current);
+      last = now;
+      if (seconds >= 4) flush();
+    }, 1000);
+    const root = readerContainerRef.current;
+    const events = ["pointerdown", "touchstart", "keydown", "wheel", "scroll"];
+    events.forEach(event => root?.addEventListener(event, interact, { capture: true, passive: true }));
+    window.addEventListener("blur", reset); window.addEventListener("focus", reset);
+    document.addEventListener("visibilitychange", reset);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      clearInterval(timer); flush();
+      events.forEach(event => root?.removeEventListener(event, interact, true));
+      window.removeEventListener("blur", reset); window.removeEventListener("focus", reset);
+      document.removeEventListener("visibilitychange", reset); window.removeEventListener("pagehide", flush);
+    };
+  }, [isOpen, hasAttachedPdf]);
+  useEffect(() => {
+    if (!readingMoment) return;
+    const timer = setTimeout(() => setReadingMoment(null), 12_000);
+    return () => clearTimeout(timer);
+  }, [readingMoment]);
+  const revealChrome = useCallback(() => {
+    setQuietChrome(false);
+    clearTimeout(chromeTimer.current);
+    chromeTimer.current = setTimeout(() => setQuietChrome(true), 5500);
+  }, []);
+  useEffect(() => {
+    clearTimeout(chromeTimer.current);
+    setQuietChrome(false);
+    if (isOpen && pagePainted && !busyChrome) revealChrome();
+    return () => clearTimeout(chromeTimer.current);
+  }, [isOpen, pagePainted, busyChrome, revealChrome]);
+
+  const onCanvasTap = (event: React.MouseEvent<HTMLElement>) => {
+    if (busyChrome || window.getSelection()?.toString() ||
+        (event.target as HTMLElement).closest("button, a, input, select, textarea, mark")) return;
+    if (quietChrome) revealChrome();
+    else {
+      clearTimeout(chromeTimer.current);
+      setQuietChrome(true);
+    }
+  };
+
 
   const [annFilter, setAnnFilter] = useState<AnnFilter>("All");
   const [annSort, setAnnSort] = useState<AnnSort>("page");
@@ -614,24 +710,17 @@ export function MyProDarkReader({
           setSelection(null);
           return;
         }
-        const range = sel.getRangeAt(0);
-        const start =
-          range.startContainer.nodeType === 3
-            ? range.startContainer.parentElement
-            : (range.startContainer as Element);
-        const paraEl = start?.closest<HTMLElement>("[data-para]");
-        if (!paraEl) {
+        const root = canvasRef.current;
+        const parts = root && sel.rangeCount ? selectedPassages(sel.getRangeAt(0), root) : [];
+        if (!parts.length) {
           setSelection(null);
           return;
         }
-        const rect = range.getBoundingClientRect();
-        setHighlightPicker(false);
         setSelection({
-          text,
-          page: Number(paraEl.dataset.page),
-          paragraph: Number(paraEl.dataset.para),
-          x: rect.left + rect.width / 2,
-          y: rect.top,
+          text: parts.map((part) => part.text).join("\n"),
+          page: parts[0].page,
+          paragraph: parts[0].paragraph,
+          parts,
         });
       });
     };
@@ -641,6 +730,8 @@ export function MyProDarkReader({
       cancelAnimationFrame(raf);
     };
   }, [isOpen, editor]);
+
+  useEffect(() => { if (!selection) setHighlightPicker(false); }, [selection]);
 
   // Save the initial position once to start the reading session, then batch
   // page turns and scrolling. The final snapshot is flushed before the parent
@@ -653,6 +744,7 @@ export function MyProDarkReader({
       clearTimeout(saveTimer.current);
       if (!isOpen || !pagePainted) return;
       const page = readVisiblePage();
+      saveAnchor.current();
       const last = lastSaved.current;
       if (last?.page === page && last.total === totalPages &&
           last.bookmarks === bookmarks && last.annotations === annotations) return;
@@ -760,8 +852,8 @@ export function MyProDarkReader({
   // A real blank page is displayable once the text pass has finished; an
   // empty placeholder during extraction/OCR is not yet the rendered page.
   const pageReady = !hasAttachedPdf || Boolean(firstPage &&
-    (firstPage.blocks?.length || firstPage.paragraphs.length || pdfStatus === "ready") &&
-    pdfStatus !== "scanned" && pdfStatus !== "error");
+    (firstPage.blocks?.length || firstPage.paragraphs.length || pdfStatus === "ready" || pdfStatus === "scanned") &&
+    pdfStatus !== "error");
   useLayoutEffect(() => {
     if (pagePainted || !isOpen || !pageReady) return;
     let firstFrame = 0;
@@ -781,11 +873,8 @@ export function MyProDarkReader({
 
   useEffect(() => {
     if (pagePainted || !hasAttachedPdf || !pdfText) return;
-    if (pdfStatus !== "error" && pdfStatus !== "scanned" && pdfStatus !== "unavailable") return;
-    const message =
-      pdfStatus === "scanned"
-        ? "This PDF has no readable text."
-        : pdfText.error || "The book could not be opened on this device.";
+    if (pdfStatus !== "error" && pdfStatus !== "unavailable") return;
+    const message = pdfText.error || "The book could not be opened on this device.";
     onLoadError?.(message);
   }, [hasAttachedPdf, onLoadError, pagePainted, pdfStatus, pdfText]);
 
@@ -824,6 +913,15 @@ export function MyProDarkReader({
   );
   const currentChapter = useMemo(() => chapterForPage(currentPage), [currentPage, chapterForPage]);
   const currentChapterId = chapterAt(tocEntries, currentPage)?.id;
+  const previousChapter = useRef<{ id?: string; page: number } | null>(null);
+  useEffect(() => {
+    if (!pagePainted || !currentChapterId || !hasAttachedPdf || restorePending.current) return;
+    const last = previousChapter.current;
+    // A sequential turn across a real chapter boundary, not a TOC/search jump.
+    if (last?.id && last.id !== currentChapterId && currentPage > last.page && currentPage - last.page <= pageStep)
+      setReadingMoment("chapter");
+    previousChapter.current = { id: currentChapterId, page: currentPage };
+  }, [currentChapterId, currentPage, pagePainted, pageStep, hasAttachedPdf]);
   const currentTocRow = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (isSidebarOpen && sidebarTab === "toc") {
@@ -875,12 +973,24 @@ export function MyProDarkReader({
     if (mode === readingMode) return;
     const page = readVisiblePage();
     updatePage(page);
+    const root = canvasRef.current;
+    const sheet = root?.querySelector<HTMLElement>(`[data-sheet-page="${page}"]`);
+    const readingLine = (root?.getBoundingClientRect().top ?? 0) + 30;
+    const paragraph = [...(sheet?.querySelectorAll<HTMLElement>("[data-para]") ?? [])].find((p) => p.getBoundingClientRect().bottom >= readingLine);
     pendingJump.current = true;
     pendingPrepend.current = null;
     setFlowStart(page);
     setFlowEnd(page + 3);
     setReadingMode(mode);
+    if (paragraph && Number(paragraph.dataset.para) > 0) setPendingScroll(`${page}|${paragraph.dataset.para}|`);
     setDockHidden(false);
+  };
+
+  const chooseExperience = (next: ReaderExperience) => {
+    setSessionHour(new Date().getHours());
+    setExperience(next);
+    if (next === "river") switchReadingMode("continuous");
+    else switchReadingMode("paginated");
   };
 
   /** Prepend while holding the currently visible place. */
@@ -916,13 +1026,15 @@ export function MyProDarkReader({
       fontSize,
       lineSpacing,
       readingWidth,
-      ruledPage,
+      experience,
+      palette,
+      haptics,
       readingMode,
       readerFont,
       spread,
       panelPinned,
     });
-  }, [theme, fontSize, lineSpacing, readingWidth, ruledPage, readingMode, readerFont, spread, panelPinned]);
+  }, [theme, fontSize, lineSpacing, readingWidth, experience, palette, haptics, readingMode, readerFont, spread, panelPinned]);
 
   // Only a laptop remembers the panel: on a phone it covers the page, so it
   // must never come back open on its own.
@@ -1023,12 +1135,13 @@ export function MyProDarkReader({
   ) => {
     annotationsTouched.current = true;
     const ann: Annotation = {
-      id: `ann-${Date.now()}`,
+      id: uuid(),
       color: ANNOTATION_META[partial.kind].color,
       chapter: chapterForPage(partial.page),
-      createdAt: "Just now",
+      createdAt: new Date().toISOString(),
       ...partial,
     };
+    if (ann.kind === "highlight") writeHighlightOffset(ann.id, ann.anchorStart);
     setAnnotations((cur) => [ann, ...cur]);
     return ann;
   };
@@ -1041,6 +1154,7 @@ export function MyProDarkReader({
   const deleteAnnotation = (id: string) => {
     annotationsTouched.current = true;
     removedAnnotationIds.current.add(id);
+    removeHighlightOffset(id);
     setAnnotations((cur) => cur.filter((a) => a.id !== id));
     if (activeMarker === id) setActiveMarker(null);
     triggerToast("Annotation deleted");
@@ -1101,13 +1215,16 @@ export function MyProDarkReader({
 
   const applyHighlight = (color: AnnotationColor) => {
     if (!selection) return;
-    createAnnotation({
-      kind: "highlight",
-      page: selection.page,
-      paragraph: selection.paragraph,
-      anchorText: selection.text,
-      color,
-    });
+    for (const part of selection.parts) {
+      createAnnotation({
+        kind: "highlight",
+        page: part.page,
+        paragraph: part.paragraph,
+        anchorText: part.text,
+        anchorStart: part.start,
+        color,
+      });
+    }
     triggerToast("Passage highlighted");
     setSelection(null);
     setHighlightPicker(false);
@@ -1256,7 +1373,14 @@ export function MyProDarkReader({
     // paragraph a few times before giving up rather than once at 120ms.
     const run = () => {
       const el = paraRefs.current.get(`${page}-${para}`);
-      if (el) {
+      const anchor = resumeAnchor.current;
+      if (anchor && canvasRef.current && restoreReadingAnchor(canvasRef.current, anchor)) {
+        resumeAnchor.current = null;
+        restorePending.current = false;
+        setPendingScroll(null);
+        return;
+      }
+      if (el && !anchor) {
         el.scrollIntoView({ behavior: reducedMotion ? "instant" : "smooth", block: "center" });
         setEmphasis(`${page}-${para}`);
         setTimeout(() => setEmphasis(null), 1700);
@@ -1264,6 +1388,11 @@ export function MyProDarkReader({
         attempts += 1;
         timer = window.setTimeout(run, 120);
         return;
+      }
+      if (anchor) {
+        resumeAnchor.current = null;
+        restorePending.current = false;
+        if (el) el.scrollIntoView?.({ block: "center" });
       }
       // A search jump carries no annotation id; don't clear the current one.
       if (id) setActiveMarker(id);
@@ -1337,6 +1466,7 @@ export function MyProDarkReader({
    * Waits for that page's text (cached, so it is quick), then scrolls to the
    * paragraph and leaves the query in the in-book search. */
   const openAtDone = useRef(false);
+  const resumeAnchor = useRef(openAt?.anchor ?? null);
   useEffect(() => {
     if (!openAt || openAtDone.current || !isOpen || !pdfText) return;
     const extracted = pdfText.page(openAt.page);
@@ -1380,18 +1510,26 @@ export function MyProDarkReader({
     setPendingScroll(`${hit.page}|${hit.paragraph}|`);
   };
 
+  const pageHaptic = () => {
+    if (!haptics || reducedMotion) return;
+    try { navigator.vibrate?.(8); } catch { /* no supported actuator */ }
+  };
   /** Turn by one page, or by a whole spread when two are showing. */
   const swipe = usePageSwipe(
     readingMode === "paginated" && pagePainted && !isSidebarOpen && !selection &&
-      !editor && !highlightPicker && !isSettingsOpen && !moreOpen && !isSearching && !ask,
+      !editor && !highlightPicker && !isSettingsOpen && !moreOpen && !isSearching && !ask && originalPage === null,
     reducedMotion, currentPage, totalPages,
-    (direction) => flowTo(currentPageRef.current + direction),
+    (direction) => { setTurnMotion(null); pageHaptic(); flowTo(currentPageRef.current + direction); },
   );
   const turnPage = (direction: 1 | -1) => {
     swipe.cancel();
     const page = readVisiblePage();
     const target = Math.min(totalPages, Math.max(1, page + direction * pageStep));
-    if (target !== page) flowTo(target);
+    if (target !== page) {
+      setTurnMotion(readingMode === "paginated" ? direction : null);
+      pageHaptic();
+      flowTo(target);
+    }
   };
   const atFirstPage = currentPage <= 1;
   const atLastPage = currentPage + pageStep > totalPages;
@@ -1437,6 +1575,8 @@ export function MyProDarkReader({
    * ---------------------------------------------------------------------- */
   const keyHandler = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandler.current = (e: KeyboardEvent) => {
+    if (originalPage !== null) { if (e.key === "Escape") setOriginalPage(null); return; }
+    if (e.key === "Tab" && !busyChrome) revealChrome();
     const target = e.target as HTMLElement | null;
     const typing =
       target instanceof HTMLInputElement ||
@@ -1456,6 +1596,7 @@ export function MyProDarkReader({
       return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (selection && ["ArrowLeft", "ArrowRight", "PageUp", "PageDown"].includes(e.key)) return;
 
     // `setCurrentPage` alone only moved the label in continuous mode — and
     // the scroll observer then put it straight back. `flowTo` (via
@@ -1514,7 +1655,7 @@ export function MyProDarkReader({
         else if (isSettingsOpen) setIsSettingsOpen(false);
         else if (isSearching) setIsSearching(false);
         else if (activeMarker) setActiveMarker(null);
-        else if (selection) setSelection(null);
+        else if (selection) { setSelection(null); window.getSelection()?.removeAllRanges(); }
         else if (focusMode) setFocusMode(false);
         else if (isNarrow() && isSidebarOpen) setIsSidebarOpen(false);
         return;
@@ -1561,26 +1702,7 @@ export function MyProDarkReader({
       }
       return text;
     }
-    // Build non-overlapping segments for each highlight found.
-    const segments: { text: string; color?: AnnotationColor }[] = [{ text }];
-    for (const hl of hls) {
-      for (let i = 0; i < segments.length; i++) {
-        const seg = segments[i];
-        if (seg.color) continue;
-        const idx = seg.text.indexOf(hl.anchorText);
-        if (idx === -1) continue;
-        const before = seg.text.slice(0, idx);
-        const match = seg.text.slice(idx, idx + hl.anchorText.length);
-        const after = seg.text.slice(idx + hl.anchorText.length);
-        const replacement = [
-          ...(before ? [{ text: before }] : []),
-          { text: match, color: hl.color },
-          ...(after ? [{ text: after }] : []),
-        ];
-        segments.splice(i, 1, ...replacement);
-        break;
-      }
-    }
+    const segments = highlightSegments(text, hls);
     return segments.map((seg, i) =>
       seg.color ? (
         <mark key={i} className={`reader-highlight hl-${seg.color}`}>
@@ -1727,6 +1849,13 @@ const key = `${page}-${idx}`;
             {content.partTitle || (hasAttachedPdf ? "" : "Part III: Crafting")}
           </span>
           <span className="sheet-page-marker">{page}</span>
+          {!preview && hasAttachedPdf && (
+            <button type="button" className="reader-original-link" onClick={() => {
+              window.getSelection()?.removeAllRanges();
+              setSelection(null);
+              setOriginalPage(page);
+            }}>Original page</button>
+          )}
         </div>
 
         {showHeading && (
@@ -1802,7 +1931,6 @@ const key = `${page}-${idx}`;
         )}
 
         <div className="sheet-bottom-meta">
-          <span>MyPro Reading Environment</span>
           <span>Page {page} of {totalPages}</span>
         </div>
       </article>
@@ -1838,11 +1966,13 @@ const key = `${page}-${idx}`;
     spreadActive, readingWidth, sheetFontSize, lineSpacing, readerFont, annotations, activeMarker, emphasis, pdfStatus, book.title]);
   if (!isOpen) return null;
 
+  const finishDate = timeLeft ? estimatedFinish(timeLeft.book, habit.goal, daily.seconds / 60) : null;
+  const momentHighlight = [...annotations].reverse().find(a => a.kind === "highlight" && a.anchorText.trim());
   return (
     <div
       ref={readerContainerRef}
       data-no-tab-swipe
-      className={`mypro-dark-reader ${theme}-theme ${colorMode ? "color-mode" : ""} mode-${readingMode} ${ruledPage ? "ruled" : ""} width-${widthPreset(readingWidth).id} ${
+      className={`mypro-dark-reader ${theme}-theme experience-${activeExperience} ${quietChrome && !busyChrome ? "quiet-chrome" : ""} ${colorMode ? "color-mode" : ""} mode-${readingMode} width-${widthPreset(readingWidth).id} ${
         isSidebarOpen ? "panel-open" : ""
       } ${spreadActive ? "spread-on" : ""} ${focusMode ? "focus-mode" : ""} ${
         reveal ? `reveal-${reveal}` : ""
@@ -1855,6 +1985,14 @@ const key = `${page}-${idx}`;
         <span style={{ transform: `scaleX(${progressPercent / 100})` }} />
       </div>
 
+      {hasAttachedPdf && <div className="reader-habit-ribbon" role="progressbar" aria-label="Daily reading goal" aria-valuemin={0} aria-valuemax={daily.goal * 60} aria-valuenow={Math.min(daily.goal * 60, Math.round(daily.seconds))} title={`${Math.floor(daily.seconds / 60)} of ${daily.goal} minutes today`}>
+        <ReadingRibbon progress={daily.seconds / (daily.goal * 60)} />
+      </div>}
+      {readingMoment && <aside className="reader-reading-moment" role="status">
+        <button type="button" aria-label="Dismiss reading moment" onClick={() => setReadingMoment(null)}><X size={16} /></button>
+        <strong>{readingMoment === "goal" ? "Today's reading goal is complete." : "A chapter finished."}</strong>
+        {momentHighlight && <blockquote>{momentHighlight.anchorText}</blockquote>}
+      </aside>}
       {/* ================= TOP TOOLBAR ================= */}
       <header className="reader-top-toolbar">
         <div className="toolbar-left">
@@ -1863,7 +2001,7 @@ const key = `${page}-${idx}`;
             <span>Library</span>
           </button>
           <div className="reader-title-group">
-            <span className="reader-book-title">{book.title}</span>
+            <span className="reader-book-title" title={book.title}>{book.title}</span>
             <span className="reader-crumb-separator">/</span>
             <span className="reader-chapter-title">{currentChapter}</span>
           </div>
@@ -2016,8 +2154,20 @@ const key = `${page}-${idx}`;
                   <div className="settings-menu-header">
                   <span className="section-kicker">READING ENVIRONMENT</span>
                   <h4>Display & Theme</h4>
+                  {hasAttachedPdf && timeLeft && <p className="reader-finish-estimate">{formatMinutes(timeLeft.chapter)} left in chapter · Estimated finish {finishDate?.toLocaleDateString(undefined, { month: "short", day: "numeric" })} at {habit.goal} min/day</p>}
                 </div>
 
+                <div className="setting-section">
+                  <span className="setting-label">READING EXPERIENCE</span>
+                  <div className="reader-experience-options" role="radiogroup" aria-label="Reading experience">
+                    {READER_EXPERIENCES.map(option => (
+                      <button key={option.id} type="button" role="radio" aria-checked={experience === option.id}
+                        className={experience === option.id ? "active" : ""} onClick={() => chooseExperience(option.id)}>
+                        <strong>{option.label}</strong><small>{option.hint}</small>
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="setting-section">
                   <span className="setting-label">READING MODE</span>
                   <div className="reader-segmented">
@@ -2057,12 +2207,16 @@ const key = `${page}-${idx}`;
                 <div className="setting-section">
                   <span className="setting-label">BACKGROUND THEME</span>
                   <div className="theme-toggle-row">
+                    <button type="button" className={`theme-option ${palette === "auto" ? "active" : ""}`} onClick={() => setPalette("auto")} aria-pressed={palette === "auto"}>
+                      <div className="theme-swatch adaptive" /><span>Auto</span>
+                    </button>
                     {(["dark", "sepia", "original"] as ReaderTheme[]).map((t) => (
                       <button
                         key={t}
                         type="button"
-                        className={`theme-option ${t}-btn ${theme === t ? "active" : ""}`}
-                        onClick={() => setTheme(t)}
+                        className={`theme-option ${t}-btn ${palette === t ? "active" : ""}`}
+                        aria-pressed={palette === t}
+                        onClick={() => setPalette(t)}
                       >
                         <div className={`theme-swatch ${t}`} />
                         <span>{t === "dark" ? "Dark" : t === "sepia" ? "Sepia" : "Paper"}</span>
@@ -2148,14 +2302,13 @@ const key = `${page}-${idx}`;
                 <div className="setting-section">
                   <button
                     type="button"
-                    className={`reader-toggle-row ${ruledPage ? "on" : ""}`}
+                    className={`reader-toggle-row ${haptics ? "on" : ""}`}
                     role="switch"
-                    aria-checked={ruledPage}
-                    onClick={() => setRuledPage((v) => !v)}
+                    aria-checked={haptics}
+                    onClick={() => setHaptics((v) => !v)}
                   >
                     <span className="reader-toggle-text">
-                      <AlignJustify size={14} />
-                      Ruled page
+                      Light page-turn haptics
                     </span>
                     <span className="reader-toggle-switch" aria-hidden="true" />
                   </button>
@@ -2493,7 +2646,7 @@ const key = `${page}-${idx}`;
         </aside>
 
         {/* ================= MAIN READING CANVAS ================= */}
-        <main className="reader-main-canvas" ref={canvasRef} onScroll={onCanvasScroll}>
+        <main className="reader-main-canvas" ref={canvasRef} onScroll={onCanvasScroll} onClick={onCanvasTap}>
           {readingMode === "paginated" && (
             <button
               type="button"
@@ -2509,7 +2662,8 @@ const key = `${page}-${idx}`;
           <div
             ref={swipe.ref}
             {...(readingMode === "paginated" ? swipe.handlers : {})}
-            className={`reader-page-wrapper ${readingMode} ${spreadActive ? "spread" : ""}`}
+            onAnimationEnd={(event) => { if (event.animationName === "adaptive-turn" || event.animationName === "adaptive-folio-turn") setTurnMotion(null); }}
+            className={`reader-page-wrapper ${readingMode} ${spreadActive ? "spread" : ""} ${turnMotion === 1 ? "reader-turn-next" : turnMotion === -1 ? "reader-turn-prev" : ""}`}
             style={{
               // A spread is two columns of the chosen measure and the spine.
               maxWidth: spreadActive
@@ -2560,7 +2714,7 @@ const key = `${page}-${idx}`;
       </div>
 
       {/* ================= BOTTOM DOCK ================= */}
-      <footer className={`reader-bottom-dock glass-card ${dockHidden ? "dock-hidden" : ""}`}>
+      <footer hidden={!!selection && !editor} className={`reader-bottom-dock glass-card ${dockHidden ? "dock-hidden" : ""}`}>
         <div className="dock-left">
           <button type="button" className="dock-icon-btn" onClick={() => turnPage(-1)} disabled={atFirstPage} title="Previous page ( ← )">
             <ChevronLeft size={18} />
@@ -2614,7 +2768,7 @@ const key = `${page}-${idx}`;
           {timeLeft && (
             <span
               className="dock-time-left"
-              title={`About ${formatMinutes(timeLeft.book)} left in the book, at ${READING_WPM} words a minute`}
+              title={`About ${formatMinutes(timeLeft.book)} left at ${READING_WPM} words/min. Estimated finish: ${finishDate?.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`}
             >
               <Clock size={13} aria-hidden="true" />
               {formatMinutes(timeLeft.chapter)} left in chapter
@@ -2636,15 +2790,15 @@ const key = `${page}-${idx}`;
       {/* ================= FLOATING SELECTION TOOLBAR ================= */}
       {selection && !editor && (
         <div
-          className="selection-toolbar"
-          style={{
-            left: Math.min(Math.max(selection.x, 150), window.innerWidth - 150),
-            top: Math.max(selection.y - 14, 60),
-          }}
+          className="selection-toolbar reader-bottom-dock reader-selection-dock glass-card"
+          role="toolbar"
+          aria-label="Selected passage actions"
+          onPointerDown={(e) => e.preventDefault()}
           onMouseDown={(e) => e.preventDefault()}
         >
           {highlightPicker ? (
             <div className="selection-highlight-colors">
+              <button type="button" className="reader-selection-back" onClick={() => setHighlightPicker(false)} aria-label="Back to selection actions"><ArrowLeft size={16} /></button>
               {HIGHLIGHT_COLORS.map((color) => (
                 <button
                   key={color}
@@ -2656,7 +2810,7 @@ const key = `${page}-${idx}`;
             </div>
           ) : (
             <>
-              <button onClick={() => setHighlightPicker(true)} title="Highlight">
+              <button onClick={() => setHighlightPicker(true)} title="Highlight" aria-label="Highlight">
                 <Highlighter size={15} />
                 <span>Highlight</span>
               </button>
@@ -2683,6 +2837,10 @@ const key = `${page}-${idx}`;
             </>
           )}
         </div>
+      )}
+
+      {originalPage !== null && (
+        <OriginalPdfPage page={originalPage} source={pdfText} onClose={() => setOriginalPage(null)} />
       )}
 
       {/* ================= ANNOTATION EDITOR ================= */}

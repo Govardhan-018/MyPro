@@ -35,6 +35,8 @@ export type Annotation = {
   page: number;
   paragraph: number;
   anchorText: string;
+  /** Optional device-local text offset, for identical repeated passages. */
+  anchorStart?: number;
   title?: string;
   body?: string;
   color?: AnnotationColor;

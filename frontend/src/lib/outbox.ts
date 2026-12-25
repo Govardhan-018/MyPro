@@ -24,7 +24,7 @@ import { isApiConfigured } from './env';
 export type OutboxOp =
   | { id: string; kind: 'library.patch'; itemId: string; body: Record<string, unknown>; at: string }
   | { id: string; kind: 'annotation.create'; itemId: string; body: Record<string, unknown> & { id: string }; at: string }
-  | { id: string; kind: 'annotation.update'; itemId: string; annotationId: string; body: { body: string }; at: string }
+  | { id: string; kind: 'annotation.update'; itemId: string; annotationId: string; body: { body: string; title?: string; color?: string; tags?: string[] }; at: string }
   | { id: string; kind: 'annotation.delete'; annotationId: string; itemId?: string; at: string }
   | { id: string; kind: 'bookmark.create'; itemId: string; body: { id: string; page: number; title?: string }; at: string }
   | { id: string; kind: 'bookmark.delete'; bookmarkId: string; at: string }

@@ -133,8 +133,10 @@ describe('ocrParagraphs', () => {
     ]);
   });
 
-  it('stitches a hyphenated word across a line break', () => {
-    expect(ocrParagraphs('recog-\nnition is hard')).toEqual(['recognition is hard']);
+  it('preserves a printed hyphen without inventing a word', () => {
+    expect(ocrParagraphs('recog-\nnition is hard')).toEqual(['recog-nition is hard']);
+    expect(ocrParagraphs('well-\nknown')).toEqual(['well-known']);
+    expect(ocrParagraphs('recog\u00ad\nnition is hard')).toEqual(['recognition is hard']);
   });
 
   it('joins non-hyphenated lines in a block with a single space', () => {
@@ -145,9 +147,8 @@ describe('ocrParagraphs', () => {
     expect(ocrParagraphs('a   b\t c')).toEqual(['a b c']);
   });
 
-  it('drops single stray characters as recognition noise', () => {
-    // "x" alone is noise; the real line survives.
-    expect(ocrParagraphs('x\n\nreal line')).toEqual(['real line']);
+  it('does not discard potentially meaningful single characters', () => {
+    expect(ocrParagraphs('x\n\nreal line')).toEqual(['x', 'real line']);
   });
 
   it('handles CRLF line endings', () => {
@@ -186,12 +187,13 @@ describe('groupParagraphs', () => {
     ]);
   });
 
-  it('stitches a hyphenated word within a paragraph', () => {
+  it('retains visible hyphens and joins explicit soft hyphens', () => {
     const items = page(() => [
       line('an exam-', { gap: 14 }),
       line('ple of stitching'),
     ]);
-    expect(groupParagraphs(items)).toEqual(['an example of stitching']);
+    expect(groupParagraphs(items)).toEqual(['an exam-ple of stitching']);
+    expect(groupParagraphs(page(() => [line('an exam\u00ad', { gap: 14 }), line('ple of stitching')]))).toEqual(['an example of stitching']);
   });
 
   it('drops a page number at the top of the page', () => {
@@ -228,5 +230,66 @@ describe('groupBlocks', () => {
       { kind: 'paragraph', text: 'Body under the subsection here.' },
       { kind: 'caption', text: 'Figure 1: a caption.' },
     ]);
+  });
+});
+
+describe("faithful reflow and source inspection", () => {
+  it("does not guess punctuation, OCR spellings, or compound words", () => {
+    const items = page(() => [
+      line("Chi.na, surefoobed, well-", { gap: 14 }),
+      line("known words remain as printed.", { gap: 14 }),
+      line("A dis agree-"),
+      line("ment is not silently corrected."),
+    ]);
+    expect(groupBlocks(items).map(b => b.text).join(" ")).toContain("Chi.na, surefoobed, well-known");
+    expect(groupBlocks(items).map(b => b.text).join(" ")).toContain("dis agree-ment");
+  });
+  it("uses a fresh baseline even when some PDF EOL flags are missing", () => {
+    const items = page(() => [line("Beginning a paragraph", { gap: 14 }), line("and finishing it.")]);
+    items[0].eol = false;
+    expect(groupParagraphs(items)).toEqual(["Beginning a paragraph and finishing it."]);
+  });
+  it("can inspect the original page of an already cached book without rewriting the cache", async () => {
+    const old = emptyDoc(1);
+    old.pages["1"] = { page: 1, paragraphs: ["Previously stored text"] };
+    delete old.extractionRevision;
+    const save = vi.fn();
+    const close = vi.fn();
+    const renderPage = vi.fn(async () => ({ page: 1, bytes: new ArrayBuffer(4), mimeType: "image/png", width: 10, height: 20 }));
+    const source = createPdfTextSource({
+      key: "original-page", store: { load: async () => old, save },
+      bytes: async () => new ArrayBuffer(1),
+      engine: { open: async () => ({ pageCount: 1, textItems: async () => page(() => [line("Fresh literal text")]), renderPage, close }) },
+    });
+    await vi.waitFor(() => expect(source.status).toBe("ready"));
+    expect(await source.originalPage?.(1)).toMatchObject({ page: 1, width: 10 });
+    expect((await source.inspectPage?.(1))?.raw).toBe("Fresh literal text\n");
+    expect(source.page(1)?.paragraphs).toEqual(["Previously stored text"]);
+    expect(save).not.toHaveBeenCalled();
+    source.dispose();
+    await vi.waitFor(() => expect(close).toHaveBeenCalled());
+  });
+});
+
+describe("conservative extraction revision 3", () => {
+  it("separates two aligned prose columns rather than interleaving their lines", () => {
+    const items = [0,1,2].flatMap(i => [
+      {text: `Left column line ${i}.`, x: 40, y: 700-i*16, width: 180, height: 10, eol: false},
+      {text: " ", x: 220, y: 700-i*16, width: 50, height: 0},
+      {text: `Right column line ${i}.`, x: 270, y: 700-i*16, width: 180, height: 10, eol: true},
+    ]);
+    const text = groupBlocks(items).map(b => b.text).join(" ");
+    expect(text).toBe("Left column line 0. Left column line 1. Left column line 2. Right column line 0. Right column line 1. Right column line 2.");
+  });
+  it("preserves literal punctuation, Kannada, emoji and markup-like text", () => {
+    const text = "Chi.na surefoobed ಕನ್ನಡ 🙂 <script>alert(1)</script>";
+    expect(groupBlocks(page(() => [line(text)]))[0].text).toBe(text);
+  });
+  it("does not delete repeated body text on adjacent pages", async () => {
+    const source = createPdfTextSource({key:"repeated", bytes: async () => new ArrayBuffer(1),
+      engine:{open: async () => ({pageCount:2, textItems: async () => page(() => [line("Repeated words are actual content.")])})}});
+    try {
+      await vi.waitFor(() => expect(source.page(2)?.paragraphs).toEqual(["Repeated words are actual content."]));
+    } finally { source.dispose(); }
   });
 });

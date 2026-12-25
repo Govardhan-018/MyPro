@@ -97,11 +97,16 @@ export interface PdfTextDoc {
   /** This document was read by text recognition (Phase 10.4). */
   ocr?: boolean;
   fileName?: string;
+  /** Version of the deterministic reflow rules, separate from the JSON schema. */
+  extractionRevision?: number;
 }
+
+export const PDF_EXTRACTION_REVISION = 3;
 
 export function emptyDoc(pageCount: number, fileName?: string): PdfTextDoc {
   return {
     version: 1,
+    extractionRevision: PDF_EXTRACTION_REVISION,
     pageCount,
     pages: {},
     toc: [],
@@ -135,8 +140,12 @@ export interface PdfTextItem {
   height: number;
   /** The engine knows this run ends its line (pdfjs: `hasEOL`). */
   eol?: boolean;
+  /** Engine-reported writing direction, when available. */
+  dir?: string;
   /** The font this run is set in — "...Bold" is how weight is detectable. */
   font?: string;
+  /** Logical tag group, only supplied by an engine when every run is mapped. */
+  logicalGroup?: number;
 }
 
 export interface PdfOutlineNode {
@@ -216,6 +225,7 @@ interface Line {
   height: number;
   width: number;
   font?: string;
+  rtl?: boolean;
 }
 
 const median = (values: number[]): number => {
@@ -223,6 +233,15 @@ const median = (values: number[]): number => {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)];
 };
+
+/** Join a wrapped line without guessing spelling. Explicit discretionary soft
+ * hyphens may be removed; visible hyphens are retained (a compound may really
+ * contain that hyphen). No dictionary, AI or punctuation substitutions. */
+function joinWrapped(previous: string, next: string): string {
+  if (previous.endsWith("\u00ad")) return previous.slice(0, -1) + next;
+  if (/[\p{L}][-\u2010]$/u.test(previous) && /^\p{L}/u.test(next)) return previous + next;
+  return previous + " " + next;
+}
 
 /** Collapse runs into lines, using the engine's EOL flags when it has them. */
 function toLines(items: PdfTextItem[]): Line[] {
@@ -235,12 +254,11 @@ function toLines(items: PdfTextItem[]): Line[] {
   const flush = () => {
     if (!buffer.length) return;
     const first = buffer[0];
-    const last = buffer[buffer.length - 1];
     let text = '';
     buffer.forEach((item, index) => {
       if (index > 0) {
         const previous = buffer[index - 1];
-        const gap = item.x - (previous.x + previous.width);
+        const gap = item.dir === "rtl" ? previous.x - (item.x + item.width) : item.x - (previous.x + previous.width);
         const needsSpace =
           gap > Math.max(1, previous.height * 0.2) &&
           !/\s$/.test(text) &&
@@ -254,16 +272,20 @@ function toLines(items: PdfTextItem[]): Line[] {
       lines.push({
         text,
         y: first.y,
-        x: first.x,
+        x: Math.min(...buffer.map(item => item.x)),
         height: median(buffer.map((item) => item.height)) || first.height,
-        width: last.x + last.width - first.x,
+        width: Math.max(...buffer.map(item => item.x + item.width)) - Math.min(...buffer.map(item => item.x)),
         font: first.font,
+        rtl: buffer.some(item => item.dir === "rtl"),
       });
     }
     buffer = [];
   };
 
-  if (hasEol) {
+  const tagged = usable.some(item => item.logicalGroup !== undefined);
+  const separate = (a: PdfTextItem, b: PdfTextItem) => a.logicalGroup !== b.logicalGroup ||
+    (b.dir !== "rtl" && b.x - (a.x + a.width) > 3.5 * Math.max(a.height, b.height));
+  if (hasEol || tagged) {
     for (const item of usable) {
       // pdfjs emits a zero-size, empty item carrying the EOL flag, positioned
       // on the *next* line. Joining it would give the line a width of zero
@@ -272,23 +294,62 @@ function toLines(items: PdfTextItem[]): Line[] {
         if (item.eol) flush();
         continue;
       }
+      const previous = buffer[buffer.length - 1];
+      // PDF.js can emit a synthetic whitespace run spanning the entire
+      // gutter. Treat a multi-em whitespace gap as layout, not prose.
+      if (previous && !item.text.trim() && item.width > Math.max(previous.height, item.height) * 3.5) {
+        flush();
+        continue;
+      }
+      // Some PDFs emit EOL on only a subset of lines. Never merge two
+      // clearly different baselines just because an EOL flag is missing.
+      if (previous && (separate(previous, item) || Math.abs(previous.y - item.y) > Math.max(2, Math.max(previous.height, item.height) * 0.75))) flush();
       buffer.push(item);
       if (item.eol) flush();
     }
     flush();
-    return lines;
+    return tagged ? lines : columnsInReadingOrder(lines);
   }
 
   // No EOL information: group by baseline proximity instead.
-  const sorted = [...usable].sort((a, b) => (b.y - a.y) || (a.x - b.x));
+  const sorted = usable.filter((item) => item.text).sort((a, b) => (b.y - a.y) || (a.x - b.x));
   for (const item of sorted) {
     const current = buffer[0];
     const tolerance = Math.max(1, (current?.height ?? item.height) * 0.5);
-    if (current && Math.abs(current.y - item.y) > tolerance) flush();
+    if (current && !item.text.trim() && item.width > Math.max(current.height, item.height) * 3.5) { flush(); continue; }
+    if (current && (Math.abs(current.y - item.y) > tolerance || separate(buffer[buffer.length - 1], item))) {
+      if (!buffer.some((run) => run.dir === "rtl")) buffer.sort((a, b) => a.x - b.x);
+      flush();
+    }
     buffer.push(item);
   }
+  if (!buffer.some((run) => run.dir === "rtl")) buffer.sort((a, b) => a.x - b.x);
   flush();
-  return lines;
+  return columnsInReadingOrder(lines);
+}
+
+/** Only reorder when two distinct columns share at least three baselines,
+ * with a consistent empty gutter. Spanning headings, tables and otherwise
+ * ambiguous layouts retain the engine's order and original-page fallback. */
+function columnsInReadingOrder(lines: Line[]): Line[] {
+  if (lines.length < 6 || lines.some(l => l.rtl)) return lines;
+  const size = median(lines.map(l => l.height));
+  if (!size) return lines;
+  const leftEdge = Math.min(...lines.map(l => l.x));
+  const rightEdge = Math.max(...lines.map(l => l.x + l.width));
+  const center = (leftEdge + rightEdge) / 2;
+  const left = lines.filter(l => l.x + l.width <= center + size * 0.25);
+  const right = lines.filter(l => l.x >= center - size * 0.25);
+  if (left.length < 3 || right.length < 3 || left.length + right.length !== lines.length) return lines;
+  const gutter = Math.min(...right.map(l => l.x)) - Math.max(...left.map(l => l.x + l.width));
+  if (gutter < size * 1.5) return lines;
+  const aligned = left.filter(l => right.some(r => Math.abs(l.y - r.y) < size * 0.45));
+  if (aligned.length < 3) return lines;
+  const consistent = (column: Line[]) => column.filter(l => Math.abs(l.x - median(column.map(x => x.x))) <= size).length >= column.length * .75;
+  if (!consistent(left) || !consistent(right)) return lines;
+  // Avoid treating a short numeric table as prose columns.
+  if ([...left, ...right].some(l => l.text.split(/\s+/).length < 3)) return lines;
+  return [...left.sort((a,b) => b.y - a.y), ...right.sort((a,b) => b.y - a.y)];
 }
 
 /** A line that is only a page number (or roman numeral) is furniture. */
@@ -352,7 +413,7 @@ export function groupParagraphs(items: PdfTextItem[]): string[] {
     const previousWasShort = previous.width < maxWidth * 0.72;
     // A line far shorter than the measure is a heading or a stub line, not the
     // middle of a paragraph — even when it carries no closing punctuation.
-    const previousWasStub = previous.width < maxWidth * 0.5;
+    const previousWasStub = previous.width < maxWidth * 0.5 && !/[-\u00ad\u2010]$/.test(previous.text);
     const sentenceEnded = /[.!?"”’:]$/.test(previous.text);
 
     if (wideGap || indented || previousWasStub || (previousWasShort && sentenceEnded)) {
@@ -361,11 +422,7 @@ export function groupParagraphs(items: PdfTextItem[]): string[] {
       return;
     }
     // Same paragraph: stitch hyphenated words, otherwise join with a space.
-    if (/[\p{L}]-$/u.test(current)) {
-      current = `${current.slice(0, -1)}${line.text}`;
-    } else {
-      current = `${current} ${line.text}`;
-    }
+    current = joinWrapped(current, line.text);
   });
   push();
 
@@ -420,8 +477,8 @@ export function groupBlocks(items: PdfTextItem[]): PdfBlock[] {
     // is a run-in heading, not the last line of the paragraph above.
     const short = line.width < maxWidth * 0.62;
     const unpunctuated = !/[.!?;:,—]$/.test(line.text);
-    const belongsBelow = gapAbove(index) > gapBelow(index) * 1.25;
-    if (short && unpunctuated && (bold || belongsBelow)) return "subheading";
+    const belongsBelow = index > 0 && gapAbove(index) > gapBelow(index) * 1.25;
+    if (short && unpunctuated && !/[-\u00ad\u2010]$/.test(line.text) && (bold || belongsBelow)) return "subheading";
     return "paragraph";
   };
 
@@ -456,7 +513,7 @@ export function groupBlocks(items: PdfTextItem[]): PdfBlock[] {
     const gap = Math.abs(previous.y - line.y);
     const wideGap = gap > leading * 1.45;
     const indented = line.x > bodyIndent + line.height * 0.6;
-    const previousWasStub = previous.width < maxWidth * 0.5;
+    const previousWasStub = previous.width < maxWidth * 0.5 && !/[-\u00ad\u2010]$/.test(previous.text);
     const sentenceEnded = /[.!?"”’:]$/.test(previous.text);
     const previousWasShort = previous.width < maxWidth * 0.72;
 
@@ -474,11 +531,7 @@ export function groupBlocks(items: PdfTextItem[]): PdfBlock[] {
       currentKind = kind;
       return;
     }
-    if (/[\p{L}]-$/u.test(current)) {
-      current = `${current.slice(0, -1)}${line.text}`;
-    } else {
-      current = `${current} ${line.text}`;
-    }
+    current = joinWrapped(current, line.text);
   });
   flush();
 
@@ -504,17 +557,6 @@ export function outlineToToc(nodes: PdfOutlineNode[]): PdfTocEntry[] {
   };
   walk(nodes);
   return out;
-}
-
-/**
- * Two page-top lines are the same running head when they differ only by their
- * page numbers ("The Creative Act   128" vs "The Creative Act   129").
- */
-function sameRunningHead(a: string, b: string): boolean {
-  const normalise = (text: string) =>
-    text.replace(/\d+/g, "").replace(/\s+/g, " ").trim().toLowerCase();
-  const left = normalise(a);
-  return left.length > 2 && left === normalise(b);
 }
 
 /** The TOC chapter covering a page (the last entry at or before it). */
@@ -587,6 +629,10 @@ export interface PdfTextSource {
   page(page: number): PdfPage | null;
   /** Extract a page and its neighbours if needed. */
   ensure(page: number): Promise<void>;
+  /** Original page raster, independently of the cached reflow text. */
+  originalPage?(page: number): Promise<PdfPageImage | null>;
+  /** Read fresh native text without replacing the cached paragraph anchors. */
+  inspectPage?(page: number): Promise<{ raw: string; blocks: PdfBlock[] } | null>;
   doc(): PdfTextDoc | null;
   dispose(): void;
 }
@@ -606,6 +652,7 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
   let error: string | null = null;
   let doc: PdfTextDoc | null = null;
   let handle: PdfHandle | null = null;
+  let inspectionHandle: Promise<PdfHandle | null> | null = null;
   let disposed = false;
   let backgroundRunning = false;
   let dirty = false;
@@ -645,23 +692,14 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
       const blocks = groupBlocks(await handle.textItems(page));
       if (disposed || !doc) return;
 
-      // A line repeated at the top of consecutive pages is the running head
-      // (book or chapter title), not part of the text.
-      const previous = doc.pages[String(page - 1)] ?? doc.pages[String(page + 1)];
-      let runningHead: string | undefined;
-      const first = blocks[0];
-      if (first && previous?.blocks?.[0] && sameRunningHead(first.text, previous.blocks[0].text)) {
-        runningHead = first.text;
-        blocks.shift();
-      }
-
+      // Never discard repeated words based on string equality alone. A repeated
+      // line may be real book text; original PDF geometry cannot prove otherwise.
       const paragraphs = paragraphsOf(blocks);
       const heading = blocks.find((block) => block.kind === "heading")?.text;
       doc.pages[String(page)] = {
         page,
         blocks,
         paragraphs,
-        ...(runningHead ? { runningHead } : {}),
         ...(heading ? { heading } : {}),
         ...(blocks.length ? {} : { empty: true }),
       };
@@ -696,7 +734,7 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
       if (disposed || !doc) return;
       const anyText = Object.values(doc.pages).some((p) => p.paragraphs.length > 0);
 
-      if (!anyText && canOcr()) {
+      if ((!anyText || (doc.ocr && Object.values(doc.pages).some(p => p.empty && !p.ocr))) && canOcr()) {
         // Nothing selectable anywhere: this is a scan. Recognising it is the
         // difference between a book you can read and a file you cannot.
         await runOcr();
@@ -734,10 +772,11 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
   const runOcr = async () => {
     if (!doc || !handle?.renderPage || !options.ocr) return;
     setStatus('ocr');
+    doc.ocr = true;
 
     const ocr = options.ocr;
     const render = handle.renderPage.bind(handle);
-    let recognised = 0;
+    let recognised = Object.values(doc.pages).filter(page => page.paragraphs.length > 0).length;
 
     try {
       for (let page = 1; page <= doc.pageCount; page++) {
@@ -809,7 +848,7 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
       return false;
     }
     handle = opened;
-    doc = emptyDoc(handle.pageCount, options.fileName);
+    if (!doc || doc.pageCount !== handle.pageCount) doc = emptyDoc(handle.pageCount, options.fileName);
     // Resume at the actual reading position. The old front-to-back pass
     // could leave a reader at page 200 waiting for pages 1–199 to extract.
     const first = Math.min(handle.pageCount, Math.max(1, options.initialPage ?? 1));
@@ -843,7 +882,7 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
     try {
       const cached = (await options.store?.load(options.key)) ?? null;
       if (disposed) return;
-      if (cached && isPdfTextDoc(cached) && isComplete(cached)) {
+      if (cached && isPdfTextDoc(cached) && isComplete(cached) && !(cached.ocr && cached.scanned === undefined)) {
         doc = cached;
         setStatus(cached.scanned ? 'scanned' : 'ready');
         return;
@@ -891,6 +930,27 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
     }
   };
 
+  // Keep inspection separate from the extraction worker; the original page
+  // remains available even if reflow was loaded entirely from cached JSON.
+  const inspector = async () => {
+    if (disposed || !options.engine || !options.bytes) return null;
+    inspectionHandle ??= (async () => {
+      const bytes = await options.bytes!();
+      if (!bytes || disposed) return null;
+      const opened = await options.engine!.open(bytes);
+      if (disposed) { await opened.close?.(); return null; }
+      return opened;
+    })();
+    try {
+      const opened = await inspectionHandle;
+      if (!opened) inspectionHandle = null;
+      return opened;
+    } catch (err) {
+      inspectionHandle = null;
+      throw err;
+    }
+  };
+
   void boot();
 
   return {
@@ -917,11 +977,27 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
       }
       await persist();
     },
+    originalPage: async (page) => {
+      const opened = await inspector();
+      if (!opened?.renderPage || disposed || page < 1 || page > opened.pageCount) return null;
+      return opened.renderPage(page, 2);
+    },
+    inspectPage: async (page) => {
+      const opened = await inspector();
+      if (!opened || disposed || page < 1 || page > opened.pageCount) return null;
+      const items = await opened.textItems(page);
+      return {
+        raw: items.map((item) => item.text + (item.eol ? "\n" : "")).join(""),
+        blocks: groupBlocks(items),
+      };
+    },
     doc: () => doc,
     dispose: () => {
       disposed = true;
       void handle?.close?.();
       handle = null;
+      void inspectionHandle?.then((opened) => opened?.close?.()).catch(() => {});
+      inspectionHandle = null;
     },
   };
 }
@@ -946,16 +1022,13 @@ export function ocrParagraphs(text: string): string[] {
     for (const line of current) {
       if (!joined) {
         joined = line;
-      } else if (joined.endsWith('-')) {
-        // Drop the hyphen and close the word up.
-        joined = `${joined.slice(0, -1)}${line}`;
       } else {
-        joined = `${joined} ${line}`;
+        joined = joinWrapped(joined, line);
       }
     }
     const cleaned = joined.replace(/\s+/g, ' ').trim();
-    // Single stray characters are recognition noise, not text.
-    if (cleaned.length > 1) out.push(cleaned);
+    // Even a single character may be intentional (e.g. a chapter numeral).
+    if (cleaned) out.push(cleaned);
     current = [];
   };
 

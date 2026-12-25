@@ -6,6 +6,7 @@
  * Extraction is text-only — no canvas, no rendering — so it is cheap enough to
  * run on the main thread's idle time while the worker does the parsing.
  */
+import { logicalTextOrder } from "./pdfLogicalOrder";
 import type { TextItem } from "pdfjs-dist/types/src/display/api";
 import type {
   PdfDocInfo,
@@ -95,12 +96,14 @@ export const pdfEngine: PdfEngine = {
       async textItems(pageNumber: number): Promise<PdfTextItem[]> {
         const page = await doc.getPage(pageNumber);
         try {
-          const content = await page.getTextContent();
+          const content = await page.getTextContent({ includeMarkedContent: true });
+          const tree = await page.getStructTree().catch(() => null);
+          const ordered = logicalTextOrder(content.items, tree);
           // `fontName` is an internal id ("g_d0_f2"); the real family is in
           // the styles map. Embedded fonts keep their name there, which is
           // what makes weight detectable.
           const styles = (content.styles ?? {}) as Record<string, { fontFamily?: string }>;
-          return content.items.filter(isTextItem).map((item) => ({
+          return ordered.flatMap(({ item, group }) => !isTextItem(item) ? [] : [{
             text: item.str,
             // transform = [a, b, c, d, e, f]; e/f are the device-space origin.
             x: item.transform[4] ?? 0,
@@ -108,10 +111,12 @@ export const pdfEngine: PdfEngine = {
             width: item.width ?? 0,
             height: item.height || Math.abs(item.transform[3] ?? 0) || 10,
             eol: item.hasEOL,
+            dir: item.dir,
+            logicalGroup: group,
             // The font name is how weight is detectable ("...-Bold"), which
             // the block pass uses to spot run-in headings.
             font: styles[item.fontName]?.fontFamily ?? item.fontName,
-          }));
+          }]);
         } finally {
           // Text extraction holds no render resources, but pdfjs still caches
           // the page's operator list until it is told to let go.

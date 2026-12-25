@@ -82,6 +82,8 @@ import { Markdown } from "./components/assistant/Markdown";
 import { CapabilityReadout } from "./components/assistant/CapabilityReadout";
 import { WatchingPanel } from "./components/assistant/WatchingPanel";
 import { QuoteCard } from "./components/QuoteCard";
+import { ReadingHabitCard } from "./components/library/ReadingHabitCard";
+import { dayKey } from "./lib/readingHabit";
 import {
   NotificationHistoryItem,
   SwipeNotificationCard,
@@ -595,13 +597,18 @@ function TodayView({
   items,
   libraryLoading,
   onOpenMedia,
+  onOpenBookAt,
 }: {
   navigate: (v: View) => void;
   items: LibraryItem[];
   libraryLoading: boolean;
   onOpenMedia: (item: LibraryItem) => void;
+  onOpenBookAt: (item: LibraryItem, jump: ReaderJump) => void;
 }) {
   const now = new Date();
+  const knowledge = useKnowledge();
+  const olderHighlights = (knowledge.entries ?? []).filter(e => e.kind === "Highlight" && e.sourceType === "book" && e.text.trim() && e.date && dayKey(new Date(e.date)) < dayKey(now)).sort((a,b) => a.id.localeCompare(b.id));
+  const saved = olderHighlights[Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000) % olderHighlights.length];
   // The same list the Calendar reads: events, reminders, Schedules reminders.
   const { items: agendaItems } = useAgenda(now);
   const todaysEvents = dayOrder(groupByDate(agendaItems).get(isoDate(now)) ?? []);
@@ -683,9 +690,10 @@ function TodayView({
           )}
         </div>
 
-        <QuoteCard />
+        <QuoteCard savedQuote={saved ? { id: saved.id, text: saved.text, author: saved.bookTitle } : undefined} />
       </section>
 
+      <ReadingHabitCard items={items} onContinue={(item, anchor) => anchor ? onOpenBookAt(item, { page: anchor.page, paragraph: anchor.paragraph, query: "", anchor }) : onOpenMedia(item)} />
       <section className="dashboard-lower">
         <div className="glass-card library-peek">
           <div className="card-heading compact">
@@ -3549,7 +3557,7 @@ function BookOpeningOverlay({
       </button>
       <div className="book-opening-panel" aria-live="polite">
         <div className={`turning-book ${state.phase === "error" ? "is-error" : ""}`} aria-hidden="true">
-          <span className="turning-book-cover" />
+          <span className="turning-book-cover"><span className="turning-book-label">{state.item.title}</span></span>
           <i className="turning-book-page page-one" />
           <i className="turning-book-page page-two" />
           <i className="turning-book-page page-three" />
@@ -3653,6 +3661,13 @@ function AppShell({
   const retryLocked = useRef(false);
   const readerHistoryActive = useRef(false);
   const readerClosing = useRef(false);
+  const [readerExiting, setReaderExiting] = useState(false);
+  const readerExitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const readerReadyToExit = useRef(false);
+  readerReadyToExit.current = Boolean(reader && !bookOpening);
+  useEffect(() => () => {
+    if (readerExitTimer.current) clearTimeout(readerExitTimer.current);
+  }, []);
   /** Where the open reader starts, when it came from a search result. */
   const [readerJump, setReaderJump] = useState<ReaderJump | null>(null);
   const [player, setPlayer] = useState<LibraryItem | null>(null);
@@ -3697,10 +3712,27 @@ function AppShell({
     openingLocked.current = false;
     retryLocked.current = false;
     readerClosing.current = false;
+    setReaderExiting(false);
     setBookOpening(null);
     setReader(null);
     setReaderJump(null);
   }, []);
+
+  const finishReaderClose = useCallback(() => {
+    if (readerExitTimer.current) return;
+    // Loading/error cancellation and reduced motion remain immediate.
+    if (!readerReadyToExit.current || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      clearReader();
+      return;
+    }
+    readerClosing.current = true;
+    openingToken.current += 1;
+    setReaderExiting(true);
+    readerExitTimer.current = setTimeout(() => {
+      readerExitTimer.current = null;
+      clearReader();
+    }, 170);
+  }, [clearReader]);
 
   const closeReader = useCallback(() => {
     if (readerClosing.current) return;
@@ -3709,8 +3741,8 @@ function AppShell({
       window.history.back();
       return;
     }
-    clearReader();
-  }, [clearReader]);
+    finishReaderClose();
+  }, [finishReaderClose]);
 
   // One same-URL history entry makes Android's hardware Back close/cancel the
   // reader instead of leaving the app. The visible Back button uses it too.
@@ -3718,11 +3750,11 @@ function AppShell({
     const onPopState = () => {
       if (!readerHistoryActive.current) return;
       readerHistoryActive.current = false;
-      clearReader();
+      finishReaderClose();
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [clearReader]);
+  }, [finishReaderClose]);
 
   // Open immediately. Notes/bookmarks are secondary data: use the device
   // cache synchronously, then refresh them without holding the first page
@@ -3829,6 +3861,18 @@ function AppShell({
     const id = enrichedReaderId.current;
     enrichedReaderId.current = null;
     readerSync.flush(id);
+  }, [reader, readerSync]);
+
+  // The child flushes its latest DOM reading position on pagehide in its
+  // layout effect. This parent listener then persists the queued changes
+  // before a real reload/close; BFCache keeps the live session intact.
+  useEffect(() => {
+    if (!reader) return;
+    const persistOnHide = (event: PageTransitionEvent) => {
+      if (!event.persisted && enrichedReaderId.current) readerSync.flush(enrichedReaderId.current);
+    };
+    window.addEventListener("pagehide", persistOnHide);
+    return () => window.removeEventListener("pagehide", persistOnHide);
   }, [reader, readerSync]);
 
   const activeRoot = () =>
@@ -4203,7 +4247,7 @@ function AppShell({
 
   const renderView = () => {
     if (displayedView === "today")
-      return <TodayView navigate={navigate} items={libraryItems} libraryLoading={libraryLoading} onOpenMedia={openMedia} />;
+      return <TodayView navigate={navigate} items={libraryItems} libraryLoading={libraryLoading} onOpenMedia={openMedia} onOpenBookAt={openBookAt} />;
     if (displayedView === "calendar") return <CalendarView focus={deepLinkFocus} />;
     if (displayedView === "habits") return (
         <HabitsView
@@ -4498,7 +4542,7 @@ function AppShell({
         effect cleanup, which is what stops the previous episode.
       */}
       {readerExclusive && createPortal(
-        <div className={`reader-surface dark-app ${colorMode ? "color-mode" : ""} ${bookOpening ? "" : "reader-ready"}`}
+        <div className={`reader-surface dark-app ${colorMode ? "color-mode" : ""} ${bookOpening ? "" : "reader-ready"} ${readerExiting ? "reader-exiting" : ""}`}
           role="dialog" aria-modal="true" aria-label={reader?.title ?? "Opening book"} data-no-tab-swipe>
           {reader && (
             <MyProDarkReader

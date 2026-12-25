@@ -25,8 +25,8 @@ const source = (status: PdfTextSource['status'], ready = false): PdfTextSource =
 let root: Root, host: HTMLDivElement;
 let frames: FrameRequestCallback[];
 const rendered = vi.fn(), failed = vi.fn(), saved = vi.fn();
-async function render() {
-  await act(async () => root.render(<MyProDarkReader book={book} isOpen onClose={() => {}} onSaveProgress={saved} onFirstPageRendered={rendered} onLoadError={failed} />));
+async function render(item: LibraryItem = book) {
+  await act(async () => root.render(<MyProDarkReader book={item} isOpen onClose={() => {}} onSaveProgress={saved} onFirstPageRendered={rendered} onLoadError={failed} />));
 }
 async function frame() {
   const current = frames.splice(0);
@@ -49,6 +49,7 @@ describe('Reader opening and Contents', () => {
     rendered.mockReset(); failed.mockReset(); saved.mockReset();
     pdf.source = source('loading');
     localStorage.clear();
+    localStorage.setItem("mypro.reader.display", JSON.stringify({ readingMode: "continuous" }));
   });
   afterEach(async () => {
     await act(async () => root.unmount());
@@ -139,6 +140,72 @@ describe('Reader opening and Contents', () => {
     await act(async () => host.querySelector<HTMLButtonElement>('button[title="Next page ( → )"]')!.click());
     expect(stage.querySelector('[data-swipe-preview="current"]')).toBe(next);
     expect(host.querySelector('[data-sheet-page="13"]')).not.toBeNull();
+  });
+
+  it('preserves one book and its highlight state when selecting adaptive experiences and palettes', async () => {
+    pdf.source = source('ready', true);
+    await render(); await frame(); await frame();
+    const reader = host.querySelector<HTMLElement>('.mypro-dark-reader')!;
+    await act(async () => host.querySelector<HTMLButtonElement>('button[title="Reading settings ( S )"]')!.click());
+    const option = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('.reader-experience-options button')].find(b => b.textContent?.includes(label))!;
+    await act(async () => option('The Folio').click());
+    expect(reader.classList.contains('experience-folio')).toBe(true);
+    expect(reader.classList.contains('dark-theme')).toBe(true);
+    expect(reader.classList.contains('mode-paginated')).toBe(true);
+    await act(async () => host.querySelector<HTMLButtonElement>('.theme-option.sepia-btn')!.click());
+    expect(reader.classList.contains('sepia-theme')).toBe(true);
+    await act(async () => option('River Margin').click());
+    expect(reader.classList.contains('experience-river')).toBe(true);
+    expect(reader.classList.contains('mode-continuous')).toBe(true);
+    expect(reader.classList.contains('sepia-theme')).toBe(true);
+    expect(host.querySelector('[data-sheet-page="12"]')?.textContent).toContain('My actual page text.');
+    expect(JSON.parse(localStorage.getItem('mypro.reader.display')!).experience).toBe('river');
+  });
+
+  it('docks selection in place of the page bar and saves cross-page highlights separately', async () => {
+    pdf.source = source('ready', true);
+    await render(); await frame(); await frame();
+    const first = host.querySelector<HTMLElement>('[data-page="12"][data-para="0"]')!;
+    const second = host.querySelector<HTMLElement>('[data-page="13"][data-para="0"]')!;
+    const range = document.createRange();
+    range.setStart(first, 0); range.setEnd(second, second.childNodes.length);
+    await act(async () => {
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    await frame();
+    expect(host.querySelector('footer.reader-bottom-dock')?.hasAttribute('hidden')).toBe(true);
+    expect(host.querySelector('.reader-selection-dock')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('.reader-selection-dock button[aria-label="Highlight"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Highlight yellow"]')!.click());
+    expect(first.textContent).toBe('My actual page text.');
+    expect(host.querySelectorAll('[data-sheet-page] mark')).toHaveLength(2);
+    await act(async () => host.querySelector<HTMLButtonElement>('.reader-back-button')!.click());
+    const annotations = saved.mock.lastCall?.[6];
+    expect(annotations).toHaveLength(2);
+    expect(new Set(annotations.map((a: { id: string }) => a.id)).size).toBe(2);
+    expect(annotations.map((a: { page: number }) => a.page).sort()).toEqual([12, 13]);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render({ ...book, annotations });
+    expect(host.querySelectorAll('[data-sheet-page] mark')).toHaveLength(2);
+    expect(host.querySelector('footer.reader-bottom-dock')?.hasAttribute('hidden')).toBe(false);
+  });
+
+  it('allows original page inspection and returns without changing the reading page', async () => {
+    pdf.source = { ...source('ready', true), originalPage: async () => null,
+      inspectPage: async () => ({ raw: 'Literal PDF run', blocks: [{ kind: 'paragraph', text: 'Literal PDF run' }] }) };
+    await render(); await frame(); await frame();
+    const original = host.querySelector<HTMLButtonElement>('[data-sheet-page="12"] .reader-original-link')!;
+    await act(async () => original.click());
+    expect(host.querySelector('[role="dialog"][aria-label="Original PDF page 12"]')).not.toBeNull();
+    const tab = [...host.querySelectorAll<HTMLButtonElement>('.reader-original-views button')].find(b => b.textContent === 'Raw text')!;
+    await act(async () => tab.click());
+    expect(host.querySelector('.reader-original-content pre')?.textContent).toBe('Literal PDF run');
+    await act(async () => host.querySelector<HTMLButtonElement>('.reader-original-dialog header button')!.click());
+    expect(host.querySelector('.reader-original-dialog')).toBeNull();
+    expect(host.querySelector<HTMLInputElement>('.page-indicator-pill input')?.value).toBe('12');
   });
 
   it('reports the forced failure without saving an unread page', async () => {

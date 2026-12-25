@@ -3,6 +3,7 @@ import type { Annotation, AnnotationColor, BookmarkItem } from '../types/library
 import type { AnnotationRow } from './api';
 import { isUuid, outbox, uuid } from './outbox';
 import { writeReaderCache } from './readerCache';
+import { readHighlightOffset } from './highlightOffsets';
 
 /**
  * Reader persistence. The reader works on in-memory annotation/bookmark arrays
@@ -35,6 +36,7 @@ export function annotationRowToUi(row: AnnotationRow): Annotation {
     page: row.page ?? 0,
     paragraph: row.paragraph ?? 0,
     anchorText: row.anchor_text ?? '',
+    ...(row.kind === 'highlight' ? { anchorStart: readHighlightOffset(row.id) } : {}),
     title: row.title ?? undefined,
     body: row.body ?? undefined,
     color: uiColor(row.color, row.kind),
@@ -163,7 +165,7 @@ export function useReaderSync(configured: boolean): ReaderSync {
         // the next open — online or not — starts from exactly this.
         const currentAnnotationIds = new Set(latest.annotations.map((a) => a.id));
         for (const id of state.annotationIds) {
-          if (!currentAnnotationIds.has(id) && latest.removedAnnotations.has(id)) outbox.push({ kind: 'annotation.delete', annotationId: id });
+          if (!currentAnnotationIds.has(id) && latest.removedAnnotations.has(id)) outbox.push({ kind: 'annotation.delete', annotationId: id, itemId });
         }
         // A late response can arrive just as Back closes the reader. Preserve
         // server entries that never made it into a rendered snapshot; only
@@ -179,6 +181,14 @@ export function useReaderSync(configured: boolean): ReaderSync {
               itemId,
               body: { ...annotationToCreate(a), id },
             });
+          } else {
+            const before = state.annotations.find(row => row.id === id);
+            if (before) {
+              const title = a.title ?? "", body = a.body ?? "", color = a.color ?? uiColor(before.color, a.kind);
+              const changed = title !== (before.title ?? "") || body !== (before.body ?? "") || color !== uiColor(before.color, a.kind) || Boolean(a.tags?.length);
+              if (changed) outbox.push({ kind: "annotation.update", itemId, annotationId: id,
+                body: { body, title, color, ...(a.tags?.length ? { tags: a.tags } : {}) } });
+            }
           }
           rows.push(annotationToRow(itemId, a, id));
         }
@@ -209,7 +219,7 @@ export function useReaderSync(configured: boolean): ReaderSync {
         // If notes were still loading when the reader closed, never replace
         // the durable cache with an incomplete snapshot. New notes still go
         // through the outbox above; no unknown server notes are deleted.
-        if (state.baselineKnown) writeReaderCache(itemId, rows, bookmarkRows);
+        if (state.baselineKnown || rows.length || bookmarkRows.length) writeReaderCache(itemId, rows, bookmarkRows);
       }
 
       outbox.push({
