@@ -1,7 +1,7 @@
 import { useRowSwipe } from "../../lib/useRowSwipe";
 import { useSheetTabs } from "../../lib/useSheetTabs";
 import { animateChange, MOTION, reducedMotion } from "../../lib/experienceMotion";
-import { useState, useEffect, useRef, useLayoutEffect } from "react";
+import { useState, useEffect, useRef, useLayoutEffect, type Ref } from "react";
 import { DeliberateSeekBar } from './DeliberateSeekBar';
 import { formatPlaybackTime } from './seekGesture';
 import { EMPTY_DRAFT, episodeNotesKey, overlayEpisodeNotes, readEpisodeValue, updateEpisodeDraft, writeEpisodeValue, type EpisodeDraft } from './podcastNotes';
@@ -62,6 +62,46 @@ function YoutubeIcon({ size = 16, className = "" }: { size?: number; className?:
       <path d="M2.5 17a24.12 24.12 0 0 1 0-10 2 2 0 0 1 1.4-1.4 49.56 49.56 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24.12 24.12 0 0 1 0 10 2 2 0 0 1-1.4 1.4 49.55 49.55 0 0 1-16.2 0A2 2 0 0 1 2.5 17" />
       <polygon points="10 15 15 12 10 9 10 15" fill="currentColor" />
     </svg>
+  );
+}
+
+/** Preserve the episode's own cover; offline/missing artwork has a quiet
+ * fallback rather than a broken image. A changed URL gets a new attempt. */
+function EpisodeArtwork({ src, title, compact = false }: { src: string; title: string; compact?: boolean }) {
+  const [failed, setFailed] = useState(false);
+  return src && !failed ? (
+    <img src={src} alt={compact ? "" : title} className={compact ? undefined : "artwork-img"} onError={() => setFailed(true)} />
+  ) : (
+    <span className={compact ? "mini-artwork-placeholder" : "artwork-placeholder"} aria-hidden="true">
+      <Headphones size={compact ? 17 : 48} />
+    </span>
+  );
+}
+
+/** The Notes tab and collapsed bar share the same visual order and transport.
+ * Only the collapsed bar has expand and close actions. */
+function PodcastMiniPlayer({
+  title, artwork, detail, progress, ready, playing, finished, onPlay,
+  onBack, onForward, onExpand, onClose, elementRef,
+}: {
+  title: string; artwork: string; detail: string; progress: number;
+  ready: boolean; playing: boolean; finished: boolean;
+  onPlay: () => void; onBack: () => void; onForward: () => void;
+  onExpand?: () => void; onClose?: () => void; elementRef?: Ref<HTMLDivElement>;
+}) {
+  const episode = <><span className="mini-thumb"><EpisodeArtwork key={artwork} src={artwork} title={title} compact /></span>
+    <span className="mini-meta"><strong>{title}</strong><span>{detail}</span></span></>;
+  return (
+    <div className={`podcast-transport-mini ${onExpand ? "podcast-mini-bar" : "notes-mini-player"}`} ref={elementRef} aria-label="Episode playback">
+      {onExpand ? <button type="button" className="mini-episode" onClick={onExpand} aria-label="Open podcast player">{episode}</button> : <div className="mini-episode">{episode}</div>}
+      <button type="button" className="mini-skip" aria-label="Back 15 seconds" disabled={!ready} onClick={onBack}><RotateCcw size={18}/><span>15s</span></button>
+      <button type="button" className="mini-play" aria-label={finished ? "Replay" : playing ? "Pause" : "Play"} disabled={!ready} onClick={onPlay}>
+        {finished ? <RotateCcw size={19}/> : playing ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}
+      </button>
+      <button type="button" className="mini-skip" aria-label="Forward 15 seconds" disabled={!ready} onClick={onForward}><RotateCw size={18}/><span>15s</span></button>
+      {onClose && <button type="button" className="mini-close" aria-label="Close player" onClick={onClose}><X size={16}/></button>}
+      <span className="mini-progress" aria-hidden="true" style={{ width: `${progress}%` }} />
+    </div>
   );
 }
 
@@ -526,7 +566,7 @@ export function MyProPodcastPlayer({
       data-no-tab-swipe
     >
       <div
-        className={`mypro-podcast-modal glass-card ${colorMode ? "color-mode" : ""} ${
+        className={`mypro-podcast-modal adaptive-aura glass-card ${colorMode ? "color-mode" : ""} ${
           expanded ? "" : "collapsed"
         }`}
         ref={panelRef}
@@ -537,59 +577,14 @@ export function MyProPodcastPlayer({
         aria-modal={expanded}
         aria-label={episodeTitle||"Podcast player"}
       >
-        {/* Mini bar — the persistent player shown when minimised. */}
-        <div
-          ref={miniRef}
-          className="podcast-mini-bar"
-          role="button"
-          tabIndex={0}
-          onClick={expand}
-          onKeyDown={(e) => {
-            if (e.target===e.currentTarget&&(e.key === "Enter" || e.key === " ")) {e.preventDefault();expand();}
-          }}
-          aria-label="Open podcast player"
-        >
-          <div className="mini-thumb">
-            {(artworkUrl||podcast.image) ? (
-              <img src={artworkUrl||podcast.image} alt="" />
-            ) : (
-              <Headphones size={16} />
-            )}
-          </div>
-          <div className="mini-meta">
-            <strong>{episodeTitle}</strong>
-            <span>{usingRss?"Downloaded · Offline audio":podcastName}</span>
-          </div>
-          <button type="button" className="mini-skip" disabled={!playerReady} aria-label="Back 15 seconds" onClick={e=>{e.stopPropagation();handleSkipBackward();}}><RotateCcw size={17}/><span>15s</span></button>
-          <button
-            type="button"
-            className="mini-play"
-            onClick={(e) => {
-              e.stopPropagation();
-              togglePlayback();
-            }}
-            aria-label={finished ? "Replay" : isPlaying ? "Pause" : "Play"}
-          >
-            {isPlaying ? (
-              <Pause size={18} fill="currentColor" />
-            ) : (
-              <Play size={18} fill="currentColor" />
-            )}
-          </button>
-          <button type="button" className="mini-skip" disabled={!playerReady} aria-label="Forward 15 seconds" onClick={e=>{e.stopPropagation();handleSkipForward();}}><RotateCw size={17}/><span>15s</span></button>
-          <button
-            type="button"
-            className="mini-close"
-            onClick={(e) => {
-              e.stopPropagation();
-              onClose();
-            }}
-            aria-label="Close player"
-          >
-            <X size={16} />
-          </button>
-          <div className="mini-progress" style={{ width: `${progressPercent}%` }} />
-        </div>
+        {/* Same transport as the Notes tab; minimising never remounts the media. */}
+        <PodcastMiniPlayer
+          title={episodeTitle || podcast.title} artwork={artworkUrl || podcast.image || ""}
+          detail={`${usingRss ? "RSS audio" : hasMedia ? "YouTube" : "No source"} · ${formatTime(currentTime)}`}
+          progress={progressPercent} ready={hasMedia && playerReady} playing={isPlaying} finished={finished}
+          onPlay={togglePlayback} onBack={handleSkipBackward} onForward={handleSkipForward}
+          onExpand={expand} onClose={onClose} elementRef={miniRef}
+        />
 
         {/* Modal Top Header */}
         <div className="podcast-grip" aria-hidden="true"
@@ -776,17 +771,7 @@ export function MyProPodcastPlayer({
                   <div
                     className={`artwork-container ${isPlaying ? "playing" : ""}`}
                   >
-                    {(artworkUrl||podcast.image) ? (
-                      <img
-                        src={artworkUrl||podcast.image}
-                        alt={episodeTitle}
-                        className="artwork-img"
-                      />
-                    ) : (
-                      <div className="artwork-placeholder">
-                        <Headphones size={48} />
-                      </div>
-                    )}
+                    <EpisodeArtwork key={artworkUrl || podcast.image} src={artworkUrl || podcast.image || ""} title={episodeTitle || podcast.title}/>
 
                   </div>
                 </div>
@@ -798,9 +783,9 @@ export function MyProPodcastPlayer({
                 <h3 id="podcast-player-title" className="podcast-episode-title">
                   {episodeTitle || podcast.title}
                 </h3>
-                {creator && <span className="podcast-creator-name">with {creator}</span>}
+                {creator && creator !== podcastName && <span className="podcast-creator-name">{creator}</span>}
                 <div className="podcast-source-line">
-                  {usingRss?<span className="offline-ready"><CheckCircle2 size={13}/> Downloaded · RSS audio</span>:<span><Wifi size={13}/> YouTube · Stream only</span>}
+                  {usingRss?<span className="offline-ready"><CheckCircle2 size={14}/> Downloaded · RSS audio</span>:hasMedia?<span><Wifi size={14}/> YouTube · Stream only</span>:<span><Info size={14}/> No audio source</span>}
                   {download.stored&&<button type="button" onClick={()=>{playback.pause();setPreferLocal(v=>!v);setUndoSeek(null);}}>{usingRss?'Switch to YouTube':'Play downloaded audio'}</button>}
                 </div>
               </div>
@@ -852,10 +837,10 @@ export function MyProPodcastPlayer({
                 type="button"
                 className="control-icon-btn skip-btn"
                 onClick={e=>{const svg=e.currentTarget.querySelector("svg");if(svg)animateChange(svg,[{transform:"rotate(0deg)"},{transform:"rotate(-360deg)"}],MOTION.panel);handleSkipBackward();}}
-                title="Rewind 15 seconds"
+                title="Rewind 15 seconds" aria-label="Back 15 seconds" disabled={!playerReady}
               >
                 <RotateCcw size={20} />
-                <span className="skip-number">15</span>
+                <span className="skip-number">15s</span>
               </button>
 
               {/* Master Play / Pause */}
@@ -879,10 +864,10 @@ export function MyProPodcastPlayer({
                 type="button"
                 className="control-icon-btn skip-btn"
                 onClick={e=>{const svg=e.currentTarget.querySelector("svg");if(svg)animateChange(svg,[{transform:"rotate(0deg)"},{transform:"rotate(360deg)"}],MOTION.panel);handleSkipForward();}}
-                title="Fast-forward 15 seconds"
+                title="Fast-forward 15 seconds" aria-label="Forward 15 seconds" disabled={!playerReady}
               >
                 <RotateCw size={20} />
-                <span className="skip-number">15</span>
+                <span className="skip-number">15s</span>
               </button>
 
               {/* Next episode */}
@@ -910,13 +895,13 @@ export function MyProPodcastPlayer({
                 type="button"
                 className="control-pill-btn speed-btn"
                 onClick={cycleSpeed}
-                title="Change Playback Speed"
+                title="Change Playback Speed" aria-label={`Playback speed ${playbackSpeed} times; change speed`}
               >
-                {playbackSpeed}x
+                <strong>{playbackSpeed}×</strong><span>Speed</span>
               </button>
 
-              <button type="button" className="control-pill-btn" onClick={()=>setSleepMenu(v=>!v)} aria-expanded={sleepMenu}><Moon size={17}/><span>{sleepDeadline||sleepAtEnd?'Timer set':'Sleep timer'}</span></button>
-              <button type="button" className="control-pill-btn" onClick={()=>void downloadAudio()} disabled={resolving} aria-label={download.state.phase==='downloading'?'Cancel download':download.stored?'Manage download':'Download audio'}><Download size={17}/><span>{resolving?'Checking…':download.state.phase==='downloading'?'Cancel':download.stored?'Downloaded':'Download'}</span></button>
+              <button type="button" className="control-pill-btn" onClick={()=>setSleepMenu(v=>!v)} aria-expanded={sleepMenu}><Moon size={19}/><span>{sleepDeadline||sleepAtEnd?'Timer set':'Sleep timer'}</span></button>
+              <button type="button" className="control-pill-btn" onClick={()=>void downloadAudio()} disabled={resolving} aria-label={download.state.phase==='downloading'?'Cancel download':download.stored?'Manage download':'Download audio'}>{download.state.phase==='downloading'?<X size={19}/>:download.stored?<CheckCircle2 size={19}/>:<Download size={19}/>}<span>{resolving?'Checking…':download.state.phase==='downloading'?'Cancel':download.stored?'Downloaded':'Download'}</span></button>
             </div>
             {sleepMenu&&<div className="podcast-action-panel" aria-label="Sleep timer options">
               {[15,30,60].map(min=><button key={min} type="button" onClick={()=>{setSleepDeadline(Date.now()+min*60000);setSleepAtEnd(false);setSleepMenu(false);}}>{min} min</button>)}
@@ -924,7 +909,7 @@ export function MyProPodcastPlayer({
               <button type="button" onClick={()=>{setSleepDeadline(null);setSleepAtEnd(false);setSleepMenu(false);}}>Off</button>
             </div>}
             {download.state.phase==='downloading'&&<div className="podcast-download-status" role="status">
-              <progress max={download.state.total??undefined} value={download.state.total?download.state.bytes:undefined}/>
+              <progress aria-label="Audio download progress" max={download.state.total??undefined} value={download.state.total?download.state.bytes:undefined}/>
               <span>{prettyBytes(download.state.bytes)}{download.state.total?' / '+prettyBytes(download.state.total):''}</span>
             </div>}
             {(sourceError||download.state.phase==='error')&&<p className="composer-error" role="alert">{sourceError||download.state.error} <button type="button" onClick={()=>void downloadAudio()}>Retry</button></p>}
@@ -939,14 +924,14 @@ export function MyProPodcastPlayer({
               <button type="button" onClick={()=>setSourceOpen(false)}>Close</button>
             </div>}
             {storageMessage&&<p role="status" className="podcast-storage-message">{storageMessage}</p>}
-            <button type="button" className="podcast-capture-note" disabled={!playerReady} onClick={()=>{
+            <button type="button" className="podcast-capture-note" disabled={!playerReady && !draft.text.trim()} onClick={()=>{
               if(!draftRef.current.text.trim())persistDraft({...draftRef.current,at:Math.round(currentTime),source:sourceKind,sourceId});
               setTab('notes');
-            }}><StickyNote size={18}/> Note at this moment <span>{formatTime(currentTime)}</span></button>
+            }}><StickyNote size={20}/><strong>{draft.text.trim() ? "Continue note" : "Note at this moment"}</strong><span>{formatTime(draft.text.trim() ? draft.at??currentTime : currentTime)}</span></button>
             <div className="podcast-secondary-actions">
               {!usingRss&&<button type="button" onClick={()=>setPlayMode(m=>m==='embedded'?'audio':'embedded')}><Video size={15}/>{playMode==='embedded'?'Artwork':'Video'}</button>}
-              <button type="button" onClick={handleOpenInYouTube}><YoutubeIcon size={15}/> YouTube</button>
-              {!download.stored&&<button type="button" onClick={()=>setSourceOpen(v=>!v)}>RSS source</button>}
+              {videoId&&<button type="button" onClick={handleOpenInYouTube}><YoutubeIcon size={15}/> YouTube</button>}
+              <button type="button" onClick={()=>setSourceOpen(v=>!v)} aria-expanded={sourceOpen}>{download.stored?'Storage':'RSS / Storage'}</button>
             </div>
 
         </div>
@@ -954,13 +939,12 @@ export function MyProPodcastPlayer({
                   <div className="podcast-notes-panel sheet-tab-panel" id="podcast-panel-notes" role="tabpanel" aria-labelledby="podcast-tab-notes"
             data-active={tab === "notes"} style={{ "--panel-index": 1 } as React.CSSProperties}
             inert={isEditingMeta || !expanded || tab !== "notes"} aria-hidden={isEditingMeta || !expanded || tab !== "notes"} data-no-tab-swipe>
-            <div className="notes-mini-player">
-              <button type="button" className="mini-play" onClick={togglePlayback} disabled={!hasMedia||!playerReady} aria-label={finished?'Replay':isPlaying?'Pause':'Play'}>{finished?<RotateCcw size={18}/>:isPlaying?<Pause size={18} fill="currentColor"/>:<Play size={18} fill="currentColor"/>}</button>
-              <div className="mini-meta"><strong>{episodeTitle}</strong><span>{formatTime(currentTime)} / {formatTime(totalDuration)}</span></div>
-              <button type="button" className="icon-button" aria-label="Back 15 seconds" onClick={e=>{const svg=e.currentTarget.querySelector("svg");if(svg)animateChange(svg,[{transform:"rotate(0deg)"},{transform:"rotate(-360deg)"}],MOTION.panel);handleSkipBackward();}}><RotateCcw size={18}/><span className="mini-skip-label">15s</span></button>
-              <button type="button" className="icon-button" aria-label="Forward 15 seconds" onClick={e=>{const svg=e.currentTarget.querySelector("svg");if(svg)animateChange(svg,[{transform:"rotate(0deg)"},{transform:"rotate(360deg)"}],MOTION.panel);handleSkipForward();}}><RotateCw size={18}/><span className="mini-skip-label">15s</span></button>
-              <div className="mini-progress" style={{width:`${progressPercent}%`}}/>
-            </div>
+            <PodcastMiniPlayer
+              title={episodeTitle || podcast.title} artwork={artworkUrl || podcast.image || ""}
+              detail={`${usingRss ? "RSS audio" : hasMedia ? "YouTube" : "No source"} · ${formatTime(currentTime)}`}
+              progress={progressPercent} ready={hasMedia && playerReady} playing={isPlaying} finished={finished}
+              onPlay={togglePlayback} onBack={handleSkipBackward} onForward={handleSkipForward}
+            />
             <div className="podcast-notes-section">
               <div className="podcast-notes-head"><strong>{notes.length} {notes.length===1?'note':'notes'}</strong>
                 <span className="podcast-notes-count">{canSync&&syncStatus.pending?'Sync pending':'Knowledge'}</span></div>

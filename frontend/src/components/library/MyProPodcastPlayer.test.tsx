@@ -16,7 +16,7 @@ const item:LibraryItem={id:'episode-test',type:'Podcasts',title:'A very long epi
 describe('podcast player and notes',()=>{
   let host:HTMLDivElement,root:ReturnType<typeof createRoot>;
   const changed=vi.fn(),closed=vi.fn(),expanded=vi.fn();
-  const render=(colorMode=false)=>act(async()=>root.render(<MyProPodcastPlayer podcast={item} colorMode={colorMode} isOpen onClose={closed} onExpandedChange={expanded} onUpdateProgress={()=>{}} onSavePodcastDetails={changed}/>));
+  const render=(colorMode=false,isExpanded=true,podcast=item)=>act(async()=>root.render(<MyProPodcastPlayer podcast={podcast} colorMode={colorMode} expanded={isExpanded} isOpen onClose={closed} onExpandedChange={expanded} onUpdateProgress={()=>{}} onSavePodcastDetails={changed}/>));
   const q=(selector:string)=>host.querySelector<HTMLElement>(selector)!;
   const click=(el:HTMLElement)=>act(async()=>el.click());
   const noteTab=()=>click(q('#podcast-tab-notes'));
@@ -81,5 +81,50 @@ describe('podcast player and notes',()=>{
     player.currentTime=100;player.ended=true;await render();await click(q('.master-play-btn'));
     expect(player.seekTo).toHaveBeenCalledWith(0);expect(player.play).toHaveBeenCalled();
     await click(q('.podcast-backdrop'));expect(closed).not.toHaveBeenCalled();expect(expanded).not.toHaveBeenCalled();
+  });
+  it('follows both app themes in place, keeping the transport, timestamped draft and media mount',async()=>{
+    const mount=q('.yt-player-mount');
+    expect(q('.adaptive-aura').classList.contains('color-mode')).toBe(false);
+    await click(q('.podcast-capture-note'));
+    expect(q('.note-at').textContent).toContain('0:42 · YouTube');
+    await setText('[aria-label="New episode note"]','Keep this draft');
+    player.currentTime=80;
+    await render(true);
+    expect(q('.adaptive-aura').classList.contains('color-mode')).toBe(true);
+    expect(q('.yt-player-mount')).toBe(mount);
+    await click(q('#podcast-tab-player'));
+    expect(q('.podcast-capture-note').textContent).toContain('Continue note');
+    expect(q('.podcast-capture-note').textContent).toContain('0:42');
+    await click(q('.podcast-capture-note'));
+    expect((q('[aria-label="New episode note"]') as HTMLTextAreaElement).value).toBe('Keep this draft');
+    await render(false,false);
+    expect(q('.adaptive-aura').classList.contains('color-mode')).toBe(false);
+    expect(q('.yt-player-mount')).toBe(mount);
+    expect(player.pause).not.toHaveBeenCalled();
+    expect(q('.podcast-mini-bar').textContent).toContain('YouTube');
+  });
+  it('shares the labelled mini transport and keeps skip controls independent from expand',async()=>{
+    await noteTab();
+    const controlNames=(selector:string)=>Array.from(q(selector).querySelectorAll('.mini-skip, .mini-play')).map(el=>el.getAttribute('aria-label'));
+    expect(controlNames('.notes-mini-player')).toEqual(['Back 15 seconds','Play','Forward 15 seconds']);
+    expect(controlNames('.podcast-mini-bar')).toEqual(controlNames('.notes-mini-player'));
+    await click(q('.notes-mini-player [aria-label="Back 15 seconds"]'));
+    expect(player.skip).toHaveBeenLastCalledWith(-15);
+    await render(true,false);
+    await click(q('.podcast-mini-bar [aria-label="Forward 15 seconds"]'));
+    expect(player.skip).toHaveBeenLastCalledWith(15);
+    expect(expanded).not.toHaveBeenCalled();
+    await click(q('.podcast-mini-bar [aria-label="Open podcast player"]'));
+    expect(expanded).toHaveBeenCalledWith(true);
+    expect(q('.podcast-mini-bar').querySelector('button button')).toBeNull();
+  });
+  it('shows the image fallback if the original episode cover cannot load offline',async()=>{
+    await act(async()=>root.unmount());root=createRoot(host);
+    await render(true,true,{...item,image:'https://publisher.example/cover.jpg'});
+    const image=q('.artwork-container img');
+    expect(image.getAttribute('alt')).toBe(item.title);
+    await act(async()=>image.dispatchEvent(new Event('error',{bubbles:true})));
+    expect(q('.artwork-container .artwork-placeholder')).toBeTruthy();
+    expect(host.querySelector('.artwork-container img')).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 import {
   BadRequestException, Body, Controller, Delete, Get, Injectable, Module, Param, Patch, Post,
-  Query, UseGuards,
+  Query, ServiceUnavailableException, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
 import { patchOf } from '../common/zod-patch';
@@ -64,6 +64,14 @@ export const sessionsWindow = z.coerce.number().int().min(1).max(400).default(12
 /** The most rows one stats read returns — years of daily reading. */
 export const SESSIONS_LIMIT = 5000;
 
+/** A rollout may temporarily have the old schema or a stale PostgREST schema
+ * cache. Only the two new provenance columns qualify; never hide other DB
+ * failures (especially permissions). */
+function missingPlaybackSourceColumns(error: { code?: string; message: string } | null): boolean {
+  return Boolean(error && ['42703', 'PGRST204'].includes(error.code ?? '') &&
+    /\bplayback_source(?:_id)?\b/i.test(error.message));
+}
+
 /**
  * Insert a row; if it carries an id that already exists (a retried offline
  * write whose first attempt succeeded), return the existing row instead of
@@ -75,6 +83,12 @@ export async function insertOnce(
   row: Record<string, unknown>,
 ): Promise<unknown> {
   const res = await db.from(table).insert(row).select('*').single();
+  if ((row.playback_source !== undefined || row.playback_source_id !== undefined) &&
+      missingPlaybackSourceColumns(res.error)) {
+    // A 503 keeps this durable client operation queued; a 400 would discard
+    // it. Never strip source identity and silently sync an ambiguous timestamp.
+    throw new ServiceUnavailableException('Podcast timestamp sync needs migration 0043. Your device will retry.');
+  }
   if (res.error && (res.error as { code?: string }).code === '23505' && row.id) {
     return one(await db.from(table).select('*').eq('id', row.id as string).maybeSingle());
   }
@@ -210,27 +224,26 @@ export class ReaderService {
   async recentListening(user: AuthUser, days: number, now = new Date()) {
     const db = this.supabase.forUser(user.token);
     const since = new Date(now.getTime() - days * 86_400_000).toISOString();
-    return many(
-      await db
+    const base = 'id, library_item_id, started_at, ended_at, start_seconds, end_seconds';
+    const query = (columns: string) => db
         .from('listening_sessions')
-        .select('id, library_item_id, started_at, ended_at, start_seconds, end_seconds, playback_source, playback_source_id')
+        .select(columns)
         .gte('started_at', since)
         .order('started_at', { ascending: true })
-        .limit(SESSIONS_LIMIT),
-    );
+        .limit(SESSIONS_LIMIT);
+    const result = await query(base + ', playback_source, playback_source_id');
+    return many(missingPlaybackSourceColumns(result.error) ? await query(base) : result);
   }
 
   // ---- knowledge (derived, never duplicated) ----
   async knowledge(user: AuthUser) {
     const db = this.supabase.forUser(user.token);
-    const annotations = many(
-      await db
-        .from('annotations')
-        // `type` so the client can label a podcast note's `page` as a
-        // timestamp rather than a page number.
-        .select('id, kind, page, chapter, title, body, anchor_text, color, created_at, playback_source, playback_source_id, library_item_id, library_items(id, title, type, creator, cover_url)')
-        .order('created_at', { ascending: false }),
-    );
+    // Continue serving existing Knowledge entries during a rolling migration.
+    const fields = 'id, kind, page, chapter, title, body, anchor_text, color, created_at';
+    const relation = ', library_item_id, library_items(id, title, type, creator, cover_url)';
+    const query = (columns: string) => db.from('annotations').select(columns).order('created_at', { ascending: false });
+    const result = await query(fields + ', playback_source, playback_source_id' + relation);
+    const annotations = many(missingPlaybackSourceColumns(result.error) ? await query(fields + relation) : result);
     const bookmarks = many(
       await db
         .from('bookmarks')

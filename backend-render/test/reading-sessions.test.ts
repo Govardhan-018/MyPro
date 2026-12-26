@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ReaderController, ReaderService, SESSIONS_LIMIT, sessionsWindow } from '../src/library/reader.module';
+import { insertOnce, ReaderController, ReaderService, SESSIONS_LIMIT, sessionsWindow } from '../src/library/reader.module';
 
 /** Phase 14.4 — the read behind the Library's reading stats. */
 
@@ -99,5 +99,49 @@ describe('listening sessions (week/month "Listened")', () => {
     expect(seen).toBe(0);
     await controller.listeningSessions({} as never, undefined);
     expect(seen).toBe(120);
+  });
+});
+
+describe('podcast provenance migration safety', () => {
+  const missing = { code: '42703', message: 'column annotations.playback_source does not exist' };
+  const user = { id: 'u', token: 't' } as never;
+  function oldSchema(error = missing) {
+    const selects: string[] = [];
+    const db = { from: (table: string) => ({
+      select: (columns: string) => {
+        selects.push(columns);
+        const response = columns.includes('playback_source') ? { error, data: null } :
+          { error: null, data: [{ id: table + '-legacy' }] };
+        const builder = {
+          gte: () => builder,
+          order: () => builder,
+          limit: async () => response,
+          then: (resolve: (value: unknown) => unknown) => Promise.resolve(response).then(resolve),
+        };
+        return builder;
+      },
+    }) };
+    return { service: new ReaderService({ forUser: () => db } as never), selects };
+  }
+  it('keeps legacy Knowledge and listening reads available before schema migration', async () => {
+    const { service, selects } = oldSchema();
+    expect(await service.knowledge(user)).toEqual({
+      annotations: [{ id: 'annotations-legacy' }], bookmarks: [{ id: 'bookmarks-legacy' }],
+    });
+    expect(await service.recentListening(user, 7)).toEqual([{ id: 'listening_sessions-legacy' }]);
+    expect(selects.filter(s => s.includes('playback_source'))).toHaveLength(2);
+    expect(selects).toHaveLength(5);
+  });
+  it('does not mask authorization and other unrelated errors', async () => {
+    const { service, selects } = oldSchema({ code: '42501', message: 'permission denied for playback_source' });
+    await expect(service.knowledge(user)).rejects.toThrow('permission denied');
+    expect(selects).toHaveLength(1);
+  });
+  it('keeps provenance writes retryable until the migration is ready, without losing the source', async () => {
+    const db = { from: () => ({ insert: () => ({ select: () => ({
+      single: async () => ({ data: null, error: { code: 'PGRST204', message: "Could not find the 'playback_source' column" } }),
+    }) }) }) } as never;
+    await expect(insertOnce(db, 'annotations', { playback_source: 'rss', playback_source_id: 'example-guid' }))
+      .rejects.toMatchObject({ status: 503 });
   });
 });
