@@ -9,9 +9,9 @@ export interface PodcastSource {
 }
 export function publicHttps(raw: string): URL {
   const u = new URL(raw);
-  if (u.protocol !== 'https:' || u.username || u.password ||
-      /(^|\.)(youtube\.com|youtu\.be|googlevideo\.com|youtube-nocookie\.com|ytimg\.com)$/i.test(u.hostname) ||
-      /(^localhost$|\.local$|^\d+\.\d+\.\d+\.\d+$|:)/i.test(u.hostname)) {
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || u.hostname.endsWith('.') ||
+      /(^|\.)(youtube\.com|youtu\.be|googlevideo\.com|youtube-nocookie\.com|ytimg\.com|youtubei\.googleapis\.com|youtube\.googleapis\.com)$/i.test(u.hostname) ||
+      /(^localhost$|\.(local|internal|lan|onion|home|arpa)$|^\d+\.\d+\.\d+\.\d+$|:)/i.test(u.hostname)) {
     throw new Error('Use a public HTTPS podcast RSS or publisher audio URL, never a YouTube link.');
   }
   return u;
@@ -39,12 +39,13 @@ export function parsePodcastFeed(xml: string, feed: string): PodcastSource[] {
   const doc = new DOMParser().parseFromString(xml,'application/xml');
   if (doc.querySelector('parsererror') || !doc.querySelector('rss > channel')) throw new Error('This address is not a valid RSS podcast feed.');
   return Array.from(doc.querySelectorAll('channel > item')).flatMap(item => {
-    const enc = item.querySelector('enclosure');
+    const enclosures = Array.from(item.children).filter(e => e.tagName === 'enclosure' && e.getAttribute('type')?.toLowerCase().startsWith('audio/'));
+    const enc = enclosures.length === 1 ? enclosures[0] : undefined;
     const url = enc?.getAttribute('url');
     const title = item.querySelector('title')?.textContent?.trim();
     const guid = item.querySelector('guid')?.textContent?.trim();
     if (!url || !title || !guid || !enc?.getAttribute('type')?.toLowerCase().startsWith('audio/')) return [];
-    try { publicHttps(url); } catch { return []; }
+    try { if (/(^|\.)(apple\.com|mzstatic\.com)$/.test(publicHttps(url).hostname)) return []; } catch { return []; }
     const length = Number(enc.getAttribute('length'));
     return [{feed,guid,title,audioUrl:url,bytes:Number.isSafeInteger(length)&&length>0?length:null,
       duration:duration(item.getElementsByTagName('itunes:duration')[0]?.textContent??'')}];
@@ -57,10 +58,4 @@ export async function resolvePodcastRss(feed: string,title: string, signal?:Abor
   const xml = await response.text();
   if (xml.length>12_000_000) throw new Error('RSS feed is too large.');
   return matchPodcastEpisode(title,parsePodcastFeed(xml,feed));
-}
-export function configuredPodcastFeed(show: string): string {
-  try {
-    const feeds = JSON.parse(import.meta.env.VITE_PODCAST_FEEDS || '{}') as Record<string,string>;
-    return Object.entries(feeds).find(([name])=>norm(name)===norm(show))?.[1] ?? '';
-  } catch { return ''; }
 }

@@ -85,12 +85,15 @@ async function runPodcastDownload(key:string,source:PodcastSource,transport:Down
     try{await navigator.storage?.persist?.();const estimate=await navigator.storage?.estimate?.();if(total&&estimate?.quota&&estimate.usage!==undefined&&estimate.quota-estimate.usage<total+CHUNK)throw new Error('Not enough device storage.');}catch(e){if(e instanceof Error&&e.message==='Not enough device storage.')throw e;}
     const response=await transport(source,ctrl.signal);
     if(!response.ok||response.type==='opaque'||!response.body)throw new Error('Publisher audio download is unavailable.');
-    // A relay, if configured, performs its own redirect/host verification.
+    // The authenticated relay performs its own publisher/redirect verification.
     if(transport===direct)publicHttps(response.url ||source.audioUrl);
     const contentType=response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
     if(!contentType?.startsWith('audio/'))throw new Error('Publisher did not return an audio file.');
     const length=Number(response.headers.get('content-length'));
-    if(length>0&&Number.isSafeInteger(length))total=length;
+    if(length>0&&Number.isSafeInteger(length)){
+      if(source.bytes!==null&&length!==source.bytes){await response.body.cancel();throw new Error('Publisher audio length changed.');}
+      total=length;
+    }
     if(total&&total>MAX_BYTES)throw new Error('Episode exceeds the 512 MB download limit.');
     if(typeof navigator.storage?.getDirectory==='function'&&typeof globalThis.FileSystemFileHandle?.prototype?.createWritable==='function'){
       try{await folder();backend='opfs';}catch{backend='idb';}

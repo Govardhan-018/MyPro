@@ -2,7 +2,7 @@
   "name": "mypro-backend-render",
   "version": "0.1.0",
   "private": true,
-  "description": "MyPro core API — always-on CRUD, scheduler and notifications (deployed on Render).",
+  "description": "MyPro core API \u2014 always-on CRUD, scheduler and notifications (deployed on Render).",
   "scripts": {
     "build": "nest build",
     "start": "node dist/main.js",
@@ -22,10 +22,12 @@
     "dotenv": "^16.4.5",
     "express-rate-limit": "^7.4.0",
     "helmet": "^8.0.0",
+    "ipaddr.js": "1.9.1",
     "jose": "^5.9.0",
     "luxon": "^3.5.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
+    "saxes": "6.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

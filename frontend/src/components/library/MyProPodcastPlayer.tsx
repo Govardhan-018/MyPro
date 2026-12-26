@@ -37,9 +37,9 @@ import {
 import type { LibraryItem, NoteItem } from "../../types/library";
 import { extractVideoId } from "../../lib/youtube";
 import { useLocalAudio } from "../../lib/useLocalAudio";
-import { configuredPodcastFeed, resolvePodcastRss, type PodcastSource } from "../../lib/podcastRss";
+import { resolvePodcastRss, type PodcastSource } from "../../lib/podcastRss";
 import { usePodcastDownload, startPodcastDownload, cancelPodcastDownload, deletePodcastDownload, openPodcastAudio } from "../../lib/offlinePodcasts";
-import { podcastDownloadTransport } from "../../lib/podcastDownloadTransport";
+import { discoverPodcastSource, PodcastDiscoveryError, podcastDownloadTransport } from "../../lib/podcastDownloadTransport";
 import { useYouTubePlayer } from "../../lib/useYouTubePlayer";
 import { useMediaSession } from "../../lib/useMediaSession";
 import { useListeningLog } from "../../lib/listeningLog";
@@ -198,9 +198,12 @@ export function MyProPodcastPlayer({
   const videoId = extractVideoId(youtubeUrl);
   const download = usePodcastDownload(itemId ?? podcast.title);
   const [rssSource,setRssSource]=useState<PodcastSource|null>(()=>readEpisodeValue(notesKey+'.rss',null));
-  const [feed,setFeed]=useState(()=>readEpisodeValue(episodeNotesKey('feed:'+podcastName),configuredPodcastFeed(podcastName)));
+  const [feed,setFeed]=useState(()=>readEpisodeValue(episodeNotesKey('feed:'+podcastName),''));
   const [sourceOpen,setSourceOpen]=useState(false),[resolving,setResolving]=useState(false);
   const [sourceError,setSourceError]=useState<string|null>(null);
+  const [noPublisherMatch,setNoPublisherMatch]=useState(false);
+  const discoveryAbort=useRef<AbortController|null>(null);
+  useEffect(()=>()=>discoveryAbort.current?.abort(),[]);
   const [offlineUrl,setOfflineUrl]=useState<string|null>(null);
   const [preferLocal,setPreferLocal]=useState(true);
   const [sleepDeadline,setSleepDeadline]=useState<number|null>(null);
@@ -222,21 +225,28 @@ export function MyProPodcastPlayer({
     }).catch(e=>{if(active)setSourceError(e instanceof Error?e.message:'Could not read offline audio.');});
     return()=>{active=false;if(objectUrl)URL.revokeObjectURL(objectUrl);setOfflineUrl(null);};
   },[download.key,download.stored?.file]);
-  // A new feed/title must be matched uniquely, never infer audio from YouTube.
-  const findRss=async()=>{
-    if(!feed.trim()){setSourceOpen(true);return;}
-    setResolving(true);setSourceError(null);
+  // Search saved episode metadata automatically. A manually supplied official
+  // feed is allowed for browser-direct CORS downloads, never an arbitrary relay.
+  const findRss=async(manual=false)=>{
+    if(discoveryAbort.current)return;
+    if(manual&&!feed.trim()){setSourceOpen(true);return;}
+    if(!manual&&!canSync){if(feed.trim())manual=true;else{setSourceOpen(true);setSourceError('Enter the official RSS feed, or sign in for automatic discovery.');return;}}
+    const ctrl=new AbortController();discoveryAbort.current=ctrl;
+    setResolving(true);setSourceError(null);setNoPublisherMatch(false);
     try{
-      const found=await resolvePodcastRss(feed.trim(),episodeTitle);
+      const found=manual?await resolvePodcastRss(feed.trim(),episodeTitle,ctrl.signal):await discoverPodcastSource(itemId!,ctrl.signal);
+      if(ctrl.signal.aborted)return;
       if(!writeEpisodeValue(notesKey+'.rss',found))throw new Error('Could not save the RSS source on this device.');
-      writeEpisodeValue(episodeNotesKey('feed:'+podcastName),feed.trim());
-      setRssSource(found);setSourceOpen(false);
+      writeEpisodeValue(episodeNotesKey('feed:'+podcastName),found.feed);
+      setFeed(found.feed);setRssSource(found);setSourceOpen(false);
       return found;
-    }catch(e){setSourceError(e instanceof Error?e.message:'RSS not available.');}
-    finally{setResolving(false);}
+    }catch(e){
+      if(!ctrl.signal.aborted){setNoPublisherMatch(e instanceof PodcastDiscoveryError&&e.noMatch);setSourceError(e instanceof Error?e.message:'RSS not available.');setSourceOpen(true);}
+    }finally{discoveryAbort.current=null;setResolving(false);}
   };
   const prettyBytes=(bytes:number)=>bytes>=1e6?`${(bytes/1e6).toFixed(1)} MB`:`${Math.round(bytes/1000)} KB`;
   const downloadAudio=async()=>{
+    if(discoveryAbort.current){discoveryAbort.current.abort();return;}
     if(download.state.phase==='downloading'){cancelPodcastDownload(download.key);return;}
     if(download.stored){setSourceOpen(v=>!v);return;}
     const found=rssSource??await findRss();
@@ -785,7 +795,7 @@ export function MyProPodcastPlayer({
                 </h3>
                 {creator && creator !== podcastName && <span className="podcast-creator-name">{creator}</span>}
                 <div className="podcast-source-line">
-                  {usingRss?<span className="offline-ready"><CheckCircle2 size={14}/> Downloaded · RSS audio</span>:hasMedia?<span><Wifi size={14}/> YouTube · Stream only</span>:<span><Info size={14}/> No audio source</span>}
+                  {usingRss?<span className="offline-ready"><CheckCircle2 size={14}/> Downloaded · RSS audio</span>:hasMedia?<span><Wifi size={14}/> YouTube · {noPublisherMatch?'Stream only':verifiedSource?'RSS available':'Streaming'}</span>:<span><Info size={14}/> No audio source</span>}
                   {download.stored&&<button type="button" onClick={()=>{playback.pause();setPreferLocal(v=>!v);setUndoSeek(null);}}>{usingRss?'Switch to YouTube':'Play downloaded audio'}</button>}
                 </div>
               </div>
@@ -901,7 +911,7 @@ export function MyProPodcastPlayer({
               </button>
 
               <button type="button" className="control-pill-btn" onClick={()=>setSleepMenu(v=>!v)} aria-expanded={sleepMenu}><Moon size={19}/><span>{sleepDeadline||sleepAtEnd?'Timer set':'Sleep timer'}</span></button>
-              <button type="button" className="control-pill-btn" onClick={()=>void downloadAudio()} disabled={resolving} aria-label={download.state.phase==='downloading'?'Cancel download':download.stored?'Manage download':'Download audio'}>{download.state.phase==='downloading'?<X size={19}/>:download.stored?<CheckCircle2 size={19}/>:<Download size={19}/>}<span>{resolving?'Checking…':download.state.phase==='downloading'?'Cancel':download.stored?'Downloaded':'Download'}</span></button>
+              <button type="button" className="control-pill-btn" onClick={()=>void downloadAudio()} aria-label={resolving?'Cancel RSS search':download.state.phase==='downloading'?'Cancel download':download.stored?'Manage download':'Download audio'}>{download.state.phase==='downloading'?<X size={19}/>:download.stored?<CheckCircle2 size={19}/>:<Download size={19}/>}<span>{resolving?'Cancel search':download.state.phase==='downloading'?'Cancel':download.stored?'Downloaded':'Download'}</span></button>
             </div>
             {sleepMenu&&<div className="podcast-action-panel" aria-label="Sleep timer options">
               {[15,30,60].map(min=><button key={min} type="button" onClick={()=>{setSleepDeadline(Date.now()+min*60000);setSleepAtEnd(false);setSleepMenu(false);}}>{min} min</button>)}
@@ -916,7 +926,8 @@ export function MyProPodcastPlayer({
             {sourceOpen&&<div className="podcast-action-panel podcast-source-panel">
               {download.stored?<><span>{prettyBytes(download.stored.bytes)} on this device</span><button type="button" onClick={()=>void removeDownload()}><Trash2 size={15}/> Remove audio</button></>:<>
                 <label>Publisher RSS feed<input type="url" value={feed} placeholder="https://…/podcast/rss" onChange={e=>setFeed(e.target.value)}/></label>
-                <button type="button" disabled={resolving||!feed.trim()} onClick={()=>void findRss()}>Find matching audio</button>
+                <button type="button" disabled={resolving} onClick={()=>void findRss()}>Discover automatically</button>
+                <button type="button" disabled={resolving||!feed.trim()} onClick={()=>void findRss(true)}>Check official RSS</button>
               </>}
               <small>Total podcast storage: {prettyBytes(download.used)}</small>
               {download.all.filter(r=>r.key!==download.key).map(r=><div className="podcast-stored-row" key={r.key}><span>{r.source.title}<small>{prettyBytes(r.bytes)}</small></span><button type="button" aria-label={`Remove ${r.source.title}`} onClick={()=>void deletePodcastDownload(r.key).catch(e=>setSourceError(e instanceof Error?e.message:'Could not remove audio.'))}><Trash2 size={14}/></button></div>)}
