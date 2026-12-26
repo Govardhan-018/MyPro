@@ -7382,6 +7382,7 @@ button.learning-thumbnail {
   padding: var(--reader-swipe-padding, 0);
   overflow: clip;
   contain: paint;
+  background: var(--book-paper);
 }
 .mypro-dark-reader [data-swipe-preview="next"] {
   left: 100%;
@@ -7390,6 +7391,15 @@ button.learning-thumbnail {
 .mypro-dark-reader [data-swipe-preview="previous"] {
   left: -100%;
   right: 100%;
+}
+.mypro-dark-reader.experience-folio .reader-swipe-stage[data-prepared] :is([data-swipe-preview="next"],[data-swipe-preview="previous"]) .reader-page-wrapper {
+  will-change: transform;
+}
+.mypro-dark-reader.experience-folio [data-swipe-preview="next"] .reader-page-wrapper {
+  transform-origin: left center;
+}
+.mypro-dark-reader.experience-folio [data-swipe-preview="previous"] .reader-page-wrapper {
+  transform-origin: right center;
 }
 .mypro-dark-reader [data-swipe-preview="current"] .reader-page-wrapper {
   transform: translateY(calc(-1 * var(--reader-swipe-scroll, 0px)));
@@ -7581,7 +7591,7 @@ button.learning-thumbnail {
   .mypro-dark-reader .reader-selection-dock > button { font-size: 10px; }
 }
 
-/* Adaptive reading — a single document and navigation engine, three visual
+/* Original studio reading — a single document and navigation engine, three visual
    rhythms. Keep the app's established UI fonts; the chosen book font inherits. */
 .mypro-dark-reader {
   --book-paper: #faf7ef; --book-ink: #302d28; --book-muted: #6d6458;
@@ -7635,17 +7645,11 @@ button.learning-thumbnail {
 .mypro-dark-reader.experience-leaf .sheet-heading h2 { text-align: center; letter-spacing: -.025em; }
 .mypro-dark-reader.experience-leaf .sheet-divider { margin-inline: auto; }
 /* Folio is a bound book, not Quiet Leaf with a nearly invisible tint.
-   Keep the sheet full-width; the shallow binding and warm edge shading
-   remain visible even when the reader chooses Paper or Sepia manually. */
+   Keep the original warm paper and shallow binding, full-width. */
 .mypro-dark-reader.experience-folio {
   --folio-binding: #8b755a;
   --folio-crease: #5d432b26;
   --folio-edge: #5d432b10;
-}
-.mypro-dark-reader.experience-folio.dark-theme {
-  --book-paper: #29241e; --book-ink: #e9deca; --book-muted: #b8a893;
-  --book-line: #514438; --book-accent: #c8ae82;
-  --folio-binding: #564337; --folio-crease: #0007; --folio-edge: #0002;
 }
 .reader-surface > .mypro-dark-reader.experience-folio .reader-page-sheet {
   background:
@@ -7666,26 +7670,17 @@ button.learning-thumbnail {
   margin: 16px auto 26px; width: 44px; height: 1px; background: var(--book-accent);
 }
 .mypro-dark-reader.experience-folio .sheet-bottom-meta { justify-content: center; }
-.reader-surface > .mypro-dark-reader.experience-folio.dark-theme :is(
-  .reader-top-toolbar, .reader-bottom-dock, .reader-sidebar, .reading-settings-menu, .reader-more-menu
-) { background: #211b17; }
-
 .mypro-dark-reader.experience-river .sheet-heading h2 { font-size: 1.75em; text-align: start; }
 .mypro-dark-reader.experience-river .sheet-paragraphs { gap: 1.08em; }
 .mypro-dark-reader.experience-river .drop-cap { float: none; font-size: inherit; line-height: inherit; margin: 0; padding: 0; color: inherit; }
 .mypro-dark-reader.experience-river .sheet-divider { width: 28px; }
-.mypro-dark-reader .theme-swatch.original { background: #faf7ef !important; }
-.mypro-dark-reader .theme-swatch.sepia { background: #f0e4cf !important; }
-.mypro-dark-reader .theme-swatch.dark { background: #202623 !important; }
-.mypro-dark-reader.experience-folio .theme-swatch.dark { background: #29241e !important; }
-.mypro-dark-reader .theme-swatch.adaptive { background: linear-gradient(115deg, #faf7ef 50%, #29241e 50%); }
-.mypro-dark-reader .reader-experience-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.mypro-dark-reader .reader-experience-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .mypro-dark-reader .reader-experience-options button {
-  display: grid; align-content: center; gap: 3px; min-height: 72px;
-  padding: 9px; border: 1px solid #ffffff25; border-radius: 9px;
+  display: grid; align-content: center; gap: 3px; min-height: 52px;
+  padding: 9px 12px; border: 1px solid #ffffff25; border-radius: 9px;
   background: #ffffff06; color: #f4f1e8; text-align: left;
 }
-.mypro-dark-reader .reader-experience-options button.active { border-color: #b8c39a; background: #b8c39a18; }
+.mypro-dark-reader .reader-experience-options button.active { border-color: #dedbd3; background: #ffffff12; }
 .mypro-dark-reader .reader-experience-options strong { font: 500 13px var(--font-ui); }
 .mypro-dark-reader .reader-experience-options small { font: 11px/1.4 var(--font-body); color: #b7bbb1; }
 .reader-surface > .mypro-dark-reader .reader-progress-line { height: 2px; background: var(--book-line); }
@@ -7699,18 +7694,19 @@ button.learning-thumbnail {
 }
 .mypro-dark-reader.quiet-chrome .reader-progress-line { position: absolute; top: 0; }
 .mypro-dark-reader .reader-turn-next > [data-sheet-page],
-.mypro-dark-reader .reader-turn-prev > [data-sheet-page] { animation: adaptive-turn 220ms cubic-bezier(.2,.75,.22,1) both; }
+.mypro-dark-reader .reader-turn-prev > [data-sheet-page] { animation: adaptive-turn 220ms cubic-bezier(.2,.7,.25,1) both; }
 .mypro-dark-reader .reader-turn-next { --turn-offset: 12px; --turn-angle: -5deg; }
 .mypro-dark-reader .reader-turn-prev { --turn-offset: -12px; --turn-angle: 5deg; }
-.mypro-dark-reader.experience-folio .reader-turn-next { --turn-offset: 8px; --turn-angle: -11deg; }
-.mypro-dark-reader.experience-folio .reader-turn-prev { --turn-offset: -8px; --turn-angle: 11deg; }
+.mypro-dark-reader.experience-folio .reader-turn-next { --turn-offset: 8px; --turn-angle: -13deg; }
+.mypro-dark-reader.experience-folio .reader-turn-prev { --turn-offset: -8px; --turn-angle: 13deg; }
 .mypro-dark-reader.experience-folio :is(.reader-turn-next,.reader-turn-prev) > [data-sheet-page] {
-  animation: adaptive-folio-turn 330ms cubic-bezier(.2,.75,.22,1) both;
+  animation: adaptive-folio-turn 350ms cubic-bezier(.2,.8,.2,1) both;
   transform-origin: left center;
 }
 .mypro-dark-reader.experience-folio .reader-turn-prev > [data-sheet-page] { transform-origin: right center; }
-@keyframes adaptive-turn { from { opacity: .5; transform: translateX(var(--turn-offset)); } to { opacity: 1; transform: none; } }
-@keyframes adaptive-folio-turn { from { opacity: .35; transform: perspective(1000px) rotateY(var(--turn-angle)) translateX(var(--turn-offset)); } to { opacity: 1; transform: none; } }
+.mypro-dark-reader.experience-river :is(.reader-turn-next,.reader-turn-prev) > [data-sheet-page] { animation-duration: 300ms; }
+@keyframes adaptive-turn { from { opacity: .08; transform: translateX(var(--turn-offset)); } to { opacity: 1; transform: none; } }
+@keyframes adaptive-folio-turn { from { opacity: .15; transform: perspective(1000px) rotateY(var(--turn-angle)) translateX(var(--turn-offset)); } to { opacity: 1; transform: none; } }
 .reader-surface:has(> .experience-folio) .book-opening-overlay { background: radial-gradient(ellipse at 50% 35%, #5b4534, #26221e 75%); }
 .reader-surface .turning-book-label { display: none; }
 .reader-surface:has(> .experience-folio) .turning-book-cover {

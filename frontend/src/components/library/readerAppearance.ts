@@ -1,19 +1,20 @@
 import type { ReaderTheme } from "../../types/library";
-export type ReaderExperience = "auto" | "leaf" | "folio" | "river";
-export type ReaderPalette = "auto" | ReaderTheme;
-export type ActiveExperience = Exclude<ReaderExperience, "auto">;
 
-/** Local time is sampled only when the book opens (or Auto is selected).
- * Do not change the paper tone in the middle of a session. */
-export function resolveExperience(value: ReaderExperience, hour: number): ActiveExperience {
-  return value === "auto" ? (hour >= 19 || hour < 6 ? "folio" : "leaf") : value;
+export type ReaderExperience = "leaf" | "folio" | "river";
+
+/** Upgrade the old automatic setting once, without changing a chosen style. */
+export function normalizeExperience(value: unknown, legacyTheme?: unknown): ReaderExperience {
+  if (value === "leaf" || value === "folio" || value === "river") return value;
+  return value === "auto" && legacyTheme === "dark" ? "folio" : "leaf";
 }
-export function resolvePalette(palette: ReaderPalette, experience: ActiveExperience): ReaderTheme {
-  return palette === "auto" ? (experience === "folio" ? "dark" : "original") : palette;
+
+/** The three original studio designs each own their paper and turn rhythm. */
+export const READER_EXPERIENCES = [
+  { id: "leaf", label: "Quiet Leaf", hint: "Clear, paper-like pages", theme: "original", turnMs: 220 },
+  { id: "folio", label: "The Folio", hint: "Warm book pages · tactile turns", theme: "sepia", turnMs: 350 },
+  { id: "river", label: "River Margin", hint: "Flowing text for long reading", theme: "original", turnMs: 300 },
+] as const satisfies readonly { id: ReaderExperience; label: string; hint: string; theme: ReaderTheme; turnMs: number }[];
+
+export function appearanceFor(experience: ReaderExperience) {
+  return READER_EXPERIENCES.find(option => option.id === experience) ?? READER_EXPERIENCES[0];
 }
-export const READER_EXPERIENCES: { id: ReaderExperience; label: string; hint: string }[] = [
-  { id: "auto", label: "Automatic", hint: "Quiet Leaf by day · Folio at night" },
-  { id: "leaf", label: "Quiet Leaf", hint: "Clear, paper-like pages" },
-  { id: "folio", label: "The Folio", hint: "Warm night pages · tactile turns" },
-  { id: "river", label: "River Margin", hint: "Flowing text for long reading" },
-];

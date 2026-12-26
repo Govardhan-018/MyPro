@@ -70,7 +70,7 @@ import { usePageSwipe } from "./usePageSwipe";
 import { selectedPassages, highlightSegments, type PassagePart } from "./readerSelection";
 import { captureReadingAnchor, readReadingPositions, restoreReadingAnchor, saveReadingAnchor, type ReadingAnchor } from "../../lib/readingHabit";
 import { OriginalPdfPage } from "./OriginalPdfPage";
-import { resolveExperience, resolvePalette, READER_EXPERIENCES, type ReaderExperience, type ReaderPalette } from "./readerAppearance";
+import { normalizeExperience, appearanceFor, READER_EXPERIENCES, type ReaderExperience } from "./readerAppearance";
 
 interface MyProDarkReaderProps {
   book: LibraryItem;
@@ -243,7 +243,6 @@ interface ReaderPrefs {
   lineSpacing: number;
   readingWidth: number;
   experience: ReaderExperience;
-  palette: ReaderPalette;
   haptics: boolean;
   readingMode: ReadingMode;
   /** The typeface the page is set in (lib/fonts READER_FONTS). */
@@ -265,8 +264,7 @@ const DEFAULT_PREFS: ReaderPrefs = {
   fontSize: 19,
   lineSpacing: 1.6,
   readingWidth: 720,
-  experience: 'auto',
-  palette: 'auto',
+  experience: 'leaf',
   haptics: true,
   readingMode: 'paginated',
   readerFont: DEFAULT_READER_FONT,
@@ -286,13 +284,12 @@ function readPrefs(): ReaderPrefs {
     const clamp = (value: unknown, min: number, max: number, fallback: number) =>
       typeof value === 'number' && value >= min && value <= max ? value : fallback;
     return {
-      theme: oneOf(saved.theme, ['dark', 'sepia', 'original'] as const, DEFAULT_PREFS.theme),
+      theme: appearanceFor(normalizeExperience(saved.experience, saved.theme)).theme,
       fontSize: clamp(saved.fontSize, FONT_MIN, FONT_MAX, defaultFontSize()),
       // A free range now, not three fixed steps — the slider can land anywhere.
       lineSpacing: clamp(saved.lineSpacing, LINE_MIN, LINE_MAX, DEFAULT_PREFS.lineSpacing),
       readingWidth: oneOf(saved.readingWidth, [640, 720, 800] as const, DEFAULT_PREFS.readingWidth),
-      experience: oneOf(saved.experience, ['auto', 'leaf', 'folio', 'river'] as const, DEFAULT_PREFS.experience),
-      palette: oneOf(saved.palette, ['auto', 'dark', 'sepia', 'original'] as const, DEFAULT_PREFS.palette),
+      experience: normalizeExperience(saved.experience, saved.theme),
       haptics: saved.haptics !== false,
       readingMode: oneOf(
         saved.readingMode,
@@ -436,11 +433,9 @@ export function MyProDarkReader({
   /** This device's reading preferences, restored from the last session. */
   const [prefs] = useState<ReaderPrefs>(readPrefs);
   const [experience, setExperience] = useState<ReaderExperience>(prefs.experience);
-  const [sessionHour, setSessionHour] = useState(() => new Date().getHours());
-  const [palette, setPalette] = useState<ReaderPalette>(prefs.palette);
   const [haptics, setHaptics] = useState(prefs.haptics);
-  const activeExperience = resolveExperience(experience, sessionHour);
-  const theme = resolvePalette(palette, activeExperience);
+  const appearance = appearanceFor(experience);
+  const theme = appearance.theme;
   const [zoomLevel, setZoomLevel] = useState<number>(100);
   /** A laptop-width window: the panel docks beside the page, focus mode, shortcuts. */
   const isDesktop = useMedia(DESKTOP_QUERY);
@@ -639,7 +634,7 @@ export function MyProDarkReader({
   }, [isOpen, pagePainted, busyChrome, revealChrome]);
 
   const onCanvasTap = (event: React.MouseEvent<HTMLElement>) => {
-    if (busyChrome || window.getSelection()?.toString() ||
+    if (swipe.consumeClick() || busyChrome || window.getSelection()?.toString() ||
         (event.target as HTMLElement).closest("button, a, input, select, textarea, mark")) return;
     if (quietChrome) revealChrome();
     else {
@@ -952,13 +947,7 @@ export function MyProDarkReader({
   };
 
   const chooseExperience = (next: ReaderExperience) => {
-    setSessionHour(new Date().getHours());
     setExperience(next);
-    // Selecting an experience applies its own palette, even if the previous
-    // experience had a manually chosen background. Otherwise Folio inherits
-    // Paper from Quiet Leaf and appears unchanged. A manual theme can still
-    // be selected afterwards and is remembered across opens.
-    setPalette("auto");
     if (next === "river") switchReadingMode("continuous");
     else switchReadingMode("paginated");
   };
@@ -997,14 +986,13 @@ export function MyProDarkReader({
       lineSpacing,
       readingWidth,
       experience,
-      palette,
       haptics,
       readingMode,
       readerFont,
       spread,
       panelPinned,
     });
-  }, [theme, fontSize, lineSpacing, readingWidth, experience, palette, haptics, readingMode, readerFont, spread, panelPinned]);
+  }, [theme, fontSize, lineSpacing, readingWidth, experience, haptics, readingMode, readerFont, spread, panelPinned]);
 
   // Only a laptop remembers the panel: on a phone it covers the page, so it
   // must never come back open on its own.
@@ -1489,7 +1477,8 @@ export function MyProDarkReader({
     readingMode === "paginated" && pagePainted && !isSidebarOpen && !selection &&
       !editor && !highlightPicker && !isSettingsOpen && !moreOpen && !isSearching && !ask && originalPage === null,
     reducedMotion, currentPage, totalPages,
-    (direction) => { setTurnMotion(null); pageHaptic(); flowTo(currentPageRef.current + direction); },
+    (direction) => { setTurnMotion(null); pageHaptic(); flowTo(currentPageRef.current + direction * pageStep); },
+    { step: pageStep, duration: appearance.turnMs, folio: experience === "folio" },
   );
   const turnPage = (direction: 1 | -1) => {
     swipe.cancel();
@@ -1819,8 +1808,8 @@ const key = `${page}-${idx}`;
             {content.partTitle || (hasAttachedPdf ? "" : "Part III: Crafting")}
           </span>
           <span className="sheet-page-marker">{page}</span>
-          {!preview && hasAttachedPdf && (
-            <button type="button" className="reader-original-link" onClick={() => {
+          {hasAttachedPdf && (
+            <button type="button" className="reader-original-link" onClick={preview ? undefined : () => {
               window.getSelection()?.removeAllRanges();
               setSelection(null);
               setOriginalPage(page);
@@ -1918,8 +1907,8 @@ const key = `${page}-${idx}`;
   const swipePreviews = useMemo(() => {
     if (readingMode !== "paginated" || reducedMotion || !pagePainted) return null;
     return ([-1, 0, 1] as const).map((direction) => {
-      const target = currentPage + direction;
-      if (target < 1 || target > totalPages) return null;
+      if ((direction === -1 && currentPage <= 1) || (direction === 1 && currentPage + pageStep > totalPages)) return null;
+      const target = Math.max(1, currentPage + direction * pageStep);
       const pages = spreadActive && target < totalPages ? [target, target + 1] : [target];
       return (
         <div key={target} data-swipe-preview={direction === 1 ? "next" : direction === -1 ? "previous" : "current"}
@@ -1932,7 +1921,7 @@ const key = `${page}-${idx}`;
       );
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentPage, totalPages, readingMode, reducedMotion, pagePainted, getPageContent, theme,
+  }, [currentPage, totalPages, pageStep, readingMode, reducedMotion, pagePainted, getPageContent, theme,
     spreadActive, readingWidth, sheetFontSize, lineSpacing, readerFont, annotations, activeMarker, emphasis, pdfStatus, book.title]);
   if (!isOpen) return null;
 
@@ -1941,7 +1930,7 @@ const key = `${page}-${idx}`;
     <div
       ref={readerContainerRef}
       data-no-tab-swipe
-      className={`mypro-dark-reader ${theme}-theme experience-${activeExperience} ${quietChrome && !busyChrome ? "quiet-chrome" : ""} ${colorMode ? "color-mode" : ""} mode-${readingMode} width-${widthPreset(readingWidth).id} ${
+      className={`mypro-dark-reader ${theme}-theme experience-${experience} ${quietChrome && !busyChrome ? "quiet-chrome" : ""} ${colorMode ? "color-mode" : ""} mode-${readingMode} width-${widthPreset(readingWidth).id} ${
         isSidebarOpen ? "panel-open" : ""
       } ${spreadActive ? "spread-on" : ""} ${focusMode ? "focus-mode" : ""} ${
         reveal ? `reveal-${reveal}` : ""
@@ -2119,7 +2108,7 @@ const key = `${page}-${idx}`;
                   <div className="settings-sheet-handle" aria-hidden="true" />
                   <div className="settings-menu-header">
                   <span className="section-kicker">READING ENVIRONMENT</span>
-                  <h4>Display & Theme</h4>
+                  <h4>Reading appearance</h4>
                 </div>
 
                 <div className="setting-section">
@@ -2167,27 +2156,6 @@ const key = `${page}-${idx}`;
                       <span className="reader-toggle-switch" aria-hidden="true" />
                     </button>
                   )}
-                </div>
-
-                <div className="setting-section">
-                  <span className="setting-label">BACKGROUND THEME</span>
-                  <div className="theme-toggle-row">
-                    <button type="button" className={`theme-option ${palette === "auto" ? "active" : ""}`} onClick={() => setPalette("auto")} aria-pressed={palette === "auto"}>
-                      <div className="theme-swatch adaptive" /><span>Auto</span>
-                    </button>
-                    {(["dark", "sepia", "original"] as ReaderTheme[]).map((t) => (
-                      <button
-                        key={t}
-                        type="button"
-                        className={`theme-option ${t}-btn ${palette === t ? "active" : ""}`}
-                        aria-pressed={palette === t}
-                        onClick={() => setPalette(t)}
-                      >
-                        <div className={`theme-swatch ${t}`} />
-                        <span>{t === "dark" ? "Dark" : t === "sepia" ? "Sepia" : "Paper"}</span>
-                      </button>
-                    ))}
-                  </div>
                 </div>
 
                 <div className="setting-section">

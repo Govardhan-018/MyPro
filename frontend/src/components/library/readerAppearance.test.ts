@@ -1,18 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { resolveExperience, resolvePalette } from "./readerAppearance";
-describe("adaptive reading appearance", () => {
-  it("uses day and night profiles at precise local-time boundaries", () => {
-    expect([0, 5, 6, 12, 18, 19, 23].map(hour => resolveExperience("auto", hour)))
-      .toEqual(["folio", "folio", "leaf", "leaf", "leaf", "folio", "folio"]);
+import { appearanceFor, normalizeExperience, READER_EXPERIENCES } from "./readerAppearance";
+
+describe("original studio appearances", () => {
+  it("offers only the three original presets, with their own paper and timing", () => {
+    expect(READER_EXPERIENCES.map(({ label, theme, turnMs }) => [label, theme, turnMs])).toEqual([
+      ["Quiet Leaf", "original", 220],
+      ["The Folio", "sepia", 350],
+      ["River Margin", "original", 300],
+    ]);
+    expect(appearanceFor("folio").theme).toBe("sepia");
   });
-  it("keeps all manual experiences and independent palettes available", () => {
-    for (const experience of ["leaf", "folio", "river"] as const) {
-      expect(resolveExperience(experience, 0)).toBe(experience);
-      expect(resolveExperience(experience, 12)).toBe(experience);
-      for (const palette of ["original", "sepia", "dark"] as const)
-        expect(resolvePalette(palette, experience)).toBe(palette);
+  it("upgrades old automatic modes once and ignores legacy manual palettes", () => {
+    expect(normalizeExperience("auto", "dark")).toBe("folio");
+    expect(normalizeExperience("auto", "original")).toBe("leaf");
+    expect(normalizeExperience(undefined)).toBe("leaf");
+    expect(normalizeExperience("invalid")).toBe("leaf");
+    for (const { id } of READER_EXPERIENCES) {
+      expect(normalizeExperience(id, "dark")).toBe(id);
+      expect(normalizeExperience(id, "original")).toBe(id);
     }
-    expect(resolvePalette("auto", "folio")).toBe("dark");
-    expect(resolvePalette("auto", "leaf")).toBe("original");
   });
 });

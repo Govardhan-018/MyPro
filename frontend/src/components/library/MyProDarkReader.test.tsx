@@ -137,66 +137,100 @@ describe('Reader opening and Contents', () => {
     expect(host.querySelectorAll('[data-sheet-page]')).toHaveLength(1);
     const next = stage.querySelector('[data-swipe-preview="next"]');
     expect(next?.querySelector('.sheet-page-marker')?.textContent).toBe('13');
+    expect(next?.querySelector('.reader-original-link')?.textContent).toBe('Original page');
     await act(async () => host.querySelector<HTMLButtonElement>('button[title="Next page ( → )"]')!.click());
     expect(stage.querySelector('[data-swipe-preview="current"]')).toBe(next);
     expect(host.querySelector('[data-sheet-page="13"]')).not.toBeNull();
   });
 
-  it('selecting Folio applies its own night palette even after Paper was manually chosen', async () => {
+  it('previews the whole next spread and commits a two-page gesture on desktop-sized reading', async () => {
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
+      matches: query === '(min-width: 1024px)' || query === '(min-width: 1180px)',
+      media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
+    })));
+    localStorage.setItem('mypro.reader.display', JSON.stringify({ readingMode: 'paginated', spread: true }));
+    pdf.source = source('ready', true);
+    await render(); await frame(); await frame();
+    const canvas = host.querySelector<HTMLElement>('.reader-main-canvas')!;
+    expect([...canvas.querySelectorAll<HTMLElement>('[data-sheet-page]')].map(p => p.dataset.sheetPage)).toEqual(['12', '13']);
+    const next = host.querySelector('[data-swipe-preview="next"]')!;
+    expect([...next.querySelectorAll('.sheet-page-marker')].map(p => p.textContent)).toEqual(['14', '15']);
+    Object.defineProperty(canvas, 'clientWidth', { value: 1280 });
+    const wrapper = canvas.querySelector<HTMLElement>('.reader-page-wrapper')!;
+    wrapper.setPointerCapture = vi.fn();
+    wrapper.hasPointerCapture = vi.fn(() => true);
+    wrapper.releasePointerCapture = vi.fn();
+    const stage = host.querySelector<HTMLElement>('.reader-swipe-stage')!;
+    const strip = stage.querySelector<HTMLElement>('.reader-swipe-strip')!;
+    const animation = { cancel: vi.fn(), onfinish: null as (() => void) | null };
+    strip.animate = vi.fn(() => animation) as unknown as HTMLElement['animate'];
+    const gesture = (type: string, x: number) => wrapper.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerType: 'touch', isPrimary: true,
+      pointerId: 1, clientX: x, clientY: 200,
+    }));
+    await act(async () => {
+      gesture('pointerdown', 500); gesture('pointermove', 200); gesture('pointerup', 200);
+      expect(animation.onfinish).not.toBeNull();
+      animation.onfinish?.();
+    });
+    expect(stage.querySelector('[data-swipe-preview="current"]')).toBe(next);
+    expect([...canvas.querySelectorAll<HTMLElement>('[data-sheet-page]')].map(p => p.dataset.sheetPage)).toEqual(['14', '15']);
+  });
+
+  it('offers only the original three styles, ignores old palette overrides and remembers the selection', async () => {
     localStorage.setItem('mypro.reader.display', JSON.stringify({
-      experience: 'leaf', palette: 'original', readingMode: 'continuous',
+      experience: 'folio', palette: 'original', theme: 'original', readingMode: 'continuous',
       fontSize: 21, lineSpacing: 1.9, readingWidth: 640,
     }));
     pdf.source = source('ready', true);
     await render(); await frame(); await frame();
     const reader = host.querySelector<HTMLElement>('.mypro-dark-reader')!;
-    expect(reader.classList.contains('original-theme')).toBe(true);
+    expect(reader.classList.contains('sepia-theme')).toBe(true);
     await act(async () => host.querySelector<HTMLButtonElement>('button[title="Reading settings ( S )"]')!.click());
-    const folio = [...host.querySelectorAll<HTMLButtonElement>('.reader-experience-options button')]
-      .find(b => b.textContent?.includes('The Folio'))!;
-    await act(async () => folio.click());
+    const options = [...host.querySelectorAll<HTMLButtonElement>('.reader-experience-options button')];
+    expect(options.map(b => b.querySelector('strong')?.textContent)).toEqual(['Quiet Leaf', 'The Folio', 'River Margin']);
+    expect(host.querySelector('.theme-toggle-row')).toBeNull();
+    await act(async () => options[1].click());
     expect(reader.classList.contains('experience-folio')).toBe(true);
-    expect(reader.classList.contains('dark-theme')).toBe(true);
+    expect(reader.classList.contains('sepia-theme')).toBe(true);
     expect(reader.classList.contains('mode-paginated')).toBe(true);
-    expect(host.querySelector('[data-sheet-page="12"]')?.classList.contains('dark')).toBe(true);
-    expect(JSON.parse(localStorage.getItem('mypro.reader.display')!)).toMatchObject({
-      experience: 'folio', palette: 'auto', readingMode: 'paginated', fontSize: 21, lineSpacing: 1.9, readingWidth: 640,
+    expect(host.querySelector('[data-sheet-page="12"]')?.classList.contains('sepia')).toBe(true);
+    const stored = JSON.parse(localStorage.getItem('mypro.reader.display')!);
+    expect(stored).toMatchObject({
+      experience: 'folio', theme: 'sepia', readingMode: 'paginated', fontSize: 21, lineSpacing: 1.9, readingWidth: 640,
     });
-    // A palette can still be manually selected *after* choosing the experience.
-    await act(async () => host.querySelector<HTMLButtonElement>('.theme-option.original-btn')!.click());
-    expect(reader.classList.contains('experience-folio')).toBe(true);
-    expect(reader.classList.contains('original-theme')).toBe(true);
-    // Re-selecting Folio restores its default rather than leaving it stuck on Paper.
-    await act(async () => folio.click());
-    expect(reader.classList.contains('dark-theme')).toBe(true);
+    expect(stored).not.toHaveProperty('palette');
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render(); await frame(); await frame();
+    expect(host.querySelector('.mypro-dark-reader.experience-folio.sepia-theme')).not.toBeNull();
     expect(host.querySelector('[data-sheet-page="12"]')?.textContent).toContain('My actual page text.');
   });
 
-  it('preserves one book and its highlight state when selecting adaptive experiences and palettes', async () => {
+  it('keeps one book, its highlights and both reading modes when selecting the original experiences', async () => {
     pdf.source = source('ready', true);
-    await render(); await frame(); await frame();
+    await render({ ...book, annotations: [{
+      id: 'test-highlight', kind: 'highlight', page: 12, paragraph: 0,
+      anchorText: 'actual', anchorStart: 3, createdAt: '2025-01-01T00:00:00Z', color: 'yellow',
+    }] }); await frame(); await frame();
     const reader = host.querySelector<HTMLElement>('.mypro-dark-reader')!;
     await act(async () => host.querySelector<HTMLButtonElement>('button[title="Reading settings ( S )"]')!.click());
     const option = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('.reader-experience-options button')].find(b => b.querySelector('strong')?.textContent === label)!;
     await act(async () => option('The Folio').click());
     expect(reader.classList.contains('experience-folio')).toBe(true);
-    expect(reader.classList.contains('dark-theme')).toBe(true);
-    expect(reader.classList.contains('mode-paginated')).toBe(true);
-    await act(async () => host.querySelector<HTMLButtonElement>('.theme-option.sepia-btn')!.click());
     expect(reader.classList.contains('sepia-theme')).toBe(true);
+    expect(reader.classList.contains('mode-paginated')).toBe(true);
     await act(async () => option('River Margin').click());
     expect(reader.classList.contains('experience-river')).toBe(true);
     expect(reader.classList.contains('mode-continuous')).toBe(true);
-    // Each experience starts from its own palette, not the previous selection.
     expect(reader.classList.contains('original-theme')).toBe(true);
     expect(host.querySelector('[data-sheet-page="12"]')?.textContent).toContain('My actual page text.');
     expect(JSON.parse(localStorage.getItem('mypro.reader.display')!).experience).toBe('river');
-    await act(async () => option('The Folio').click());
-    expect(reader.classList.contains('dark-theme')).toBe(true);
     await act(async () => option('Quiet Leaf').click());
     expect(reader.classList.contains('experience-leaf')).toBe(true);
     expect(reader.classList.contains('original-theme')).toBe(true);
     expect(reader.classList.contains('mode-paginated')).toBe(true);
+    expect(host.querySelector('[data-sheet-page="12"] mark')?.textContent).toBe('actual');
   });
 
   it('keeps daily goals and reminders out of Reader settings and the reading surface', async () => {
