@@ -14,6 +14,8 @@ export interface KnowledgeEntry {
   page: number;
   /** What the entry came from — a podcast's `page` is a timestamp. */
   sourceType?: 'book' | 'podcast' | 'article' | 'note';
+  playbackSource?: 'youtube' | 'rss';
+  playbackSourceId?: string;
   /** The library item it belongs to, its author/show, and cover. */
   sourceId?: string;
   creator?: string;
@@ -82,6 +84,8 @@ function annotationToEntry(a: Record<string, unknown>): KnowledgeEntry {
     bookTitle: bookTitle(a),
     page: numOr0(a.page),
     sourceType: sourceType(a),
+    playbackSource: a.playback_source === "youtube" || a.playback_source === "rss" ? a.playback_source : undefined,
+    playbackSourceId: str(a.playback_source_id),
     date: str(a.created_at) ?? '',
     tone: COLOR_TONE[str(a.color) ?? ''] ?? 'lavender',
     tags: [kind],

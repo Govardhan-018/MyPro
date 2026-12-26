@@ -874,3 +874,6 @@ See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, noti
 
 ### Scheduler upgrade (migration 0039)
 The agent's server cron remains the owner of scheduled work. New Remind me occurrences are server push jobs; calendar/legacy brief OS arming remains. Migration 0039 adds revision-checked transactional writes/claims, an AI/email execution journal and explicit uncertain outcomes. See [Phase 1 verification and deployment gate](UPGRADE_PHASE_1.md). Deploy migration before core/agent.
+
+### Offline podcasts — optional public publisher audio relay
+Audio never persists in the core API or Supabase. The core can stream a configured, verified publisher RSS enclosure for an authenticated user whose owned podcast matches the approved episode identity. The endpoint accepts a GUID only, checks exact redirect hosts, audio type and length, and bounds concurrent/total transfers. OPFS/IndexedDB holds downloaded audio and local manifests. Migration 0043 adds optional timestamp provenance to existing annotations and listening sessions only. See `docs/PODCAST_OFFLINE.md`.

@@ -23,6 +23,8 @@ const createAnnotation = z.object({
   page: z.number().int().min(0).optional(),
   paragraph: z.number().int().min(0).optional(),
   anchor_text: z.string().max(10_000).optional(),
+  playback_source: z.enum(['youtube', 'rss']).optional(),
+  playback_source_id: z.string().max(1000).optional(),
   title: z.string().max(300).optional(),
   body: z.string().max(50_000).optional(),
   color: z.string().max(32).optional(),
@@ -46,6 +48,10 @@ const sessionInput = z.object({
   start_seconds: z.number().int().optional(),
   end_seconds: z.number().int().optional(),
   notes: z.string().max(5000).optional(),
+});
+const listeningSessionInput = sessionInput.extend({
+  playback_source: z.enum(['youtube','rss']).optional(),
+  playback_source_id: z.string().max(1000).optional(),
 });
 
 /**
@@ -174,7 +180,7 @@ export class ReaderService {
     user: AuthUser,
     itemId: string,
     table: 'reading_sessions' | 'listening_sessions',
-    input: z.infer<typeof sessionInput>,
+    input: z.infer<typeof listeningSessionInput>,
   ) {
     const db = this.supabase.forUser(user.token);
     return insertOnce(db, table, { ...input, user_id: user.id, library_item_id: itemId });
@@ -207,7 +213,7 @@ export class ReaderService {
     return many(
       await db
         .from('listening_sessions')
-        .select('id, library_item_id, started_at, ended_at, start_seconds, end_seconds')
+        .select('id, library_item_id, started_at, ended_at, start_seconds, end_seconds, playback_source, playback_source_id')
         .gte('started_at', since)
         .order('started_at', { ascending: true })
         .limit(SESSIONS_LIMIT),
@@ -222,7 +228,7 @@ export class ReaderService {
         .from('annotations')
         // `type` so the client can label a podcast note's `page` as a
         // timestamp rather than a page number.
-        .select('id, kind, page, chapter, title, body, anchor_text, color, created_at, library_item_id, library_items(id, title, type, creator, cover_url)')
+        .select('id, kind, page, chapter, title, body, anchor_text, color, created_at, playback_source, playback_source_id, library_item_id, library_items(id, title, type, creator, cover_url)')
         .order('created_at', { ascending: false }),
     );
     const bookmarks = many(
@@ -283,7 +289,7 @@ export class ReaderItemController {
     @Param('itemId') itemId: string,
     @Body() body: unknown,
   ) {
-    return this.reader.addSession(user, itemId, 'listening_sessions', sessionInput.parse(body));
+    return this.reader.addSession(user, itemId, 'listening_sessions', listeningSessionInput.parse(body));
   }
 }
 

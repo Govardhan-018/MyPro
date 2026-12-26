@@ -79,7 +79,7 @@ describe('listening sessions (week/month "Listened")', () => {
     );
     expect(rows).toEqual([{ id: 'l1' }]);
     expect(calls).toContainEqual(['from', 'listening_sessions']);
-    expect(calls).toContainEqual(['select', 'id, library_item_id, started_at, ended_at, start_seconds, end_seconds']);
+    expect(calls).toContainEqual(['select', 'id, library_item_id, started_at, ended_at, start_seconds, end_seconds, playback_source, playback_source_id']);
     expect(calls).toContainEqual(['gte', 'started_at', '2026-12-01T00:00:00.000Z']);
     expect(calls).toContainEqual(['limit', SESSIONS_LIMIT]);
   });

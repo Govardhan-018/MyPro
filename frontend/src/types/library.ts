@@ -5,11 +5,15 @@ export type BookmarkItem = {
   createdAt: string;
 };
 
+export type PodcastTimestampSource = "youtube" | "rss";
+
 export type NoteItem = {
   id: string;
   page: number;
   text: string;
   createdAt: string;
+  playbackSource?: PodcastTimestampSource;
+  playbackSourceId?: string;
 };
 
 export type HighlightItem = {

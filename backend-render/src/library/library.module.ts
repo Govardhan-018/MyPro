@@ -2,6 +2,7 @@ import {
   Body, Controller, Delete, Get, Injectable, Module, Param, Patch, Post, Query, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { PodcastAudioController } from './podcast-audio';
 import { patchOf } from '../common/zod-patch';
 import { SupabaseService } from '../common/supabase.service';
 import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
@@ -259,7 +260,7 @@ export class CollectionsController {
 }
 
 @Module({
-  controllers: [LibraryController, CollectionsController],
+  controllers: [LibraryController, CollectionsController, PodcastAudioController],
   providers: [LibraryService],
 })
 export class LibraryModule {}

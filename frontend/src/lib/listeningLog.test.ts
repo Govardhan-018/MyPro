@@ -25,3 +25,8 @@ describe("listeningSessionBody", () => {
     expect(body).toMatchObject({ start_seconds: 0, end_seconds: 0 });
   });
 });
+
+it('preserves source-specific listening session provenance',()=>{
+  const t=Date.parse("2026-12-07T10:00:00Z");
+  expect(listeningSessionBody({startedAt:t,startSeconds:90,playbackSource:"rss",playbackSourceId:"episode-guid"},t+60000,150,"session")).toMatchObject({playback_source:"rss",playback_source_id:"episode-guid",start_seconds:90,end_seconds:150});
+});

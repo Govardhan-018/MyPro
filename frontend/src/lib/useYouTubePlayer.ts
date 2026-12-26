@@ -55,6 +55,7 @@ export function useYouTubePlayer({
   const rateRef = useRef(rate);
   const endedRef = useRef(onEnded);
   endedRef.current = onEnded;
+  startRef.current = startAt;
   rateRef.current = rate;
 
   const containerRef = useCallback((node: HTMLDivElement | null) => {
@@ -66,6 +67,8 @@ export function useYouTubePlayer({
     setReady(false);
     setPlaying(false);
     setEnded(false);
+    setDuration(0);
+    setCurrentTime(startRef.current);
     setError(null);
     if (!videoId || !nodeRef.current) return;
 

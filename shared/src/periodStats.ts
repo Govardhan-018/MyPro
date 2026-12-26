@@ -27,6 +27,8 @@ import {
 export type StatsPeriod = 'week' | 'month';
 
 export interface ListeningSessionRow {
+  playback_source?: "youtube" | "rss" | null;
+  playback_source_id?: string | null;
   library_item_id: string;
   started_at: string;
   ended_at?: string | null;

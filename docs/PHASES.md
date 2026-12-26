@@ -1281,3 +1281,6 @@ See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, noti
 ### Health episode repair (0040)
 - One card/episode, end-date lock, prefilled append workflow, confirmed reopen, ordered timeline, recovery and typo correction. No original rows or child records are discarded.
 - Review preview, manually apply self-contained 0040, and verify app deployment. Optional separate backup; atomic data preservation is enforced by the migration. See [HEALTH_EPISODES.md](HEALTH_EPISODES.md).
+
+### Offline podcasts (feature branch, awaiting device and deployment verification)
+RSS publisher-only downloads stored on device; separate audio and YouTube clocks; timestamp-source metadata on annotations, one-tap capture, deliberate seek, 15s mini controls, sleep timer and wide artwork. See `docs/PODCAST_OFFLINE.md` for verified source configuration, migration and Android acceptance checklist. No audio storage in Supabase.

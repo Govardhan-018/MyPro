@@ -1885,7 +1885,8 @@ function sourceLocation(entry: KnowledgeEntry): string {
   const minutes = Math.floor((total % 3600) / 60);
   const seconds = total % 60;
   const pad = (n: number) => String(n).padStart(2, "0");
-  return hours ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
+  const stamp = hours ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
+  return entry.playbackSource ? `${stamp} · ${entry.playbackSource === "rss" ? "RSS audio" : "YouTube"}` : stamp;
 }
 
 /** Library filters at rest: every format and status, last opened first. */
@@ -2126,6 +2127,8 @@ function KnowledgeView({
             text: note.text,
             bookTitle: item.title,
             page: note.page,
+            playbackSource: note.playbackSource,
+            playbackSourceId: note.playbackSourceId,
             sourceType: KNOWLEDGE_SOURCE[item.type],
             sourceId: item.id,
             creator: item.creator,

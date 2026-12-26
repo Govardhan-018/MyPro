@@ -1,9 +1,9 @@
-import type { NoteItem } from '../../types/library';
+import type { NoteItem, PodcastTimestampSource } from '../../types/library';
 import type { OutboxOp } from '../../lib/outbox';
-export type EpisodeDraft = { text:string; at:number|null; editId?:string|null; editText?:string };
+export type EpisodeDraft = { text:string; at:number|null; source?:PodcastTimestampSource; sourceId?:string; editId?:string|null; editText?:string };
 export const EMPTY_DRAFT: EpisodeDraft = {text:'',at:null};
-export function updateEpisodeDraft(draft:EpisodeDraft,text:string,position:number):EpisodeDraft {
-  return {...draft,text,at:text.length ? draft.at??Math.round(Math.max(0,position)) : null};
+export function updateEpisodeDraft(draft:EpisodeDraft,text:string,position:number,source?:PodcastTimestampSource,sourceId?:string):EpisodeDraft {
+  return {...draft,text,at:text.length ? draft.at??Math.round(Math.max(0,position)) : null,source:text.length?(draft.source??source):undefined,sourceId:text.length?(draft.sourceId??sourceId):undefined};
 }
 export function episodeNotesKey(id:string) {
   let user='guest';
@@ -21,7 +21,7 @@ export function overlayEpisodeNotes(server:NoteItem[],ops:OutboxOp[]):NoteItem[]
   let notes=[...server];
   for(const op of ops){
     if(op.kind==='annotation.create'&&op.body.kind==='note'){
-      const item:NoteItem={id:op.body.id,page:Number(op.body.page??0),text:String(op.body.body??''),createdAt:op.at};
+      const item:NoteItem={id:op.body.id,page:Number(op.body.page??0),text:String(op.body.body??''),createdAt:op.at,playbackSource:op.body.playback_source==='rss'?'rss':op.body.playback_source==='youtube'?'youtube':undefined,playbackSourceId:typeof op.body.playback_source_id==='string'?op.body.playback_source_id:undefined};
       if(!notes.some(n=>n.id===item.id))notes=[item,...notes];
     }else if(op.kind==='annotation.update')notes=notes.map(n=>n.id===op.annotationId?{...n,text:op.body.body}:n);
     else if(op.kind==='annotation.delete')notes=notes.filter(n=>n.id!==op.annotationId);

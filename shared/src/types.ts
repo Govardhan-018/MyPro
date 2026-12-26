@@ -30,6 +30,8 @@ export interface AnnotationRow {
   page: number | null;
   paragraph: number | null;
   anchor_text: string | null;
+  playback_source?: "youtube" | "rss" | null;
+  playback_source_id?: string | null;
   title: string | null;
   body: string | null;
   color: string | null;

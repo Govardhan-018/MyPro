@@ -18,3 +18,11 @@ describe('podcast notes',()=>{
     expect(overlayEpisodeNotes([base],ops)).toEqual([{id:'b',page:50,text:'edited',createdAt:base.createdAt}]);
   });
 });
+
+it('keeps the locked source when switching timelines before saving',()=>{
+  const captured=updateEpisodeDraft(EMPTY_DRAFT,'important',30,'rss','episode-guid');
+  const changed=updateEpisodeDraft(captured,'important moment',50,'youtube','abcdefghijk');
+  expect(changed.at).toBe(30);
+  expect(changed.source).toBe('rss');
+  expect(changed.sourceId).toBe('episode-guid');
+});

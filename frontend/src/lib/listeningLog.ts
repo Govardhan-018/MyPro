@@ -18,6 +18,8 @@ export const LISTEN_MIN_SECONDS = 20;
 interface Segment {
   startedAt: number;
   startSeconds: number;
+  playbackSource?: "youtube" | "rss";
+  playbackSourceId?: string;
 }
 
 /** The body for one stretch of playback, or null when it is too short to count. */
@@ -35,6 +37,8 @@ export function listeningSessionBody(
     ended_at: new Date(endedAt).toISOString(),
     start_seconds: Math.max(0, Math.round(segment.startSeconds)),
     end_seconds: Math.max(0, Math.round(endSeconds)),
+    ...(segment.playbackSource?{playback_source:segment.playbackSource}:{}),
+    ...(segment.playbackSourceId?{playback_source_id:segment.playbackSourceId}:{}),
   };
 }
 
@@ -42,8 +46,11 @@ export function useListeningLog(
   itemId: string | undefined,
   playing: boolean,
   position: number,
+  playbackSource?: "youtube" | "rss",
+  playbackSourceId?: string,
 ): void {
   const segment = useRef<Segment | null>(null);
+  const sourceRef=useRef({playbackSource,playbackSourceId});sourceRef.current={playbackSource,playbackSourceId};
   const positionRef = useRef(position);
   positionRef.current = position;
   const itemRef = useRef(itemId);
@@ -63,7 +70,7 @@ export function useListeningLog(
 
   useEffect(() => {
     if (playing && !segment.current) {
-      segment.current = { startedAt: Date.now(), startSeconds: positionRef.current };
+      segment.current = { startedAt: Date.now(), startSeconds: positionRef.current,...sourceRef.current };
     } else if (!playing && segment.current) {
       close.current();
     }
@@ -75,7 +82,7 @@ export function useListeningLog(
     const onHide = () => {
       if (document.visibilityState === "hidden") close.current();
       else if (playingRef.current && !segment.current) {
-        segment.current = { startedAt: Date.now(), startSeconds: positionRef.current };
+        segment.current = { startedAt: Date.now(), startSeconds: positionRef.current,...sourceRef.current };
       }
     };
     const onPageHide = () => close.current();

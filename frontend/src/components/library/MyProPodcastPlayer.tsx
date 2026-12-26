@@ -19,6 +19,7 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  Download, Moon, StickyNote, Trash2, Wifi,
   Volume2,
   VolumeX,
   X,
@@ -35,6 +36,10 @@ import {
 } from "lucide-react";
 import type { LibraryItem, NoteItem } from "../../types/library";
 import { extractVideoId } from "../../lib/youtube";
+import { useLocalAudio } from "../../lib/useLocalAudio";
+import { configuredPodcastFeed, resolvePodcastRss, type PodcastSource } from "../../lib/podcastRss";
+import { usePodcastDownload, startPodcastDownload, cancelPodcastDownload, deletePodcastDownload, openPodcastAudio } from "../../lib/offlinePodcasts";
+import { podcastDownloadTransport } from "../../lib/podcastDownloadTransport";
 import { useYouTubePlayer } from "../../lib/useYouTubePlayer";
 import { useMediaSession } from "../../lib/useMediaSession";
 import { useListeningLog } from "../../lib/listeningLog";
@@ -151,6 +156,58 @@ export function MyProPodcastPlayer({
   const formatTime = formatPlaybackTime;
 
   const videoId = extractVideoId(youtubeUrl);
+  const download = usePodcastDownload(itemId ?? podcast.title);
+  const [rssSource,setRssSource]=useState<PodcastSource|null>(()=>readEpisodeValue(notesKey+'.rss',null));
+  const [feed,setFeed]=useState(()=>readEpisodeValue(episodeNotesKey('feed:'+podcastName),configuredPodcastFeed(podcastName)));
+  const [sourceOpen,setSourceOpen]=useState(false),[resolving,setResolving]=useState(false);
+  const [sourceError,setSourceError]=useState<string|null>(null);
+  const [offlineUrl,setOfflineUrl]=useState<string|null>(null);
+  const [preferLocal,setPreferLocal]=useState(true);
+  const [sleepDeadline,setSleepDeadline]=useState<number|null>(null);
+  const [sleepAtEnd,setSleepAtEnd]=useState(false);
+  const [sleepMenu,setSleepMenu]=useState(false);
+  const [storageMessage,setStorageMessage]=useState<string|null>(null);
+  const verifiedSource=download.stored?.source??rssSource;
+  const localIdentity=verifiedSource?.guid;
+  const rssPositionKey=notesKey+'.position.rss.'+encodeURIComponent(localIdentity??'');
+  const usingRss=Boolean(offlineUrl&&preferLocal);
+  const sourceKind=usingRss?'rss' as const:'youtube' as const;
+  const sourceId=usingRss?localIdentity:videoId??undefined;
+  useEffect(()=>{
+    if(!download.stored){setOfflineUrl(null);return;}
+    let active=true;let objectUrl:string|undefined;
+    void openPodcastAudio(download.key).then(result=>{
+      if(!active||!result)return;
+      objectUrl=URL.createObjectURL(result.blob);setOfflineUrl(objectUrl);
+    }).catch(e=>{if(active)setSourceError(e instanceof Error?e.message:'Could not read offline audio.');});
+    return()=>{active=false;if(objectUrl)URL.revokeObjectURL(objectUrl);setOfflineUrl(null);};
+  },[download.key,download.stored?.file]);
+  // A new feed/title must be matched uniquely, never infer audio from YouTube.
+  const findRss=async()=>{
+    if(!feed.trim()){setSourceOpen(true);return;}
+    setResolving(true);setSourceError(null);
+    try{
+      const found=await resolvePodcastRss(feed.trim(),episodeTitle);
+      if(!writeEpisodeValue(notesKey+'.rss',found))throw new Error('Could not save the RSS source on this device.');
+      writeEpisodeValue(episodeNotesKey('feed:'+podcastName),feed.trim());
+      setRssSource(found);setSourceOpen(false);
+      return found;
+    }catch(e){setSourceError(e instanceof Error?e.message:'RSS not available.');}
+    finally{setResolving(false);}
+  };
+  const prettyBytes=(bytes:number)=>bytes>=1e6?`${(bytes/1e6).toFixed(1)} MB`:`${Math.round(bytes/1000)} KB`;
+  const downloadAudio=async()=>{
+    if(download.state.phase==='downloading'){cancelPodcastDownload(download.key);return;}
+    if(download.stored){setSourceOpen(v=>!v);return;}
+    const found=rssSource??await findRss();
+    if(!found)return;
+    setSourceError(null);setStorageMessage(null);setPreferLocal(true);
+    await startPodcastDownload(download.key,found,podcastDownloadTransport(itemId)).catch(e=>setSourceError(e instanceof Error?e.message:'Download failed.'));
+  };
+  const removeDownload=async()=>{
+    try{setPreferLocal(false);await deletePodcastDownload(download.key);setStorageMessage('Audio removed. Notes and position kept.');}
+    catch(e){setSourceError(e instanceof Error?e.message:'Could not remove download.');}
+  };
 
   /**
    * The one playback state.
@@ -161,15 +218,20 @@ export function MyProPodcastPlayer({
    * they could — and did — drift out of step with the player, so they are
    * gone and everything below reads the hook directly.
    */
-  const playback = useYouTubePlayer({
-    videoId,
+  const youtubePlayback = useYouTubePlayer({
+    videoId: usingRss ? null : videoId,
     startAt: podcast.currentTimeSeconds || 0,
     rate: playbackSpeed,
   });
+  // Both hooks stay mounted; only the selected source owns transport and media session.
+  const localPlayback=useLocalAudio(usingRss?offlineUrl:null,readEpisodeValue(rssPositionKey,0),playbackSpeed);
+  const playback=usingRss?localPlayback:youtubePlayback;
   const isPlaying = playback.playing;
+  const hasMedia=usingRss||Boolean(videoId);
+
 
   // YouTube knows the real length; the stored one is a guess until it loads.
-  const totalDuration = playback.duration || podcast.durationSeconds || 0;
+  const totalDuration = playback.duration || (usingRss?verifiedSource?.duration:podcast.durationSeconds) || 0;
   // A stored position past the real length (the link changed, or the duration
   // was only ever an estimate) would read as "100% listened" with the scrubber
   // stuck at the end, so it is clamped for display.
@@ -196,7 +258,8 @@ export function MyProPodcastPlayer({
     return ()=>window.clearTimeout(undoSeekTimer.current);
   },[undoSeek]);
   // Each stretch of playback becomes a listening session (week/month stats).
-  useListeningLog(podcast.id, isPlaying, currentTime);
+  useListeningLog(podcast.id, !usingRss&&youtubePlayback.playing, youtubePlayback.currentTime,"youtube",videoId??undefined);
+  useListeningLog(podcast.id, usingRss&&localPlayback.playing, localPlayback.currentTime,"rss",localIdentity);
 
   // Depend on the callbacks, not on `playback`: that object changes identity
   // every time the position ticks, which re-applied the rate and re-ran
@@ -213,10 +276,11 @@ export function MyProPodcastPlayer({
   // Synchronize progress to parent on time change. The parent's write-back is
   // debounced, so this stays a cheap in-memory update.
   useEffect(() => {
-    if (!isOpen || !totalDuration) return;
+    if (!isOpen || !totalDuration || !playerReady) return;
+    if(usingRss){writeEpisodeValue(rssPositionKey,Math.round(currentTime));return;}
     onUpdateProgress(podcast.title, Math.round(currentTime), totalDuration);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentTime, totalDuration, isOpen]);
+  }, [currentTime, totalDuration, isOpen, playerReady, usingRss, rssPositionKey]);
 
   const toastTimer = useRef<number | undefined>(undefined);
   const triggerToast = (msg: string) => {
@@ -237,6 +301,12 @@ export function MyProPodcastPlayer({
     triggerToast("Skipped forward 15s");
   };
 
+  useEffect(()=>{
+    if(!sleepDeadline&&!sleepAtEnd)return;
+    const check=()=>{if((sleepDeadline&&Date.now()>=sleepDeadline)||(sleepAtEnd&&finished)){playback.pause();setSleepDeadline(null);setSleepAtEnd(false);}};
+    check();const interval=window.setInterval(check,1000);document.addEventListener('visibilitychange',check);
+    return()=>{window.clearInterval(interval);document.removeEventListener('visibilitychange',check);};
+  },[sleepDeadline,sleepAtEnd,finished,playback.pause]);
   // Speed cycle
   const speeds = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
   const cycleSpeed = () => {
@@ -249,7 +319,7 @@ export function MyProPodcastPlayer({
   // Generate Timestamped YouTube Link
   const getTimestampedYoutubeUrl = () => {
     const cleanUrl = youtubeUrl.trim();
-    const roundSeconds = Math.round(currentTime);
+    const roundSeconds = Math.round(usingRss ? (podcast.currentTimeSeconds??0) : currentTime);
     if (!cleanUrl) return `https://www.youtube.com?t=${roundSeconds}s`;
     
     // Check if URL already has query parameters
@@ -285,7 +355,7 @@ export function MyProPodcastPlayer({
   // Hand playback to the OS media controls (lock screen, notification shade,
   // headset keys) while an episode is open — the Spotify-style control surface.
   useMediaSession({
-    active: isOpen && !!videoId,
+    active: isOpen && hasMedia,
     title: episodeTitle || podcast.title || "Podcast",
     artist: creator || podcastName,
     album: podcastName,
@@ -310,14 +380,14 @@ export function MyProPodcastPlayer({
     notesRef.current=updated;setNotes(updated);
     if(!writeEpisodeValue(notesKey+'.notes',updated))setNotesError('Local note cache could not be saved.');
     if(onNotesChange)onNotesChange(updated);
-    else onSavePodcastDetails({...podcast,notes:updated,currentTimeSeconds:Math.round(currentTime),durationSeconds:totalDuration,playbackSpeed});
+    else onSavePodcastDetails({...podcast,notes:updated,currentTimeSeconds:usingRss?podcast.currentTimeSeconds:Math.round(currentTime),durationSeconds:usingRss?podcast.durationSeconds:totalDuration,playbackSpeed});
   };
   useEffect(()=>{
     if(!canSync||!itemId)return;
     let active=true;const version=mutationVersion.current;
     api.reader.annotations(itemId).then(rows=>{
       if(!active||version!==mutationVersion.current)return;
-      const server=rows.filter(row=>row.kind==='note').map(row=>({id:row.id,page:row.page??0,text:row.body??row.anchor_text??'',createdAt:row.created_at}));
+      const server=rows.filter(row=>row.kind==='note').map(row=>({id:row.id,page:row.page??0,text:row.body??row.anchor_text??'',createdAt:row.created_at,playbackSource:row.playback_source??undefined,playbackSourceId:row.playback_source_id??undefined}));
       const merged=overlayEpisodeNotes(server,outbox.pendingFor(itemId));
       notesRef.current=merged;setNotes(merged);writeEpisodeValue(notesKey+'.notes',merged);
     }).catch(()=>{if(active)setNotesError('Saved notes could not be refreshed. Showing the device copy.');});
@@ -328,12 +398,12 @@ export function MyProPodcastPlayer({
     const text=draftRef.current.text.trim();
     if(!text)return;
     if(text.length>50000){setNotesError('Keep notes within 50,000 characters.');return;}
-    const note:NoteItem={id:uuid(),page:draftRef.current.at??Math.round(currentTime),text,createdAt:new Date().toISOString()};
-    if(canSync&&itemId&&!outbox.push({kind:'annotation.create',itemId,body:{id:note.id,kind:'note',page:note.page,paragraph:0,body:text}})){
+    const note:NoteItem={id:uuid(),page:draftRef.current.at??Math.round(currentTime),text,createdAt:new Date().toISOString(),playbackSource:draftRef.current.source??sourceKind,playbackSourceId:draftRef.current.sourceId??sourceId};
+    if(canSync&&itemId&&!outbox.push({kind:'annotation.create',itemId,body:{id:note.id,kind:'note',page:note.page,paragraph:0,body:text,playback_source:note.playbackSource,playback_source_id:note.playbackSourceId}})){
       setNotesError('Could not queue note for sync. Your draft is still here.');return;
     }
     mirrorToItem([note,...notesRef.current]);
-    persistDraft({...draftRef.current,text:'',at:null});
+    persistDraft({...draftRef.current,text:'',at:null,source:undefined,sourceId:undefined});
     setNotesError(null);triggerToast(canSync?'Note queued for Knowledge':'Note saved on this device');
   };
   const saveNoteEdit=(id:string)=>{
@@ -377,6 +447,10 @@ export function MyProPodcastPlayer({
 
   // Save Metadata Changes
   const handleSaveMetadata = () => {
+    if(extractVideoId(youtubeUrl)!==extractVideoId(podcast.youtubeUrl||"")){
+      if(download.stored||download.state.phase==='downloading'){setSourceError('Remove or cancel this download before changing its YouTube episode.');return;}
+      setRssSource(null);writeEpisodeValue(notesKey+'.rss',null);
+    }
     const updated: LibraryItem = {
       ...podcast,
       notes:notesRef.current,
@@ -387,10 +461,10 @@ export function MyProPodcastPlayer({
       youtubeUrl,
       image: artworkUrl || podcast.image,
       description,
-      currentTimeSeconds: Math.round(currentTime),
-      durationSeconds: totalDuration,
+      currentTimeSeconds: usingRss?podcast.currentTimeSeconds:Math.round(currentTime),
+      durationSeconds: usingRss?podcast.durationSeconds:totalDuration,
       playbackSpeed,
-      progress: progressPercent,
+      progress: usingRss?podcast.progress:progressPercent,
       accessed: "Just now",
     };
     onSavePodcastDetails(updated);
@@ -484,8 +558,9 @@ export function MyProPodcastPlayer({
           </div>
           <div className="mini-meta">
             <strong>{episodeTitle}</strong>
-            <span>{podcastName}</span>
+            <span>{usingRss?"Downloaded · Offline audio":podcastName}</span>
           </div>
+          <button type="button" className="mini-skip" disabled={!playerReady} aria-label="Back 15 seconds" onClick={e=>{e.stopPropagation();handleSkipBackward();}}><RotateCcw size={17}/><span>15s</span></button>
           <button
             type="button"
             className="mini-play"
@@ -501,6 +576,7 @@ export function MyProPodcastPlayer({
               <Play size={18} fill="currentColor" />
             )}
           </button>
+          <button type="button" className="mini-skip" disabled={!playerReady} aria-label="Forward 15 seconds" onClick={e=>{e.stopPropagation();handleSkipForward();}}><RotateCw size={17}/><span>15s</span></button>
           <button
             type="button"
             className="mini-close"
@@ -632,6 +708,7 @@ export function MyProPodcastPlayer({
               </label>
             </div>
 
+            {sourceError&&<p className="composer-error" role="alert">{sourceError}</p>}
             <div className="editor-actions">
               <button
                 type="button"
@@ -678,9 +755,9 @@ export function MyProPodcastPlayer({
                 you are listening to. */}
             <div className="player-stage">
               <div
-                className={`yt-player-mount ${playMode === "embedded" ? "visible" : "audio-only"}`}
-                ref={playback.containerRef}
-                aria-hidden={playMode !== "embedded"}
+                className={`yt-player-mount ${playMode === "embedded" && !usingRss ? "visible" : "audio-only"}`}
+                ref={youtubePlayback.containerRef}
+                aria-hidden={playMode !== "embedded" || usingRss}
               />
               {playback.error && playMode !== "embedded" && (
                 <p className="player-error" role="alert">
@@ -689,12 +766,12 @@ export function MyProPodcastPlayer({
               )}
               {/* Without a link there is nothing to play, and the transport
                   used to sit there looking functional. */}
-              {!videoId && (
+              {!hasMedia && (
                 <p className="player-error" role="status">
                   No link yet — add one with the pencil above.
                 </p>
               )}
-              {playMode === "embedded" ? null : (
+              {playMode === "embedded" && !usingRss ? null : (
                 <div className="vinyl-artwork-display">
                   <div
                     className={`artwork-container ${isPlaying ? "playing" : ""}`}
@@ -722,6 +799,10 @@ export function MyProPodcastPlayer({
                   {episodeTitle || podcast.title}
                 </h3>
                 {creator && <span className="podcast-creator-name">with {creator}</span>}
+                <div className="podcast-source-line">
+                  {usingRss?<span className="offline-ready"><CheckCircle2 size={13}/> Downloaded · RSS audio</span>:<span><Wifi size={13}/> YouTube · Stream only</span>}
+                  {download.stored&&<button type="button" onClick={()=>{playback.pause();setPreferLocal(v=>!v);setUndoSeek(null);}}>{usingRss?'Switch to YouTube':'Play downloaded audio'}</button>}
+                </div>
               </div>
             </div>
 
@@ -782,7 +863,7 @@ export function MyProPodcastPlayer({
                 type="button"
                 className="master-play-btn"
                 onClick={togglePlayback}
-                disabled={!videoId||!playerReady}
+                disabled={!hasMedia||!playerReady}
                 aria-label={finished?"Replay":isPlaying?"Pause":"Play"}
                 title={finished?"Replay":isPlaying?"Pause":"Play inside MyPro"}
               >
@@ -834,30 +915,38 @@ export function MyProPodcastPlayer({
                 {playbackSpeed}x
               </button>
 
-              {/* Mode Toggle: Video Embed vs Audio */}
-              <button
-                type="button"
-                className={`control-pill-btn mode-btn ${
-                  playMode === "embedded" ? "active" : ""
-                }`}
-                onClick={() =>
-                  setPlayMode((m) => (m === "audio" ? "embedded" : "audio"))
-                }
-                title="Toggle Embedded Video"
-              >
-                {playMode === "embedded" ? "Audio Only" : "Video"}
-              </button>
+              <button type="button" className="control-pill-btn" onClick={()=>setSleepMenu(v=>!v)} aria-expanded={sleepMenu}><Moon size={17}/><span>{sleepDeadline||sleepAtEnd?'Timer set':'Sleep timer'}</span></button>
+              <button type="button" className="control-pill-btn" onClick={()=>void downloadAudio()} disabled={resolving} aria-label={download.state.phase==='downloading'?'Cancel download':download.stored?'Manage download':'Download audio'}><Download size={17}/><span>{resolving?'Checking…':download.state.phase==='downloading'?'Cancel':download.stored?'Downloaded':'Download'}</span></button>
             </div>
-
-            {/* Secondary option: continue on YouTube at the saved timestamp. */}
+            {sleepMenu&&<div className="podcast-action-panel" aria-label="Sleep timer options">
+              {[15,30,60].map(min=><button key={min} type="button" onClick={()=>{setSleepDeadline(Date.now()+min*60000);setSleepAtEnd(false);setSleepMenu(false);}}>{min} min</button>)}
+              <button type="button" onClick={()=>{setSleepDeadline(null);setSleepAtEnd(true);setSleepMenu(false);}}>End of episode</button>
+              <button type="button" onClick={()=>{setSleepDeadline(null);setSleepAtEnd(false);setSleepMenu(false);}}>Off</button>
+            </div>}
+            {download.state.phase==='downloading'&&<div className="podcast-download-status" role="status">
+              <progress max={download.state.total??undefined} value={download.state.total?download.state.bytes:undefined}/>
+              <span>{prettyBytes(download.state.bytes)}{download.state.total?' / '+prettyBytes(download.state.total):''}</span>
+            </div>}
+            {(sourceError||download.state.phase==='error')&&<p className="composer-error" role="alert">{sourceError||download.state.error} <button type="button" onClick={()=>void downloadAudio()}>Retry</button></p>}
+            {sourceOpen&&<div className="podcast-action-panel podcast-source-panel">
+              {download.stored?<><span>{prettyBytes(download.stored.bytes)} on this device</span><button type="button" onClick={()=>void removeDownload()}><Trash2 size={15}/> Remove audio</button></>:<>
+                <label>Publisher RSS feed<input type="url" value={feed} placeholder="https://…/podcast/rss" onChange={e=>setFeed(e.target.value)}/></label>
+                <button type="button" disabled={resolving||!feed.trim()} onClick={()=>void findRss()}>Find matching audio</button>
+              </>}
+              <small>Total podcast storage: {prettyBytes(download.used)}</small>
+              {download.all.filter(r=>r.key!==download.key).map(r=><div className="podcast-stored-row" key={r.key}><span>{r.source.title}<small>{prettyBytes(r.bytes)}</small></span><button type="button" aria-label={`Remove ${r.source.title}`} onClick={()=>void deletePodcastDownload(r.key).catch(e=>setSourceError(e instanceof Error?e.message:'Could not remove audio.'))}><Trash2 size={14}/></button></div>)}
+              {verifiedSource&&!download.stored&&<small>Matched: {verifiedSource.title}</small>}
+              <button type="button" onClick={()=>setSourceOpen(false)}>Close</button>
+            </div>}
+            {storageMessage&&<p role="status" className="podcast-storage-message">{storageMessage}</p>}
+            <button type="button" className="podcast-capture-note" disabled={!playerReady} onClick={()=>{
+              if(!draftRef.current.text.trim())persistDraft({...draftRef.current,at:Math.round(currentTime),source:sourceKind,sourceId});
+              setTab('notes');
+            }}><StickyNote size={18}/> Note at this moment <span>{formatTime(currentTime)}</span></button>
             <div className="podcast-secondary-actions">
-              <button
-                type="button"
-                className="secondary-button go-youtube-btn"
-                onClick={handleOpenInYouTube}
-              >
-                <YoutubeIcon size={15} /> Go to YouTube
-              </button>
+              {!usingRss&&<button type="button" onClick={()=>setPlayMode(m=>m==='embedded'?'audio':'embedded')}><Video size={15}/>{playMode==='embedded'?'Artwork':'Video'}</button>}
+              <button type="button" onClick={handleOpenInYouTube}><YoutubeIcon size={15}/> YouTube</button>
+              {!download.stored&&<button type="button" onClick={()=>setSourceOpen(v=>!v)}>RSS source</button>}
             </div>
 
         </div>
@@ -866,10 +955,10 @@ export function MyProPodcastPlayer({
             data-active={tab === "notes"} style={{ "--panel-index": 1 } as React.CSSProperties}
             inert={isEditingMeta || !expanded || tab !== "notes"} aria-hidden={isEditingMeta || !expanded || tab !== "notes"} data-no-tab-swipe>
             <div className="notes-mini-player">
-              <button type="button" className="mini-play" onClick={togglePlayback} disabled={!videoId||!playerReady} aria-label={finished?'Replay':isPlaying?'Pause':'Play'}>{finished?<RotateCcw size={18}/>:isPlaying?<Pause size={18} fill="currentColor"/>:<Play size={18} fill="currentColor"/>}</button>
+              <button type="button" className="mini-play" onClick={togglePlayback} disabled={!hasMedia||!playerReady} aria-label={finished?'Replay':isPlaying?'Pause':'Play'}>{finished?<RotateCcw size={18}/>:isPlaying?<Pause size={18} fill="currentColor"/>:<Play size={18} fill="currentColor"/>}</button>
               <div className="mini-meta"><strong>{episodeTitle}</strong><span>{formatTime(currentTime)} / {formatTime(totalDuration)}</span></div>
-              <button type="button" className="icon-button" aria-label="Back 15 seconds" onClick={e=>{const svg=e.currentTarget.querySelector("svg");if(svg)animateChange(svg,[{transform:"rotate(0deg)"},{transform:"rotate(-360deg)"}],MOTION.panel);handleSkipBackward();}}><RotateCcw size={18}/></button>
-              <button type="button" className="icon-button" aria-label="Forward 15 seconds" onClick={e=>{const svg=e.currentTarget.querySelector("svg");if(svg)animateChange(svg,[{transform:"rotate(0deg)"},{transform:"rotate(360deg)"}],MOTION.panel);handleSkipForward();}}><RotateCw size={18}/></button>
+              <button type="button" className="icon-button" aria-label="Back 15 seconds" onClick={e=>{const svg=e.currentTarget.querySelector("svg");if(svg)animateChange(svg,[{transform:"rotate(0deg)"},{transform:"rotate(-360deg)"}],MOTION.panel);handleSkipBackward();}}><RotateCcw size={18}/><span className="mini-skip-label">15s</span></button>
+              <button type="button" className="icon-button" aria-label="Forward 15 seconds" onClick={e=>{const svg=e.currentTarget.querySelector("svg");if(svg)animateChange(svg,[{transform:"rotate(0deg)"},{transform:"rotate(360deg)"}],MOTION.panel);handleSkipForward();}}><RotateCw size={18}/><span className="mini-skip-label">15s</span></button>
               <div className="mini-progress" style={{width:`${progressPercent}%`}}/>
             </div>
             <div className="podcast-notes-section">
@@ -878,8 +967,8 @@ export function MyProPodcastPlayer({
               {notesError&&<p className="composer-error" role="alert">{notesError}</p>}
               {canSync&&syncStatus.lastError&&<p className="composer-error" role="status">Sync pending: {syncStatus.lastError}</p>}
               <div className="podcast-note-composer">
-                <label className="note-at"><Clock size={14}/> {draft.at===null?'Current position': 'Timestamp locked'} · {formatTime(draft.at??currentTime)}</label>
-                <textarea rows={3} value={draft.text} aria-label="New episode note" onChange={e=>persistDraft(updateEpisodeDraft(draftRef.current,e.target.value,currentTime))} placeholder="Write a note…"/>
+                <label className="note-at"><Clock size={14}/> {draft.at===null?'Current position': 'Timestamp locked'} · {formatTime(draft.at??currentTime)} · {(draft.source??sourceKind)==='rss'?'RSS audio':'YouTube'}</label>
+                <textarea rows={3} value={draft.text} aria-label="New episode note" onChange={e=>persistDraft(updateEpisodeDraft(draftRef.current,e.target.value,currentTime,sourceKind,sourceId))} placeholder="Write a note…"/>
                 <div className="notes-composer-actions"><small>{draft.text?(draftSaved?'Draft autosaved on this device':'Draft not saved') : ''}</small><button type="button" className="primary-button add-note-btn" onClick={addNote} disabled={!draft.text.trim()}><Save size={14}/> Add note</button></div>
               </div>
               <label className="podcast-note-search"><Search size={16}/><input aria-label="Search notes" placeholder="Search notes or timestamp" value={query} onChange={e=>setQuery(e.target.value)}/></label>
@@ -892,7 +981,7 @@ export function MyProPodcastPlayer({
                     {draft.editId===note.id?<><textarea className="podcast-note-edit" aria-label="Edit note text" autoFocus value={draft.editText??''} onChange={e=>persistDraft({...draftRef.current,editText:e.target.value})}/>
                       <div className="notes-edit-actions"><button type="button" className="secondary-button" onClick={()=>persistDraft({...draftRef.current,editId:null,editText:''})}>Cancel</button><button type="button" className="primary-button" onClick={()=>saveNoteEdit(note.id)}>Save</button></div></>:<p className="podcast-note-text">{note.text}</p>}
                     <div className="podcast-note-foot">
-                      <button type="button" className="podcast-note-stamp" disabled={!playerReady} onClick={()=>{seekWithUndo(note.page);setTab('player');}} aria-label={`Jump to ${formatTime(note.page)}`}><Clock size={13}/> {formatTime(note.page)}</button>
+                      <button type="button" className="podcast-note-stamp" disabled={!playerReady||(note.playbackSource??'youtube')!==sourceKind||Boolean(note.playbackSourceId&&note.playbackSourceId!==sourceId)} onClick={()=>{seekWithUndo(note.page);setTab('player');}} aria-label={`Jump to ${formatTime(note.page)}`}><Clock size={13}/> {formatTime(note.page)} · {note.playbackSource==='rss'?'RSS':note.playbackSource==='youtube'?'YouTube':'Legacy'}</button>
                       <div className="podcast-note-actions">
                         <button type="button" aria-label="Edit note" onClick={()=>persistDraft({...draftRef.current,editId:note.id,editText:note.text})}><Pencil size={15}/></button>
                         <button type="button" aria-label="Delete note" onClick={()=>deleteNote(note.id)}><X size={16}/></button>
