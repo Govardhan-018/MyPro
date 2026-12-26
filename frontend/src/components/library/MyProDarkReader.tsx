@@ -954,6 +954,11 @@ export function MyProDarkReader({
   const chooseExperience = (next: ReaderExperience) => {
     setSessionHour(new Date().getHours());
     setExperience(next);
+    // Selecting an experience applies its own palette, even if the previous
+    // experience had a manually chosen background. Otherwise Folio inherits
+    // Paper from Quiet Leaf and appears unchanged. A manual theme can still
+    // be selected afterwards and is remembered across opens.
+    setPalette("auto");
     if (next === "river") switchReadingMode("continuous");
     else switchReadingMode("paginated");
   };

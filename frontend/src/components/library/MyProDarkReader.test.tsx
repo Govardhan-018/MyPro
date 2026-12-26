@@ -142,12 +142,42 @@ describe('Reader opening and Contents', () => {
     expect(host.querySelector('[data-sheet-page="13"]')).not.toBeNull();
   });
 
+  it('selecting Folio applies its own night palette even after Paper was manually chosen', async () => {
+    localStorage.setItem('mypro.reader.display', JSON.stringify({
+      experience: 'leaf', palette: 'original', readingMode: 'continuous',
+      fontSize: 21, lineSpacing: 1.9, readingWidth: 640,
+    }));
+    pdf.source = source('ready', true);
+    await render(); await frame(); await frame();
+    const reader = host.querySelector<HTMLElement>('.mypro-dark-reader')!;
+    expect(reader.classList.contains('original-theme')).toBe(true);
+    await act(async () => host.querySelector<HTMLButtonElement>('button[title="Reading settings ( S )"]')!.click());
+    const folio = [...host.querySelectorAll<HTMLButtonElement>('.reader-experience-options button')]
+      .find(b => b.textContent?.includes('The Folio'))!;
+    await act(async () => folio.click());
+    expect(reader.classList.contains('experience-folio')).toBe(true);
+    expect(reader.classList.contains('dark-theme')).toBe(true);
+    expect(reader.classList.contains('mode-paginated')).toBe(true);
+    expect(host.querySelector('[data-sheet-page="12"]')?.classList.contains('dark')).toBe(true);
+    expect(JSON.parse(localStorage.getItem('mypro.reader.display')!)).toMatchObject({
+      experience: 'folio', palette: 'auto', readingMode: 'paginated', fontSize: 21, lineSpacing: 1.9, readingWidth: 640,
+    });
+    // A palette can still be manually selected *after* choosing the experience.
+    await act(async () => host.querySelector<HTMLButtonElement>('.theme-option.original-btn')!.click());
+    expect(reader.classList.contains('experience-folio')).toBe(true);
+    expect(reader.classList.contains('original-theme')).toBe(true);
+    // Re-selecting Folio restores its default rather than leaving it stuck on Paper.
+    await act(async () => folio.click());
+    expect(reader.classList.contains('dark-theme')).toBe(true);
+    expect(host.querySelector('[data-sheet-page="12"]')?.textContent).toContain('My actual page text.');
+  });
+
   it('preserves one book and its highlight state when selecting adaptive experiences and palettes', async () => {
     pdf.source = source('ready', true);
     await render(); await frame(); await frame();
     const reader = host.querySelector<HTMLElement>('.mypro-dark-reader')!;
     await act(async () => host.querySelector<HTMLButtonElement>('button[title="Reading settings ( S )"]')!.click());
-    const option = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('.reader-experience-options button')].find(b => b.textContent?.includes(label))!;
+    const option = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('.reader-experience-options button')].find(b => b.querySelector('strong')?.textContent === label)!;
     await act(async () => option('The Folio').click());
     expect(reader.classList.contains('experience-folio')).toBe(true);
     expect(reader.classList.contains('dark-theme')).toBe(true);
@@ -157,9 +187,16 @@ describe('Reader opening and Contents', () => {
     await act(async () => option('River Margin').click());
     expect(reader.classList.contains('experience-river')).toBe(true);
     expect(reader.classList.contains('mode-continuous')).toBe(true);
-    expect(reader.classList.contains('sepia-theme')).toBe(true);
+    // Each experience starts from its own palette, not the previous selection.
+    expect(reader.classList.contains('original-theme')).toBe(true);
     expect(host.querySelector('[data-sheet-page="12"]')?.textContent).toContain('My actual page text.');
     expect(JSON.parse(localStorage.getItem('mypro.reader.display')!).experience).toBe('river');
+    await act(async () => option('The Folio').click());
+    expect(reader.classList.contains('dark-theme')).toBe(true);
+    await act(async () => option('Quiet Leaf').click());
+    expect(reader.classList.contains('experience-leaf')).toBe(true);
+    expect(reader.classList.contains('original-theme')).toBe(true);
+    expect(reader.classList.contains('mode-paginated')).toBe(true);
   });
 
   it('keeps daily goals and reminders out of Reader settings and the reading surface', async () => {

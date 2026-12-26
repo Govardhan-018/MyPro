@@ -14,6 +14,6 @@ export function resolvePalette(palette: ReaderPalette, experience: ActiveExperie
 export const READER_EXPERIENCES: { id: ReaderExperience; label: string; hint: string }[] = [
   { id: "auto", label: "Automatic", hint: "Quiet Leaf by day · Folio at night" },
   { id: "leaf", label: "Quiet Leaf", hint: "Clear, paper-like pages" },
-  { id: "folio", label: "The Folio", hint: "Warm, tactile reading" },
+  { id: "folio", label: "The Folio", hint: "Warm night pages · tactile turns" },
   { id: "river", label: "River Margin", hint: "Flowing text for long reading" },
 ];
