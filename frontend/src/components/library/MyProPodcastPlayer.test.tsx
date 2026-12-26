@@ -8,6 +8,23 @@ import { modalBlocked } from '../../lib/useTabSwipe';
 import type { LibraryItem } from '../../types/library';
 const player=vi.hoisted(()=>({currentTime:42,duration:100,playing:false,ready:true,ended:false,error:null,containerRef:vi.fn(),seekTo:vi.fn(),skip:vi.fn(),play:vi.fn(),pause:vi.fn(),toggle:vi.fn(),setRate:vi.fn(),setVolume:vi.fn()}));
 vi.mock('../../lib/useYouTubePlayer',()=>({useYouTubePlayer:()=>player}));
+vi.mock('../../lib/useLocalAudio',()=>({useLocalAudio:()=>player}));
+const downloadFixture=vi.hoisted(()=>({
+  stored:false,
+  source:{feed:'https://publisher.example/rss',guid:'sample-rss',title:'Fixture episode',audioUrl:'https://publisher.example/audio.mp3',bytes:100,duration:100},
+  remove:vi.fn(async(_key:string)=>{}),
+}));
+vi.mock('../../lib/offlinePodcasts',async importOriginal=>{
+  const real=await importOriginal<typeof import('../../lib/offlinePodcasts')>();
+  return {...real,
+    usePodcastDownload:()=>{
+      const stored=downloadFixture.stored?{key:'test-download',owner:'guest',source:downloadFixture.source,bytes:100,createdAt:0,file:'fixture',backend:'idb' as const}:null;
+      return {key:'test-download',stored,used:stored?100:0,all:stored?[stored]:[],state:{phase:stored?'ready':'idle',bytes:stored?100:0,total:stored?100:null}};
+    },
+    openPodcastAudio:async()=>downloadFixture.stored?{blob:new Blob(['fixture'],{type:'audio/mpeg'}),source:downloadFixture.source}:null,
+    deletePodcastDownload:downloadFixture.remove,
+  };
+});
 vi.mock('../../lib/useMediaSession',()=>({useMediaSession:()=>{}}));
 vi.mock('../../lib/listeningLog',()=>({useListeningLog:()=>{}}));
 vi.mock('../../lib/env',()=>({isApiConfigured:false}));
@@ -25,8 +42,8 @@ describe('podcast player and notes',()=>{
     Object.getOwnPropertyDescriptor(node.tagName==='INPUT'?HTMLInputElement.prototype:HTMLTextAreaElement.prototype,'value')!.set!.call(node,text);
     node.dispatchEvent(new Event('input',{bubbles:true}));
   });
-  beforeEach(async()=>{vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);vi.useFakeTimers();vi.setSystemTime(new Date('2026-12-24T12:00:00Z'));localStorage.clear();vi.clearAllMocks();player.currentTime=42;player.ended=false;host=document.createElement('div');document.body.append(host);root=createRoot(host);await render();});
-  afterEach(async()=>{await act(async()=>root.unmount());host.remove();vi.useRealTimers();vi.unstubAllGlobals();});
+  beforeEach(async()=>{vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);vi.useFakeTimers();vi.setSystemTime(new Date('2026-12-24T12:00:00Z'));localStorage.clear();vi.clearAllMocks();downloadFixture.stored=false;player.currentTime=42;player.ended=false;host=document.createElement('div');document.body.append(host);root=createRoot(host);await render();});
+  afterEach(async()=>{await act(async()=>root.unmount());host.remove();vi.useRealTimers();vi.restoreAllMocks();vi.unstubAllGlobals();});
   it('preserves iframe mount across tabs; stamps note at first character, then supports jump, undo and search',async()=>{
     const iframeMount=q('.yt-player-mount');
     await noteTab();expect(q('#podcast-panel-notes').getAttribute('aria-hidden')).toBe('false');expect(q('.notes-mini-player')).toBeTruthy();expect(q('.yt-player-mount')).toBe(iframeMount);
@@ -117,6 +134,70 @@ describe('podcast player and notes',()=>{
     await click(q('.podcast-mini-bar [aria-label="Open podcast player"]'));
     expect(expanded).toHaveBeenCalledWith(true);
     expect(q('.podcast-mini-bar').querySelector('button button')).toBeNull();
+  });
+  it.each([360,412])('tracks keyboard visual viewport changes without moving or remounting the tab structure at %ipx',async(width)=>{
+    const visualViewport=Object.assign(new EventTarget(),{height:844,offsetTop:0,width});
+    vi.stubGlobal('visualViewport',visualViewport);
+    await render(false,false);await render();
+    const sheet=q('.podcast-backdrop'), mount=q('.yt-player-mount'), tabs=q('.podcast-tabs');
+    expect(sheet.style.getPropertyValue('--podcast-viewport-height')).toBe('844px');
+    await noteTab();
+    await setText('[aria-label="New episode note"]','Unfinished note');
+    const field=q('[aria-label="New episode note"]'),notesPane=q('#podcast-panel-notes');
+    field.focus();
+    // Model a textarea that extends below the newly shrunken pane.
+    vi.spyOn(field,'getBoundingClientRect').mockReturnValue(new DOMRect(14,380,width-28,110));
+    vi.spyOn(notesPane,'getBoundingClientRect').mockReturnValue(new DOMRect(0,100,width,310));
+    notesPane.scrollTop=0;
+    visualViewport.height=410;visualViewport.offsetTop=20;
+    await act(async()=>visualViewport.dispatchEvent(new Event('resize')));
+    expect(sheet.style.getPropertyValue('--podcast-viewport-height')).toBe('410px');
+    expect(sheet.style.getPropertyValue('--podcast-viewport-top')).toBe('20px');
+    expect(notesPane.scrollTop).toBe(92);
+    expect(q('.podcast-tabs')).toBe(tabs);
+    expect(q('.yt-player-mount')).toBe(mount);
+    expect((q('[aria-label="New episode note"]') as HTMLTextAreaElement).value).toBe('Unfinished note');
+    await click(q('#podcast-tab-player'));
+    expect(sheet.style.getPropertyValue('--podcast-viewport-height')).toBe('410px');
+    await render(false,false);
+    expect(sheet.style.getPropertyValue('--podcast-viewport-height')).toBe('');
+  });
+  it('crops known padded YouTube thumbnails only on the mini-player',async()=>{
+    await act(async()=>root.unmount());root=createRoot(host);
+    await render(false,true,{...item,image:'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg'});
+    expect(q('.notes-mini-player img').classList.contains('mini-thumb-letterboxed')).toBe(true);
+    expect(q('.podcast-mini-bar img').classList.contains('mini-thumb-letterboxed')).toBe(true);
+    expect(q('.artwork-container img').classList.contains('mini-thumb-letterboxed')).toBe(false);
+    await act(async()=>root.unmount());root=createRoot(host);
+    await render(false,true,{...item,image:'https://publisher.example/cover.jpg'});
+    expect(q('.notes-mini-player img').classList.contains('mini-thumb-letterboxed')).toBe(false);
+  });
+  it('keeps one Downloaded status and requires confirmation before removing local audio',async()=>{
+    vi.stubGlobal('URL',class extends URL {
+      static createObjectURL=()=> 'blob:fixture';
+      static revokeObjectURL=()=>{};
+    });
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(false);
+    downloadFixture.stored=true;
+    await render();
+    expect(q('.podcast-source-line').textContent).toContain('Downloaded · RSS audio');
+    const remove=q('[aria-label="Remove download"]');
+    expect(remove.textContent).toBe('Remove download');
+    expect(remove.querySelector('svg.lucide-trash-2')).toBeTruthy();
+    expect(q('.player-options-row').textContent).not.toContain('Downloaded');
+    await noteTab();await setText('[aria-label="New episode note"]','Keep this note');
+    await click(q('#podcast-tab-player'));
+    await click(remove);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('notes and playback position'));
+    expect(downloadFixture.remove).not.toHaveBeenCalled();
+    expect(q('.podcast-source-line').textContent).toContain('Downloaded');
+    confirm.mockReturnValue(true);
+    await click(remove);
+    expect(downloadFixture.remove).toHaveBeenCalledExactlyOnceWith('test-download');
+    expect(q('.podcast-storage-message').textContent).toContain('Notes and position kept');
+    downloadFixture.stored=false;
+    await render();expect(q('[aria-label="Download audio"]')).toBeTruthy();
+    await noteTab();expect((q('[aria-label="New episode note"]') as HTMLTextAreaElement).value).toBe('Keep this note');
   });
   it('shows the image fallback if the original episode cover cannot load offline',async()=>{
     await act(async()=>root.unmount());root=createRoot(host);

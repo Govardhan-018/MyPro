@@ -136,6 +136,7 @@
   --podcast-control: var(--accent,#fff);
   --podcast-aura: rgba(255,255,255,.07);
   --podcast-ready: #e8e8e8;
+  --podcast-gutter: 20px;
   background: var(--podcast-surface) !important;
   color: var(--podcast-foreground);
   border-color: var(--podcast-line);
@@ -147,11 +148,51 @@
   --podcast-aura: color-mix(in srgb,var(--accent) 11%,transparent);
   --podcast-ready: #9ed7b6;
 }
-.mypro-podcast-modal.adaptive-aura:not(.collapsed) {
+/* Only the expanded podcast sheet follows the visual viewport. Both tab
+   panels occupy the same bounded scroll area, independent of content length. */
+.podcast-backdrop.modal-backdrop:not(.collapsed) {
+  top: var(--podcast-viewport-top,0px);
+  bottom: auto;
+  height: var(--podcast-viewport-height,100dvh);
+  box-sizing: border-box;
+}
+.podcast-backdrop:not(.collapsed) .mypro-podcast-modal.adaptive-aura:not(.collapsed) {
   width: 100%;
   max-width: 570px;
-  max-height: min(94dvh, 920px);
+  height: min(94dvh,920px,calc(var(--podcast-viewport-height,100dvh) - 40px));
+  max-height: none;
+  min-height: 0;
+  padding-bottom: 0;
+  box-sizing: border-box;
   border-radius: 26px;
+}
+.mypro-podcast-modal.adaptive-aura .podcast-tab-viewport:not(.stowed) {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+}
+.mypro-podcast-modal.adaptive-aura .podcast-tab-viewport:not(.stowed) .podcast-tab-track {
+  display: block;
+  flex: 1 1 0;
+  height: 100%;
+  min-height: 0;
+}
+.mypro-podcast-modal.adaptive-aura .podcast-tab-viewport:not(.stowed) .podcast-tab-track > .sheet-tab-panel {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  height: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scroll-padding-bottom: calc(20px + env(safe-area-inset-bottom,0px));
+}
+.mypro-podcast-modal.adaptive-aura:not(.collapsed) .podcast-editor-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: calc(20px + env(safe-area-inset-bottom,0px));
 }
 .mypro-podcast-modal.adaptive-aura .podcast-grip { height: 17px; }
 .mypro-podcast-modal.adaptive-aura .podcast-modal-header {
@@ -167,7 +208,7 @@
   border: 0; background: transparent; color: var(--podcast-muted);
 }
 .mypro-podcast-modal.adaptive-aura .podcast-tabs {
-  margin: 0 20px; padding: 0;
+  margin: 0 var(--podcast-gutter); padding: 0;
   border-bottom: 1px solid var(--podcast-line);
 }
 .mypro-podcast-modal.adaptive-aura .podcast-tabs button {
@@ -180,8 +221,8 @@
   left: 0; width: 50%; height: 2px; border-radius: 2px;
   background: var(--podcast-control);
 }
-.mypro-podcast-modal.adaptive-aura .podcast-player-content[data-active=true] {
-  padding: 16px 22px 20px; min-width: 0;
+.mypro-podcast-modal.adaptive-aura .podcast-tab-viewport:not(.stowed) .podcast-player-content {
+  padding: 16px 22px calc(20px + env(safe-area-inset-bottom,0px)); min-width: 0;
 }
 .mypro-podcast-modal.adaptive-aura .player-stage {
   position: relative; isolation: isolate; gap: 12px; margin: 0 0 6px;
@@ -295,8 +336,7 @@
 .mypro-podcast-modal.adaptive-aura .podcast-download-status { margin: -4px 0 14px; color: var(--podcast-muted); }
 .mypro-podcast-modal.adaptive-aura .podcast-storage-message { color: var(--podcast-ready); margin: 0 0 10px; }
 
-/* One mini layout, no nested interactive elements. A 44px transport target
-   fits even on narrow Android screens; long titles truncate instead. */
+/* One mini layout with 44px transport targets and a two-line title. */
 .mypro-podcast-modal.adaptive-aura.collapsed {
   background: var(--podcast-surface) !important; border-color: var(--podcast-line);
   border-radius: 16px; box-shadow: 0 8px 30px #0006;
@@ -306,15 +346,25 @@
 }
 .mypro-podcast-modal.adaptive-aura.collapsed .podcast-transport-mini { display: flex; }
 .mypro-podcast-modal.adaptive-aura .mini-episode {
-  flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 7px;
+  flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 6px;
   border: 0; background: transparent; text-align: left; padding: 0;
   color: var(--podcast-foreground); min-height: 44px;
 }
 .mypro-podcast-modal.adaptive-aura .mini-thumb {
   width: 39px; height: 39px; flex: 0 0 39px; background: var(--podcast-raised); border-radius: 8px;
+  position: relative; overflow: hidden;
 }
-.mypro-podcast-modal.adaptive-aura .mini-meta { min-width: 0; gap: 3px; }
-.mypro-podcast-modal.adaptive-aura .mini-meta strong { font: 600 12px/1.15 var(--font-heading); }
+.mypro-podcast-modal.adaptive-aura .mini-thumb img {
+  position: absolute; inset: 0; display: block;
+  width: 100%; height: 100%; max-width: none; object-fit: cover; object-position: center;
+}
+.mypro-podcast-modal.adaptive-aura .mini-thumb img.mini-thumb-letterboxed { transform: scale(1.34); }
+.mypro-podcast-modal.adaptive-aura .mini-meta { flex: 1 1 0; min-width: 0; gap: 3px; }
+.mypro-podcast-modal.adaptive-aura .mini-meta strong {
+  font: 600 12px/1.15 var(--font-heading);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  white-space: normal; overflow-wrap: anywhere; overflow: hidden;
+}
 .mypro-podcast-modal.adaptive-aura .mini-meta span { color: var(--podcast-muted); font: 10px/1.15 var(--font-body); }
 .mypro-podcast-modal.adaptive-aura .mini-play,
 .mypro-podcast-modal.adaptive-aura .mini-skip,
@@ -329,10 +379,19 @@
 .mypro-podcast-modal.adaptive-aura .mini-close { color: var(--podcast-muted); }
 .mypro-podcast-modal.adaptive-aura .mini-progress { background: var(--podcast-control); }
 .mypro-podcast-modal.adaptive-aura .notes-mini-player {
-  position: sticky; top: 0; background: var(--podcast-surface); padding: 10px 0 12px;
+  position: sticky; top: 0; background: var(--podcast-surface);
+  box-sizing: border-box; width: 100%; margin: 0;
+  padding: 10px var(--podcast-gutter) 12px;
   border-bottom: 1px solid var(--podcast-line); z-index: 5;
 }
-.mypro-podcast-modal.adaptive-aura .podcast-notes-panel { padding: 0 20px 22px; }
+.mypro-podcast-modal.adaptive-aura .podcast-notes-panel {
+  padding: 0 0 calc(22px + env(safe-area-inset-bottom,0px));
+  /* Keep focused inputs clear of the sticky transport during keyboard scroll. */
+  scroll-padding-top: 76px;
+}
+.mypro-podcast-modal.adaptive-aura .podcast-notes-section {
+  padding: 14px var(--podcast-gutter) 0;
+}
 .mypro-podcast-modal.adaptive-aura .podcast-notes-count,
 .mypro-podcast-modal.adaptive-aura .notes-composer-actions small,
 .mypro-podcast-modal.adaptive-aura .podcast-notes-empty { color: var(--podcast-muted); }
@@ -357,20 +416,29 @@
   outline: 2px solid var(--podcast-control); outline-offset: 2px;
 }
 @media (max-width: 767px) {
-  .mypro-podcast-modal.adaptive-aura:not(.collapsed) {
-    max-height: calc(96dvh - env(safe-area-inset-top,0px));
+  .mypro-podcast-modal.adaptive-aura { --podcast-gutter: 18px; }
+  .podcast-backdrop:not(.collapsed) .mypro-podcast-modal.adaptive-aura:not(.collapsed) {
+    height: min(96dvh,calc(var(--podcast-viewport-height,100dvh) - env(safe-area-inset-top,0px) - 8px));
     border-radius: 24px 24px 0 0;
   }
-  .mypro-podcast-modal.adaptive-aura .podcast-player-content[data-active=true] { padding: 14px 18px 18px; }
-  .mypro-podcast-modal.adaptive-aura .podcast-notes-panel { padding-inline: 18px; }
+  .mypro-podcast-modal.adaptive-aura .podcast-tab-viewport:not(.stowed) .podcast-player-content {
+    padding: 14px 18px calc(18px + env(safe-area-inset-bottom,0px));
+  }
+}
+@media (max-width: 420px) {
+  .mypro-podcast-modal.adaptive-aura .podcast-transport-mini { gap: 1px; }
+  .mypro-podcast-modal.adaptive-aura .mini-episode { gap: 5px; }
+  .mypro-podcast-modal.adaptive-aura .mini-thumb { width: 34px; height: 34px; flex-basis: 34px; }
 }
 @media (max-width: 360px) {
-  .mypro-podcast-modal.adaptive-aura .podcast-player-content[data-active=true] { padding-inline: 14px; }
+  .mypro-podcast-modal.adaptive-aura { --podcast-gutter: 14px; }
+  .mypro-podcast-modal.adaptive-aura .podcast-tab-viewport:not(.stowed) .podcast-player-content { padding-inline: 14px; }
   .mypro-podcast-modal.adaptive-aura .player-controls-row { grid-template-columns: 44px 44px 60px 44px 44px; gap: 4px; }
   .mypro-podcast-modal.adaptive-aura .control-icon-btn.skip-btn { width: 44px; min-width: 44px; }
   .mypro-podcast-modal.adaptive-aura .master-play-btn { width: 60px; height: 60px; flex-basis: 60px; }
   .mypro-podcast-modal.adaptive-aura .mini-thumb { width: 30px; height: 30px; flex-basis: 30px; }
-  .mypro-podcast-modal.adaptive-aura .podcast-transport-mini { gap: 1px; padding-inline: 6px; }
+  .mypro-podcast-modal.adaptive-aura .podcast-transport-mini { gap: 1px; }
+  .mypro-podcast-modal.adaptive-aura .podcast-mini-bar { padding-inline: 6px; }
 }
 @media (max-height: 690px) {
   .mypro-podcast-modal.adaptive-aura .artwork-container,

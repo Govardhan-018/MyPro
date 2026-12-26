@@ -69,8 +69,11 @@ function YoutubeIcon({ size = 16, className = "" }: { size?: number; className?:
  * fallback rather than a broken image. A changed URL gets a new attempt. */
 function EpisodeArtwork({ src, title, compact = false }: { src: string; title: string; compact?: boolean }) {
   const [failed, setFailed] = useState(false);
+  // YouTube's 4:3 hq/sd thumbnails contain a 16:9 image surrounded by bars.
+  // Crop only these known padded formats when displaying a square mini cover.
+  const paddedThumbnail = compact && /^https?:\/\/(?:i\.ytimg\.com|img\.youtube\.com)\/vi(?:_webp)?\/[^/]+\/(?:hqdefault|sddefault)\.(?:jpg|webp)(?:[?#]|$)/i.test(src);
   return src && !failed ? (
-    <img src={src} alt={compact ? "" : title} className={compact ? undefined : "artwork-img"} onError={() => setFailed(true)} />
+    <img src={src} alt={compact ? "" : title} className={compact ? (paddedThumbnail ? "mini-thumb-letterboxed" : undefined) : "artwork-img"} onError={() => setFailed(true)} />
   ) : (
     <span className={compact ? "mini-artwork-placeholder" : "artwork-placeholder"} aria-hidden="true">
       <Headphones size={compact ? 17 : 48} />
@@ -255,7 +258,8 @@ export function MyProPodcastPlayer({
     await startPodcastDownload(download.key,found,podcastDownloadTransport(itemId)).catch(e=>setSourceError(e instanceof Error?e.message:'Download failed.'));
   };
   const removeDownload=async()=>{
-    try{setPreferLocal(false);await deletePodcastDownload(download.key);setStorageMessage('Audio removed. Notes and position kept.');}
+    if(!window.confirm('Remove the downloaded audio from this device? Your notes and playback position will be kept.'))return;
+    try{await deletePodcastDownload(download.key);setPreferLocal(false);setStorageMessage('Audio removed. Notes and position kept.');}
     catch(e){setSourceError(e instanceof Error?e.message:'Could not remove download.');}
   };
 
@@ -531,6 +535,43 @@ export function MyProPodcastPlayer({
   const remainingSeconds = Math.max(0, totalDuration - currentTime);
 
   const panelRef = useRef<HTMLDivElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
+  // Android Chrome may resize only the visual viewport when the keyboard
+  // opens. Fit the entire sheet to that visible area without remounting tabs
+  // or changing its height on tab selection.
+  useLayoutEffect(() => {
+    const backdrop = backdropRef.current;
+    const viewport = window.visualViewport;
+    if (!isOpen || !expanded || !backdrop || !viewport) return;
+    let previousHeight = viewport.height;
+    const update = () => {
+      const shrinking = viewport.height < previousHeight;
+      previousHeight = viewport.height;
+      backdrop.style.setProperty('--podcast-viewport-height', `${viewport.height}px`);
+      backdrop.style.setProperty('--podcast-viewport-top', `${viewport.offsetTop}px`);
+      // If the keyboard covers a focused Notes field, scroll only that pane
+      // after the new viewport height takes effect, not the sheet or page.
+      if (!shrinking) return;
+      const focused = document.activeElement;
+      const notes = backdrop.querySelector<HTMLElement>('.podcast-notes-panel[data-active="true"]');
+      if (!notes || !(focused instanceof HTMLElement) ||
+          !notes.contains(focused) || !focused.matches('textarea,input')) return;
+      const field = focused.getBoundingClientRect();
+      const pane = notes.getBoundingClientRect();
+      const stickyBottom = notes.querySelector('.notes-mini-player')?.getBoundingClientRect().bottom ?? pane.top;
+      if (field.bottom > pane.bottom - 12) notes.scrollTop += field.bottom - pane.bottom + 12;
+      else if (field.top < stickyBottom + 8) notes.scrollTop -= stickyBottom + 8 - field.top;
+    };
+    update();
+    viewport.addEventListener('resize', update);
+    viewport.addEventListener('scroll', update);
+    return () => {
+      viewport.removeEventListener('resize', update);
+      viewport.removeEventListener('scroll', update);
+      backdrop.style.removeProperty('--podcast-viewport-height');
+      backdrop.style.removeProperty('--podcast-viewport-top');
+    };
+  }, [isOpen, expanded]);
   const swipe = useSheetTabs(panelRef, tab === "player" ? 0 : 1, 2, (i) => setTab(i === 0 ? "player" : "notes"), expanded && !isEditingMeta);
   const miniRef = useRef<HTMLDivElement>(null);
   const expandFrom = useRef<DOMRect|null>(null);
@@ -573,6 +614,7 @@ export function MyProPodcastPlayer({
   return (
     <div
       className={`modal-backdrop podcast-backdrop ${expanded ? "" : "collapsed"}`}
+      ref={backdropRef}
       data-no-tab-swipe
     >
       <div
@@ -911,7 +953,7 @@ export function MyProPodcastPlayer({
               </button>
 
               <button type="button" className="control-pill-btn" onClick={()=>setSleepMenu(v=>!v)} aria-expanded={sleepMenu}><Moon size={19}/><span>{sleepDeadline||sleepAtEnd?'Timer set':'Sleep timer'}</span></button>
-              <button type="button" className="control-pill-btn" onClick={()=>void downloadAudio()} aria-label={resolving?'Cancel RSS search':download.state.phase==='downloading'?'Cancel download':download.stored?'Manage download':'Download audio'}>{download.state.phase==='downloading'?<X size={19}/>:download.stored?<CheckCircle2 size={19}/>:<Download size={19}/>}<span>{resolving?'Cancel search':download.state.phase==='downloading'?'Cancel':download.stored?'Downloaded':'Download'}</span></button>
+              <button type="button" className="control-pill-btn" onClick={()=>void (download.stored&&!resolving&&download.state.phase!=='downloading'?removeDownload():downloadAudio())} aria-label={resolving?'Cancel RSS search':download.state.phase==='downloading'?'Cancel download':download.stored?'Remove download':'Download audio'}>{resolving||download.state.phase==='downloading'?<X size={19}/>:download.stored?<Trash2 size={19}/>:<Download size={19}/>}<span>{resolving?'Cancel search':download.state.phase==='downloading'?'Cancel':download.stored?'Remove download':'Download'}</span></button>
             </div>
             {sleepMenu&&<div className="podcast-action-panel" aria-label="Sleep timer options">
               {[15,30,60].map(min=><button key={min} type="button" onClick={()=>{setSleepDeadline(Date.now()+min*60000);setSleepAtEnd(false);setSleepMenu(false);}}>{min} min</button>)}
