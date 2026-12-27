@@ -69,22 +69,22 @@ describe('pickNudges', () => {
     const thrice = { ...base, frequency_type: 'times_per_week' as const, weekly_target: 3 };
     // Mon 30 Nov: nothing yet this week → nudge, with the tally.
     const [n] = pickNudges([thrice], zone, () => [], at0715);
-    expect(nudgeText(n).body).toMatch(/^0\/3 this week/);
+    expect(nudgeText(n).body).toMatch(/Due today/);
     // Already done today → quiet.
     expect(pickNudges([thrice], zone, () => ['2026-11-30'], at0715)).toHaveLength(0);
   });
 
-  it('titles the card "Habit nudge: Time for …"', () => {
+  it('titles the card with the habit name and one useful line', () => {
     const [n] = pickNudges([base], zone, () => ['2026-11-28', '2026-11-29'], at0715);
     const text = nudgeText(n);
-    expect(text.title).toBe('Habit nudge: Time for Morning Walk');
-    expect(text.body).toMatch(/streak ends tonight/);
+    expect(text.title).toBe('Morning Walk');
+    expect(text.body).toMatch(/2 days streak/);
   });
 });
 
 describe('the sweep — what a nudge sends (Phase 30.2)', () => {
   /** A database holding one ripe habit, and a push that records what it is given. */
-  function harness() {
+  function harness(timezone = "Asia/Kolkata") {
     const ok = (data: unknown) => ({ data, error: null });
     const chain = (final: unknown) => {
       const c: Record<string, unknown> = {};
@@ -99,7 +99,7 @@ describe('the sweep — what a nudge sends (Phase 30.2)', () => {
           // The read, then the claim (update … select) — both answer "this one".
           return chain(ok([{ ...base, reminder_enabled: true, archived: false }]));
         }
-        if (table === 'profiles') return chain(ok([{ user_id: 'u1', timezone: 'Asia/Kolkata' }]));
+        if (table === 'profiles') return chain(ok([{ user_id: 'u1', timezone }]));
         if (table === 'habit_logs') return chain(ok([]));
         throw new Error(`unexpected table ${table}`);
       },
@@ -110,6 +110,12 @@ describe('the sweep — what a nudge sends (Phase 30.2)', () => {
     return { service, sent };
   }
 
+  it("uses the persisted timezone during the actual sweep",async()=>{
+    const {service,sent}=harness("UTC");
+    expect(await (service as unknown as {sweep(now:Date):Promise<number>}).sweep(at0715)).toBe(0);
+    expect(sent).toEqual([]);
+  });
+
   it('carries the habit and the local day for the phone’s "Done" button', async () => {
     const { service, sent } = harness();
     const count = await (service as unknown as { sweep(now: Date): Promise<number> }).sweep(at0715);
@@ -117,7 +123,7 @@ describe('the sweep — what a nudge sends (Phase 30.2)', () => {
     expect(sent[0].userId).toBe('u1');
     expect(sent[0].payload).toMatchObject({
       kind: 'habit_nudge',
-      deeplink: '/habits',
+      deeplink: '/habits?habit=h1',
       data: { habit_id: 'h1', date: '2026-11-30' },
     });
   });

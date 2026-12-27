@@ -19,7 +19,7 @@ import {
   Trophy,
 } from "lucide-react";
 import {
-  dayNumber,
+  dayNumber, nextHabitAlarm,
   frequencyLabel,
   type CycleState,
   type HabitInput,
@@ -41,6 +41,7 @@ export function HabitDetail({
   habit,
   summary,
   today,
+  timezone,
   onBack,
   onEdit,
   onUpdate,
@@ -49,6 +50,7 @@ export function HabitDetail({
   habit: HabitRow;
   summary: HabitSummary;
   today: string;
+  timezone: string;
   onBack: () => void;
   onEdit: () => void;
   onUpdate: (patch: Partial<HabitInput>) => Promise<unknown>;
@@ -82,7 +84,7 @@ export function HabitDetail({
       <StreakCard summary={summary} today={today} />
       <CoachLine habitId={habit.id} cacheKey={`${habit.id}|${today}|${summary.current}|${habit.logs.length}`} />
       <MonthCalendar logs={habit.logs} today={today} startDate={habit.start_date} />
-      <ReminderCard habit={habit} onUpdate={onUpdate} />
+      <ReminderCard habit={habit} timezone={timezone} onUpdate={onUpdate} />
     </div>
   );
 }
@@ -301,10 +303,11 @@ function MonthCalendar({ logs, today, startDate }: { logs: string[]; today: stri
 /* ------------------------------------------------------------------ */
 
 function ReminderCard({
-  habit,
+  habit, timezone,
   onUpdate,
 }: {
   habit: HabitRow;
+  timezone: string;
   onUpdate: (patch: Partial<HabitInput>) => Promise<unknown>;
 }) {
   const [enabled, setEnabled] = useState(habit.reminder_enabled);
@@ -334,6 +337,7 @@ function ReminderCard({
     }
   };
 
+  const next = nextHabitAlarm({...habit,reminder_enabled:enabled,reminder_time:time},timezone,new Date());
   return (
     <section className="hremcard" aria-label="Habit reminder">
       <header>
@@ -344,6 +348,8 @@ function ReminderCard({
       </header>
       <ReminderControl
         enabled={enabled}
+        timezone={timezone}
+        next={next ? new Date(next.at).toLocaleString(undefined,{timeZone:timezone, dateStyle:"medium",timeStyle:"short"}) + " ("+timezone+")" : null}
         time={time}
         disabled={state === "saving"}
         onEnabled={(v) => void commit(v, time)}

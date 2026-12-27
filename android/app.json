@@ -36,7 +36,8 @@
           "icon": "./assets/notification-icon.png",
           "color": "#b69af5"
         }
-      ]
+      ],
+      "./plugins/withPodcastMedia"
     ],
     "newArchEnabled": false
   }

@@ -16,6 +16,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { motion, useReducedMotion } from "framer-motion";
 import { CalendarX2, Check, CheckCheck, CircleSlash, CloudOff, Plus, X } from "lucide-react";
 import { summarizeHabit, type HabitInput, type HabitRow, type HabitSummary } from "@mypro/shared";
+import { api } from "../../lib/api";
 import { useHabits, type MarkDoneResult } from "../../lib/useHabits";
 import { doneNoticeText } from "./doneNotice";
 import { HabitSwipeBar } from "./HabitSwipeBar";
@@ -118,6 +119,15 @@ export function HabitsView({
     scrollToTop(rootRef.current);
   }, [focusHabit]);
 
+  const [snoozeNote,setSnoozeNote]=useState<string|null>(null);
+  useEffect(()=>{
+    if(habits.loading || !habits.configured) return;
+    const query=new URLSearchParams(window.location.hash.split('?')[1]??'');
+    const id=query.get('snooze'), date=query.get('date');
+    if(!id || !date || !/^[0-9a-f-]{36}$/i.test(id))return;
+    setHabitHash(null);
+    void api.habits.snooze(id,date).then(r=>setSnoozeNote('Snoozed until '+new Date(r.at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}))).catch(e=>setSnoozeNote(e instanceof Error?e.message:'Could not snooze.'));
+  },[habits.loading,habits.configured,focusToken]);
   // ---- A notification's "Done" -------------------------------------
   // Once the list has loaded (so "today" is the server's), log the day — at
   // most once per link: the guard is keyed on the parse, and the query is
@@ -190,10 +200,12 @@ export function HabitsView({
   if (focusHabit && selected) {
     return (
       <div className="page-content habits-view" ref={rootRef}>
+        {snoozeNote && <p role="status">{snoozeNote}</p>}
         <HabitDetail
           habit={selected}
           summary={summaries.get(selected.id)!}
           today={habits.today}
+          timezone={habits.timezone}
           onBack={back}
           onEdit={() => setSheet({ open: true, habit: selected })}
           onUpdate={(patch) => habits.update(selected.id, patch)}
@@ -213,6 +225,7 @@ export function HabitsView({
 
   return (
     <div className="page-content habits-view" ref={rootRef}>
+        {snoozeNote && <p role="status">{snoozeNote}</p>}
       <header className="page-heading habits-heading">
         <div>
           <div className="eyebrow muted-eyebrow">HABITS</div>

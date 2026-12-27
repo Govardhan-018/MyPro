@@ -21,12 +21,14 @@
  * work (the laptop does). Android throttles background execution hard, and a
  * phone that tried to be a worker would be a phone that quietly stopped.
  */
-import { Linking, Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Linking, Platform, NativeModules } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import {
   habitDoneHash,
+  planHabitAlarms, localDate, summarizeHabit, type HabitListResponse,
   ledgerReminderHash,
   notificationCategoryFor,
   notificationChannelFor,
@@ -56,6 +58,11 @@ const OWNED = 'mypro:schedule';
  * just asked for; sign-out still clears it.
  */
 const SNOOZED = 'mypro:snooze';
+const HABIT_OWNER = 'mypro:habit';
+const HABIT_SNOOZE = 'mypro:habit-snooze';
+let habitArmedIds: string[] = [];
+let habitNext: string | null = null;
+let habitError: string | null = null;
 
 /**
  * The brand accent, so the status-bar icon and app name are tinted rather than
@@ -156,8 +163,8 @@ const CATEGORIES: Record<NotificationCategory, Notifications.NotificationAction[
     {identifier:NOTIFICATION_ACTIONS.snooze,buttonTitle:"Snooze 10 min",options:{opensAppToForeground:true}},
   ],
   habit: [
-    { identifier: NOTIFICATION_ACTIONS.done, buttonTitle: 'Done', options: { opensAppToForeground: true } },
-    { identifier: NOTIFICATION_ACTIONS.open, buttonTitle: 'Open', options: { opensAppToForeground: true } },
+    { identifier: NOTIFICATION_ACTIONS.done, buttonTitle: 'Mark done', options: { opensAppToForeground: true } },
+    { identifier: NOTIFICATION_ACTIONS.snooze, buttonTitle: 'Snooze 1h', options: { opensAppToForeground: true } },
   ],
 };
 
@@ -194,6 +201,27 @@ export async function handleNotificationAction(
   if (response.actionIdentifier !== NOTIFICATION_ACTIONS.snooze) return false;
   const { request } = response.notification;
   const { content } = request;
+  const habit = content.data?.kind === 'habit_nudge';
+  if (habit) {
+    const id = content.data?.habit_id, date = content.data?.date;
+    if (typeof id !== 'string' || typeof date !== 'string') return false;
+    try {
+      const res = await client.api.habits.get(id);
+      const summary = summarizeHabit(res.habit,res.habit.logs,res.today);
+      if (res.today !== date || !res.habit.reminder_enabled || res.habit.archived || summary.doneToday || !summary.dueToday ||
+          localDate(new Date(Date.now()+3600000),res.timezone)!==date) return false;
+      const key = `habit:${id}:${date}:snooze`;
+      const snoozeStamp = 'mypro:habit-snooze:'+id;
+      if (await AsyncStorage.getItem(snoozeStamp)===date) return true;
+      await Notifications.scheduleNotificationAsync({identifier:key,content:{
+        title:content.title??'Habit',body:content.body??'Due today.',categoryIdentifier:'habit',
+        sound:'default',data:{...content.data,owner:HABIT_SNOOZE}
+      },trigger:{type:Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,seconds:3600,channelId:'reminders'}});
+      await AsyncStorage.setItem(snoozeStamp,date);
+      await Notifications.dismissNotificationAsync(request.identifier);
+      return true;
+    } catch { return false; }
+  }
   await Notifications.dismissNotificationAsync(request.identifier).catch(() => undefined);
   try {
     await Notifications.scheduleNotificationAsync({
@@ -229,7 +257,7 @@ export async function handleNotificationAction(
 export async function habitDoneRoute(
   response: Notifications.NotificationResponse,
 ): Promise<string | null> {
-  if (response.actionIdentifier !== NOTIFICATION_ACTIONS.done) return null;
+  if (response.actionIdentifier !== NOTIFICATION_ACTIONS.done || response.notification.request.content.data?.kind !== 'habit_nudge') return null;
   const { request } = response.notification;
   await Notifications.dismissNotificationAsync(request.identifier).catch(() => undefined);
   const data = (request.content.data ?? {}) as { habit_id?: unknown; date?: unknown };
@@ -424,7 +452,7 @@ async function cancelOwned(includeSnoozed = false): Promise<void> {
     scheduled
       .filter((n) => {
         const owner = (n.content.data as { owner?: string } | null)?.owner;
-        return owner === OWNED || (includeSnoozed && owner === SNOOZED);
+        return owner === OWNED || (includeSnoozed && [SNOOZED,HABIT_OWNER,HABIT_SNOOZE,"mypro:test"].includes(owner ?? ''));
       })
       .map((n) =>
         Notifications.cancelScheduledNotificationAsync(n.identifier).catch(() => undefined),
@@ -453,7 +481,7 @@ export async function fireTestNotification(): Promise<{ ok: boolean; reason?: st
         color: ACCENT,
         priority: Notifications.AndroidNotificationPriority.HIGH,
         sound: 'default',
-        data: { owner: OWNED, hash: '' },
+        data: { owner: 'mypro:test', hash: '' },
       },
       // A small delay rather than null: an immediate trigger can be swallowed
       // while the app is foregrounded on some Android builds.
@@ -504,15 +532,16 @@ export async function registerForPush(armedAt?: Date): Promise<{ ok: boolean; re
 
   try {
     const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId });
-    pushToken = token;
     await client.api.devices.register({
       channel_type: 'fcm',
       token,
       platform: `android/${Device.modelName ?? 'unknown'}`,
-      ...(armedAt ? { armed_at: armedAt.toISOString(), armed_occurrences:armedOccurrenceIds } : {armed_occurrences:[]}),
+      ...(armedAt ? { armed_at: armedAt.toISOString(), armed_occurrences:[...armedOccurrenceIds,...habitArmedIds].slice(0,500) } : {armed_occurrences:[]}),
     });
+    pushToken = token;
     return { ok: true };
   } catch (err) {
+    pushToken = null;
     return { ok: false, reason: err instanceof Error ? err.message : 'Could not register for push.' };
   }
 }
@@ -536,6 +565,54 @@ function serial<T>(work: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/** Local alarm fallback holds seven days of the last synced habit state.
+ * Cancel/replan after every mutation or foreground. If push is registered,
+ * the exact occurrence keys tell the server which device already holds it.
+ * A passed occurrence stays in a bounded per-device ledger until midnight. */
+async function armHabitList(list?: HabitListResponse): Promise<void> {
+  try {
+    if (!(await ensurePermission())) { habitError='Android notifications are blocked.'; return; }
+    const auth=await client.auth.getSession();
+    if (!auth) return;
+    const res = list ?? await client.api.habits.list();
+    const now = new Date(), storeKey='mypro:habit-alarm-ledger:'+auth.user.id;
+    const saved=JSON.parse(await AsyncStorage.getItem(storeKey)??'{}') as Record<string,string>;
+    const passed=Object.fromEntries(Object.entries(saved).filter(([key,at])=>key.endsWith(':'+res.today)&&Date.parse(at)<=now.getTime()));
+    const existing = await Notifications.getAllScheduledNotificationsAsync();
+    const byId = new Map(res.habits.map(h=>[h.id,h]));
+    const exact = await NativeModules.MyProPodcast?.exactAlarmAllowed?.();
+    const eligible=exact===false?[]:res.habits.flatMap(h=>planHabitAlarms(h,res.timezone,now,7)).filter(a=>!passed[a.id]);
+    const desired=new Map(eligible.map(a=>[a.id,a]));
+    const retained=new Set<string>();
+    for(const n of existing) {
+      const d=n.content.data, h=byId.get(String(d?.habit_id)), target=desired.get(n.identifier);
+      if(d?.owner===HABIT_OWNER){
+        if(target && saved[n.identifier]===target.at && n.content.title===target.title && n.content.body===target.body){retained.add(n.identifier);continue;}
+        await Notifications.cancelScheduledNotificationAsync(n.identifier);
+      }else if(d?.owner===HABIT_SNOOZE && (!h || !h.reminder_enabled || h.archived || d?.date!==res.today || h.logs.includes(res.today))){
+        await Notifications.cancelScheduledNotificationAsync(n.identifier);
+      }
+    }
+    habitArmedIds=Object.keys(passed); habitNext=null;
+    habitError=exact===false?'Exact alarms are blocked. Allow Alarms & reminders in Android settings.':null;
+    const next={...passed};
+    for(const a of eligible) {
+      try {
+        if(!retained.has(a.id))await Notifications.scheduleNotificationAsync({identifier:a.id,content:{
+          title:a.title,body:a.body,categoryIdentifier:'habit',sound:'default',priority:Notifications.AndroidNotificationPriority.HIGH,
+          data:{owner:HABIT_OWNER,kind:'habit_nudge',habit_id:a.habitId,date:a.date,hash:`habits?habit=${a.habitId}`}
+        },trigger:{type:Notifications.SchedulableTriggerInputTypes.DATE,date:new Date(a.at),channelId:'reminders'}});
+        next[a.id]=a.at;habitArmedIds.push(a.id);
+        if(!habitNext || a.at<habitNext)habitNext=a.at;
+      }catch(e){habitError=e instanceof Error?e.message:'Could not arm a habit reminder.';}
+    }
+    await AsyncStorage.setItem(storeKey,JSON.stringify(next));
+  } catch(e) { habitError=e instanceof Error?e.message:'Could not arm habit reminders.'; }
+}
+export function syncHabits(list?: HabitListResponse): Promise<void> {
+  return serial(async()=>{await armHabitList(list); await registerForPush(new Date());});
+}
+
 /**
  * The native clock on its own: arm the week from the phone's copy of the
  * session, then (re)register for push stamped with the arming time. Used on
@@ -544,7 +621,8 @@ function serial<T>(work: () => Promise<T>): Promise<T> {
 export function syncClock(): Promise<void> {
   return serial(async () => {
     const armed = await armUpcoming();
-    await registerForPush(armed !== null ? new Date() : undefined);
+    await armHabitList();
+    await registerForPush(armed !== null || habitArmedIds.length ? new Date() : undefined);
   });
 }
 
@@ -556,7 +634,8 @@ export function syncClock(): Promise<void> {
 export function syncFromWeb(occurrences: unknown[]): Promise<void> {
   return serial(async () => {
     const armed = await armOccurrences(occurrences, 'web');
-    await registerForPush(armed !== null ? new Date() : undefined);
+    await armHabitList();
+    await registerForPush(armed !== null || habitArmedIds.length ? new Date() : undefined);
   });
 }
 
@@ -567,7 +646,11 @@ export function syncFromWeb(occurrences: unknown[]): Promise<void> {
  * account's reminders on its lock screen for the next 48 hours.
  */
 export async function clearDeviceForSignOut(): Promise<void> {
+  await queue.catch(()=>undefined);
   await cancelOwned(true).catch(() => undefined);
+  const keys=await AsyncStorage.getAllKeys();
+  await AsyncStorage.multiRemove(keys.filter(k=>k.startsWith("mypro:habit-alarm-ledger:")||k.startsWith("mypro:habit-snooze:"))).catch(()=>undefined);
+  habitArmedIds=[]; habitNext=null;
   await Notifications.dismissAllNotificationsAsync().catch(() => undefined);
   const token = pushToken;
   pushToken = null;
@@ -583,6 +666,10 @@ export interface NotificationStatus {
   armed: number;
   /** When the phone last received its reminder list, and what came of it. */
   lastArm: ArmResult | null;
+  exactAlarm?: boolean;
+  channelBlocked?: boolean;
+  habitNext: string | null;
+  habitError: string | null;
 }
 
 export async function notificationStatus(): Promise<NotificationStatus> {
@@ -592,7 +679,9 @@ export async function notificationStatus(): Promise<NotificationStatus> {
     (n) => (n.content.data as { owner?: string } | null)?.owner === OWNED,
   ).length;
   const projectId = easProjectId();
+  const channel=Platform.OS==='android'?await Notifications.getNotificationChannelAsync('reminders').catch(()=>null):null;
   return {
+    channelBlocked:channel?.importance===Notifications.AndroidImportance.NONE,
     permission: perm.granted ? 'granted' : perm.status === 'denied' ? 'denied' : 'undetermined',
     canAskAgain: perm.canAskAgain,
     push: pushToken ? 'ready' : projectId ? 'unavailable' : 'unconfigured',
@@ -604,14 +693,20 @@ export async function notificationStatus(): Promise<NotificationStatus> {
           : 'Push needs a real device.'
         : 'This build has no push configuration; scheduled reminders still work.',
     armed,
-    lastArm,
+    lastArm, habitNext, habitError, exactAlarm:await NativeModules.MyProPodcast?.exactAlarmAllowed?.(),
   };
 }
 
 /** Ask again if Android still lets us; otherwise open the app's settings page. */
 export async function requestPermissionOrOpenSettings(): Promise<void> {
   const perm = await Notifications.getPermissionsAsync();
-  if (!perm.granted && perm.canAskAgain) {
+  if (perm.granted) {
+    const channel=Platform.OS==="android"?await Notifications.getNotificationChannelAsync("reminders"):null;
+    if(channel?.importance===Notifications.AndroidImportance.NONE)await Linking.openSettings();
+    return;
+  }
+  await ensureChannel();
+  if (perm.canAskAgain) {
     const asked = await Notifications.requestPermissionsAsync();
     if (asked.granted) return;
   }

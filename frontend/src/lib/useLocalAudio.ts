@@ -6,17 +6,17 @@ export function useLocalAudio(url:string|null,startAt:number,rate:number){
   useEffect(()=>{
     setReady(false);setPlaying(false);setEnded(false);setCurrentTime(0);setDuration(0);setError(null);
     if(!url)return;
-    const a=new Audio();ref.current=a;a.preload='metadata';a.playbackRate=rate;
+    const a=new Audio();ref.current=a;a.preload='metadata';a.setAttribute('playsinline','');a.style.display='none';document.body.appendChild(a);a.playbackRate=rate;
     const loaded=()=>{if(Number.isFinite(a.duration)){setDuration(a.duration);a.currentTime=Math.min(start.current,a.duration);setReady(true);setCurrentTime(a.currentTime);}};
     const time=()=>setCurrentTime(a.currentTime);
     const onPlay=()=>{setPlaying(true);setEnded(false);};
     const onPause=()=>setPlaying(false);
     const onEnd=()=>{setEnded(true);setPlaying(false);time();};
-    const failed=()=>setError('Downloaded audio could not be played.');
+    const failed=()=>setError('RSS audio could not be played.');
     a.addEventListener('loadedmetadata',loaded);a.addEventListener('timeupdate',time);a.addEventListener('seeked',time);
     a.addEventListener('play',onPlay);a.addEventListener('pause',onPause);a.addEventListener('ended',onEnd);a.addEventListener('error',failed);
     a.src=url;
-    return()=>{a.removeEventListener('loadedmetadata',loaded);a.removeEventListener('timeupdate',time);a.removeEventListener('seeked',time);a.removeEventListener('play',onPlay);a.removeEventListener('pause',onPause);a.removeEventListener('ended',onEnd);a.removeEventListener('error',failed);a.pause();a.removeAttribute('src');a.load();ref.current=null;};
+    return()=>{a.removeEventListener('loadedmetadata',loaded);a.removeEventListener('timeupdate',time);a.removeEventListener('seeked',time);a.removeEventListener('play',onPlay);a.removeEventListener('pause',onPause);a.removeEventListener('ended',onEnd);a.removeEventListener('error',failed);a.pause();a.removeAttribute('src');a.load();a.remove();ref.current=null;};
   },[url]);
   const play=useCallback(()=>{void ref.current?.play().catch(()=>setError('Tap play again to start audio.'));},[]);
   const pause=useCallback(()=>ref.current?.pause(),[]);

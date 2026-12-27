@@ -3,7 +3,7 @@ import {
   ActivityIndicator,
   AppState,
   BackHandler,
-  Linking,
+  Linking, NativeModules, NativeEventEmitter,
   Platform,
   Pressable,
   StatusBar as RNStatusBar,
@@ -27,10 +27,10 @@ import {
   handleNotificationAction,
   notificationStatus,
   requestPermissionOrOpenSettings,
-  syncClock,
+  syncClock, syncHabits,
   syncFromWeb,
 } from './lib/notifications';
-import { hashFromDeeplink } from '@mypro/shared';
+import { hashFromDeeplink, type HabitListResponse } from '@mypro/shared';
 import { INJECTED_BEFORE, WEB_URL, isWebConfigured } from './lib/shell';
 
 /**
@@ -61,14 +61,17 @@ type IncomingMessage =
   | { type: 'session'; session: Parameters<typeof client.auth.setSession>[0] }
   | { type: 'haptic'; kind: string }
   | { type: 'test-notification' }
+  | { type: 'podcast-command'; action: string; id: string; args: Record<string,unknown>; request: string }
   /** Schedules or calendar changed in the web: re-arm the clock right now. */
   | { type: 'rearm' }
+  | { type: 'arm-habits'; list?: HabitListResponse }
   /** The web's own fetch of the next week's reminders — arm exactly these. */
   | { type: 'arm'; occurrences: unknown[] }
   /** Settings wants to know where notifications stand on this phone. */
   | { type: 'notification-status' }
   /** Ask for permission again, or open Android's settings if it was refused. */
-  | { type: 'fix-notifications' };
+  | { type: 'fix-notifications' }
+  | { type: 'fix-exact-alarm' };
 
 export function ShellApp() {
   if (!isWebConfigured) return <SetupScreen />;
@@ -110,6 +113,12 @@ function Shell() {
     );
   }, []);
 
+  useEffect(()=>{
+    if(!NativeModules.MyProPodcast)return;
+    const sub=new NativeEventEmitter(NativeModules.MyProPodcast).addListener('MyProPodcastState',state=>replyToWeb({type:'podcast-state',...state}));
+    return()=>sub.remove();
+  },[replyToWeb]);
+
   const sendStatus = useCallback(() => {
     void notificationStatus()
       .then((status) => replyToWeb({ type: 'notification-status', status }))
@@ -145,17 +154,29 @@ function Shell() {
           if (wasSignedIn && Platform.OS === 'android') webRef.current?.clearHistory?.();
           canGoBack.current = false;
         }
+      } else if (message.type === 'podcast-command') {
+        const {action,id,args,request}=message;
+        const module=NativeModules.MyProPodcast;
+        if (originOf(event.nativeEvent.url)!==originOf(WEB_URL) || !module || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) {
+          replyToWeb({type:'podcast-reply',request,ok:false,error:'Native podcast playback is unavailable.'});return;
+        }
+        const task=()=>action==='chunk'?module.chunk(id,args.data,args.first):module.command(action,id,args);
+        void Promise.resolve().then(task).then(()=>replyToWeb({type:'podcast-reply',request,ok:true})).catch(e=>replyToWeb({type:'podcast-reply',request,ok:false,error:String(e?.message??e)}));
       } else if (message.type === 'test-notification') {
         void fireTestNotification().then((result) => {
           replyToWeb({ type: 'test-notification', result });
           sendStatus();
         });
+      } else if (message.type === 'arm-habits') {
+        void syncHabits(message.list).then(sendStatus);
       } else if (message.type === 'rearm') {
         void syncClock().then(sendStatus);
       } else if (message.type === 'arm' && Array.isArray(message.occurrences)) {
         void syncFromWeb(message.occurrences).then(sendStatus);
       } else if (message.type === 'notification-status') {
         sendStatus();
+      } else if (message.type === 'fix-exact-alarm') {
+        void NativeModules.MyProPodcast?.openExactAlarmSettings?.();
       } else if (message.type === 'fix-notifications') {
         void requestPermissionOrOpenSettings()
           .then(() => syncClock())
@@ -223,6 +244,10 @@ function Shell() {
       if(ledgerRoute){openHash(ledgerRoute);return;}
       if (await handleNotificationAction(response)) return;
       const done = await habitDoneRoute(response);
+      const data=response.notification.request.content.data;
+      if(response.actionIdentifier==='snooze' && data?.kind==='habit_nudge' && typeof data.habit_id==='string' && typeof data.date==='string'){
+        openHash(`habits?snooze=${encodeURIComponent(data.habit_id)}&date=${encodeURIComponent(data.date)}`);return;
+      }
       openHash(done ?? hashOf(response));
     };
     void Notifications.getLastNotificationResponseAsync().then((response) => {
@@ -232,6 +257,7 @@ function Shell() {
       void routeResponse(response);
     });
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      if (handledLaunch.current === response.notification.request.identifier) return;
       handledLaunch.current = response.notification.request.identifier;
       void routeResponse(response);
     });
@@ -377,6 +403,7 @@ function hashOf(response: Notifications.NotificationResponse | null): string {
     | { hash?: unknown; deeplink?: unknown }
     | undefined;
   if (typeof data?.hash === 'string') return data.hash;
+  if (typeof data?.deeplink === 'string' && /^\/habits\?habit=[0-9a-f-]{36}$/i.test(data.deeplink)) return data.deeplink.slice(1);
   return hashFromDeeplink(typeof data?.deeplink === 'string' ? data.deeplink : null);
 }
 

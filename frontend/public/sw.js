@@ -133,6 +133,7 @@ self.addEventListener('fetch', (event) => {
  * Android shade renders these as tappable buttons; `resume` carries a
  * dedicated deeplink so "Resume" lands on the exact book/episode. */
 const KIND_ACTIONS = {
+  habit_nudge: [{action:"done",title:"Mark done"},{action:"snooze",title:"Snooze 1h"}],
   ledger_nudge: [{action:'done',title:'Mark done'},{action:'snooze',title:'Snooze 10 min'}],
   reading: [{ action: 'resume', title: 'Resume' }],
   podcast: [{ action: 'resume', title: 'Resume' }],
@@ -161,7 +162,7 @@ self.addEventListener('push', (event) => {
     self.registration.showNotification(title, {
       body,
       icon: '/mypro-logo-light.png',
-      badge: '/favicon.png',
+      badge: '/notification-badge.png',
       /* An optional artwork/cover enriches the expanded notification. */
       image: payload.image || undefined,
       /* Group by kind when there's no explicit id, so a second reading
@@ -176,7 +177,7 @@ self.addEventListener('push', (event) => {
         /* Where "Resume" should land (falls back to the plain deeplink). */
         resumeDeeplink: payload.resumeDeeplink || payload.deeplink || '/',
         id: payload.id || null,
-        kind,
+        kind, habit_id: payload.habit_id, date: payload.date,
       },
     }),
   );
@@ -188,7 +189,8 @@ self.addEventListener('notificationclick', (event) => {
   /* "Resume" uses the resume target; the body tap and "Open MyPro" use the
    * plain deeplink. */
   const ledgerAction = data.kind==='ledger_nudge' && ['done','snooze'].includes(event.action) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.id || '');
-  const deeplink = ledgerAction ? `/ledger?job=${data.id}&action=${event.action}` :
+  const habitAction = data.kind==='habit_nudge' && ['done','snooze'].includes(event.action) && /^[0-9a-f-]{36}$/i.test(data.habit_id || '') && /^\d{4}-\d{2}-\d{2}$/.test(data.date || '');
+  const deeplink = habitAction ? `/habits?${event.action}=${data.habit_id}&date=${data.date}` : ledgerAction ? `/ledger?job=${data.id}&action=${event.action}` :
     event.action === 'resume' ? data.resumeDeeplink || data.deeplink || '/' : data.deeplink || '/';
 
   event.waitUntil(
@@ -208,7 +210,7 @@ self.addEventListener('notificationclick', (event) => {
           return;
         }
       }
-      await self.clients.openWindow(ledgerAction ? `/#${deeplink.slice(1)}` : deeplink);
+      await self.clients.openWindow((ledgerAction || deeplink.startsWith("/habits?")) ? `/#${deeplink.slice(1)}` : deeplink);
     })(),
   );
 });

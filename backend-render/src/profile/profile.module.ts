@@ -8,7 +8,7 @@ import { one } from '../common/crud';
 const profilePatch = z.object({
   display_name: z.string().max(120).optional(),
   avatar_url: z.string().url().max(500).optional(),
-  timezone: z.string().max(64).optional(),
+  timezone: z.string().max(64).refine(zone=>{try{new Intl.DateTimeFormat('en',{timeZone:zone});return true;}catch{return false;}},'Invalid timezone').optional(),
   locale: z.string().max(16).optional(),
   color_mode: z.boolean().optional(),
 });

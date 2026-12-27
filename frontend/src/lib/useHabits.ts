@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { localDate, type HabitInput, type HabitRow } from '@mypro/shared';
 import { api, ApiError } from './api';
+import { inShell, postToShell } from './shell';
 import { isApiConfigured } from './env';
 
 export interface HabitsState {
@@ -71,6 +72,7 @@ export function useHabits(): HabitsState {
     try {
       const res = await api.habits.list();
       setHabits(res.habits);
+      if(inShell) postToShell({type:"arm-habits", list:res});
       setToday(res.today);
       setTimezone(res.timezone);
       setError(null);
@@ -133,6 +135,7 @@ export function useHabits(): HabitsState {
       try {
         const res = await api.habits.toggleToday(id, { date: day, done });
         put(res.habit, res.today);
+        if(inShell) void api.habits.list().then(list=>postToShell({type:"arm-habits",list})).catch(()=>postToShell({type:"arm-habits"}));
         return 'ok';
       } catch (err) {
         put(before);
@@ -183,6 +186,7 @@ export function useHabits(): HabitsState {
     async (input: HabitInput) => {
       const res = await api.habits.create(input);
       put(res.habit, res.today);
+      if(inShell) void api.habits.list().then(list=>postToShell({type:"arm-habits",list})).catch(()=>postToShell({type:"arm-habits"}));
       return res.habit;
     },
     [put],
@@ -192,6 +196,7 @@ export function useHabits(): HabitsState {
     async (id: string, patch: Partial<HabitInput>) => {
       const res = await api.habits.update(id, patch);
       put(res.habit, res.today);
+      if(inShell) void api.habits.list().then(list=>postToShell({type:"arm-habits",list})).catch(()=>postToShell({type:"arm-habits"}));
       return res.habit;
     },
     [put],
@@ -199,6 +204,7 @@ export function useHabits(): HabitsState {
 
   const remove = useCallback(async (id: string) => {
     await api.habits.remove(id);
+    if(inShell) void api.habits.list().then(list=>postToShell({type:"arm-habits",list})).catch(()=>postToShell({type:"arm-habits"}));
     setHabits((list) => list.filter((h) => h.id !== id));
   }, []);
 

@@ -2,6 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import webpush, { type PushSubscription, type SendResult, WebPushError } from 'web-push';
 import { SupabaseService } from '../common/supabase.service';
+import { localDate, localTime, normalizeTime, summarizeHabit } from '../habits/habit-engine';
 import { env } from '../config/env';
 
 /** What the user actually sees, on whatever surface reaches them. */
@@ -184,11 +185,17 @@ export class PushService {
     try {
       // For habit nudges, a completion after enqueue makes them obsolete.
       if(p.kind==='habit_nudge'&&p.data?.habit_id&&p.data.date){
-        const [h,l]=await Promise.all([
-          db.from('habits').select('id, archived').eq('user_id',j.user_id).eq('id',p.data.habit_id).maybeSingle(),
-          db.from('habit_logs').select('habit_id').eq('habit_id',p.data.habit_id).eq('completed_date',p.data.date).maybeSingle()]);
-        if(h.error||l.error)return finish('failed','Could not recheck habit');
-        if(!h.data||h.data.archived||l.data)return finish('suppressed','Habit no longer needs a reminder');
+        const [h,l,profile]=await Promise.all([
+          db.from('habits').select('*,habit_days(day_of_week)').eq('user_id',j.user_id).eq('id',p.data.habit_id).maybeSingle(),
+          db.from('habit_logs').select('completed_date').eq('habit_id',p.data.habit_id).eq('user_id',j.user_id).order('completed_date',{ascending:false}).limit(1000),
+          db.from('profiles').select('timezone').eq('user_id',j.user_id).maybeSingle()]);
+        if(h.error||l.error||profile.error)return finish('failed','Could not recheck habit');
+        const zone=profile.data?.timezone??'UTC', now=new Date(), day=localDate(now,zone);
+        const time=normalizeTime(h.data?.reminder_time??null);
+        if(!h.data||h.data.archived||!h.data.reminder_enabled||!time||day!==p.data.date||(p.data.reminder_time&&p.data.reminder_time!==time)||localTime(now,zone)<time)
+          return finish('suppressed','Habit reminder is no longer due');
+        const summary=summarizeHabit({...h.data,custom_days:(h.data.habit_days??[]).map((d:{day_of_week:number})=>d.day_of_week)},(l.data??[]).map(r=>r.completed_date),day);
+        if(summary.doneToday||!summary.dueToday)return finish('suppressed','Habit no longer needs a reminder');
       }
       if(j.ledger_iou_id){
         const [e,links]=await Promise.all([
@@ -375,8 +382,9 @@ export class PushService {
           body: pushPreview(payload.body ?? ''),
           deeplink: payload.deeplink ?? null,
           kind: payload.kind ?? null,
+          habit_id: payload.data?.habit_id, date: payload.data?.date,
         }),
-        { TTL: 60 * 60 * 24, timeout: PUSH_TIMEOUT_MS },
+        { TTL: payload.kind === "habit_nudge" ? 120 : 60 * 60 * 24, timeout: PUSH_TIMEOUT_MS },
       );
       return res.statusCode >= 200 && res.statusCode < 300;
     } catch (err) {
@@ -433,7 +441,7 @@ export class PushService {
           // late" bug.
           priority: 'high',
           // A reminder that cannot be delivered within a day is stale.
-          ttl: 60 * 60 * 24,
+          ttl: payload.kind === "habit_nudge" ? 120 : 60 * 60 * 24,
           channelId: channelForKind(payload.kind),
           ...pushPresentation(payload.kind),
           data: {

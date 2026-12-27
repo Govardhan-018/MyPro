@@ -7,12 +7,8 @@ import { useEffect } from 'react';
  * Chromium surfaces this as a media notification with artwork, which is the
  * "control bar like Spotify" the app wants.
  *
- * A caveat worth stating plainly: when the audio is a **cross-origin YouTube
- * iframe**, that frame publishes its own media session, and a browser may let
- * it win over the page's. Where it does, these handlers still catch hardware
- * media keys and do no harm; where the page owns the session, they give the
- * full media notification. Everything here is feature-detected and a no-op in
- * a browser without Media Session, so it can never break playback.
+ * Only use this hook for source-owned HTML audio, not YouTube. Android's
+ * native wrapper has a separate foreground playback service.
  */
 export interface MediaSessionConfig {
   active: boolean;
@@ -75,8 +71,7 @@ export function useMediaSession(config: MediaSessionConfig): void {
         album: album || '',
         artwork: artwork
           ? [
-              { src: artwork, sizes: '96x96', type: 'image/png' },
-              { src: artwork, sizes: '512x512', type: 'image/png' },
+              { src: artwork },
             ]
           : [],
       });
@@ -153,13 +148,15 @@ export function useMediaSession(config: MediaSessionConfig): void {
   // left behind — the "notifications must not disturb later" rule.
   useEffect(() => {
     if (!supported) return;
-    if (!active) {
+    const clear = () => {
       try {
         navigator.mediaSession.metadata = null;
         navigator.mediaSession.playbackState = 'none';
+        navigator.mediaSession.setPositionState?.();
       } catch {
         /* ignore */
       }
-    }
+    };
+    return active ? clear : undefined;
   }, [supported, active]);
 }

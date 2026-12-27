@@ -426,6 +426,14 @@ export class HabitsService {
       merged.reminder_enabled !== existing.reminder_enabled || reminderTime !== existing.reminder_time;
 
     const db = this.supabase.forUser(user.token);
+    // last_notified_date also marks a newly saved past time. Only a real
+    // durable job can make that marker survive moving the time forward.
+    let reminderMark=this.reminderMark(merged,clock);
+    if(reminderChanged && existing.last_notified_date===clock.today){
+      const job=await this.supabase.admin.from('notification_jobs').select('status').eq('user_id',user.id).eq('occurrence_key',`habit:${id}:${clock.today}`).maybeSingle();
+      if(job.error)throw new BadRequestException(job.error.message);
+      if(job.data && ['sent','sending','uncertain'].includes(job.data.status))reminderMark=clock.today;
+    }
     none(
       await db
         .from('habits')
@@ -446,7 +454,7 @@ export class HabitsService {
           reminder_enabled: merged.reminder_enabled,
           reminder_time: reminderTime,
           archived: merged.archived ?? false,
-          ...(reminderChanged ? { last_notified_date: this.reminderMark(merged, clock) } : {}),
+          ...(reminderChanged ? { last_notified_date: reminderMark } : {}),
         })
         .eq('id', id),
     );
@@ -507,6 +515,22 @@ export class HabitsService {
       );
     }
     return this.get(user, id);
+  }
+
+  /** The explicit one-hour snooze is a separate, idempotent occurrence. */
+  async snooze(user: AuthUser, id: string, body: unknown) {
+    const {date}=parse(z.object({date:z.string()}),body);
+    const {habit,today,timezone}=await this.get(user,id);
+    const due=new Date(Date.now()+3600_000);
+    const summary=summarizeHabit(habit,habit.logs,today);
+    if(date!==today || localDate(due,timezone)!==today || !habit.reminder_enabled || habit.archived || summary.doneToday || !summary.dueToday)
+      throw new BadRequestException('This habit no longer needs a reminder today.');
+    const key=`habit:${id}:${date}:snooze`;
+    const db=this.supabase.admin;
+    const r=await db.from('notification_jobs').upsert({user_id:user.id,occurrence_key:key,category:'habit_nudge',automatic:false,due_at:due.toISOString(),next_attempt_at:due.toISOString(),payload:{kind:'habit_nudge',title:habit.title,body:'Still due today.',deeplink:`/habits?habit=${id}`,data:{habit_id:id,date},fanOut:true}},{onConflict:'user_id,occurrence_key',ignoreDuplicates:true});
+    if(r.error)throw new BadRequestException(r.error.message);
+    const saved=one<{due_at:string}>(await db.from('notification_jobs').select('due_at').eq('user_id',user.id).eq('occurrence_key',key).single());
+    return {at:saved.due_at};
   }
 
   /**
@@ -601,6 +625,11 @@ export class HabitsController {
   @Post(':id/toggle-today')
   toggleToday(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: unknown) {
     return this.habits.toggleToday(user, id, body);
+  }
+
+  @Post(':id/snooze')
+  snooze(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: unknown) {
+    return this.habits.snooze(user,id,body);
   }
 
   @Get(':id/insight')

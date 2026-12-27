@@ -41,6 +41,7 @@ import { resolvePodcastRss, type PodcastSource } from "../../lib/podcastRss";
 import { usePodcastDownload, startPodcastDownload, cancelPodcastDownload, deletePodcastDownload, openPodcastAudio } from "../../lib/offlinePodcasts";
 import { discoverPodcastSource, PodcastDiscoveryError, podcastDownloadTransport } from "../../lib/podcastDownloadTransport";
 import { useYouTubePlayer } from "../../lib/useYouTubePlayer";
+import { nativePodcastAvailable, useNativePodcastAudio } from "../../lib/useNativePodcastAudio";
 import { useMediaSession } from "../../lib/useMediaSession";
 import { useListeningLog } from "../../lib/listeningLog";
 import { api } from "../../lib/api";
@@ -209,6 +210,7 @@ export function MyProPodcastPlayer({
   useEffect(()=>()=>discoveryAbort.current?.abort(),[]);
   const [offlineUrl,setOfflineUrl]=useState<string|null>(null);
   const [preferLocal,setPreferLocal]=useState(true);
+  const [streamRss,setStreamRss]=useState(false);
   const [sleepDeadline,setSleepDeadline]=useState<number|null>(null);
   const [sleepAtEnd,setSleepAtEnd]=useState(false);
   const [sleepMenu,setSleepMenu]=useState(false);
@@ -216,7 +218,8 @@ export function MyProPodcastPlayer({
   const verifiedSource=download.stored?.source??rssSource;
   const localIdentity=verifiedSource?.guid;
   const rssPositionKey=notesKey+'.position.rss.'+encodeURIComponent(localIdentity??'');
-  const usingRss=Boolean(offlineUrl&&preferLocal);
+  const rssUrl=preferLocal?(offlineUrl??(streamRss?verifiedSource?.audioUrl??null:null)):null;
+  const usingRss=Boolean(rssUrl);
   const sourceKind=usingRss?'rss' as const:'youtube' as const;
   const sourceId=usingRss?localIdentity:videoId??undefined;
   useEffect(()=>{
@@ -278,7 +281,9 @@ export function MyProPodcastPlayer({
     rate: playbackSpeed,
   });
   // Both hooks stay mounted; only the selected source owns transport and media session.
-  const localPlayback=useLocalAudio(usingRss?offlineUrl:null,readEpisodeValue(rssPositionKey,0),playbackSpeed);
+  const browserAudio=useLocalAudio(usingRss&&!nativePodcastAvailable?rssUrl:null,readEpisodeValue(rssPositionKey,0),playbackSpeed);
+  const nativeAudio=useNativePodcastAudio(usingRss&&nativePodcastAvailable?rssUrl:null,readEpisodeValue(rssPositionKey,0),playbackSpeed,{title:episodeTitle||podcast.title,artist:creator||podcastName,artwork:podcast.image,duration:verifiedSource?.duration??0});
+  const localPlayback=nativePodcastAvailable?nativeAudio:browserAudio;
   const playback=usingRss?localPlayback:youtubePlayback;
   const isPlaying = playback.playing;
   const hasMedia=usingRss||Boolean(videoId);
@@ -409,7 +414,7 @@ export function MyProPodcastPlayer({
   // Hand playback to the OS media controls (lock screen, notification shade,
   // headset keys) while an episode is open — the Spotify-style control surface.
   useMediaSession({
-    active: isOpen && hasMedia,
+    active: isOpen && usingRss && !nativePodcastAvailable,
     title: episodeTitle || podcast.title || "Podcast",
     artist: creator || podcastName,
     album: podcastName,
@@ -422,8 +427,6 @@ export function MyProPodcastPlayer({
     onPause: () => playback.pause(),
     onSeekBackward: () => playback.skip(-15),
     onSeekForward: () => playback.skip(15),
-    onPreviousTrack: previousEpisode ? () => goToEpisode(previousEpisode) : undefined,
-    onNextTrack: nextEpisode ? () => goToEpisode(nextEpisode) : undefined,
     onSeekTo: (seconds) => playback.seekTo(seconds),
   });
 
@@ -806,7 +809,8 @@ export function MyProPodcastPlayer({
                 ref={youtubePlayback.containerRef}
                 aria-hidden={playMode !== "embedded" || usingRss}
               />
-              {playback.error && playMode !== "embedded" && (
+              {usingRss && nativePodcastAvailable && !playerReady && !playback.error && <p role="status">Preparing audio for Android playback…</p>}
+              {playback.error && (playMode !== "embedded" || usingRss) && (
                 <p className="player-error" role="alert">
                   {playback.error}
                 </p>
@@ -837,8 +841,10 @@ export function MyProPodcastPlayer({
                 </h3>
                 {creator && creator !== podcastName && <span className="podcast-creator-name">{creator}</span>}
                 <div className="podcast-source-line">
-                  {usingRss?<span className="offline-ready"><CheckCircle2 size={14}/> Downloaded · RSS audio</span>:hasMedia?<span><Wifi size={14}/> YouTube · {noPublisherMatch?'Stream only':verifiedSource?'RSS available':'Streaming'}</span>:<span><Info size={14}/> No audio source</span>}
+                  {usingRss?<span className="offline-ready"><CheckCircle2 size={14}/> {offlineUrl?"Downloaded · RSS audio":"Streaming · RSS audio"}</span>:hasMedia?<span><Wifi size={14}/> YouTube · {noPublisherMatch?'Stream only':verifiedSource?'RSS available':'Streaming'}</span>:<span><Info size={14}/> No audio source</span>}
                   {download.stored&&<button type="button" onClick={()=>{playback.pause();setPreferLocal(v=>!v);setUndoSeek(null);}}>{usingRss?'Switch to YouTube':'Play downloaded audio'}</button>}
+                  {!download.stored&&verifiedSource&&<button type="button" onClick={()=>{playback.pause();setPreferLocal(true);setStreamRss(v=>!v);}}>{usingRss?'Switch to YouTube':'Play RSS audio'}</button>}
+                  {!usingRss&&hasMedia&&<span>Lock-screen playback is available with RSS audio, not YouTube.</span>}
                 </div>
               </div>
             </div>

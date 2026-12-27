@@ -75,13 +75,7 @@ export function pickNudges(
 export function nudgeText(n: Nudge): { title: string; body: string } {
   const { summary: s } = n;
   const unit = `${s.unit}${s.current === 1 ? '' : 's'}`;
-  const tally = s.week ? `${s.week.done}/${s.week.target} this week. ` : '';
-  const body = tally + (s.atRisk
-    ? `Your ${s.current}-${unit.replace(/s$/, '')} streak ends tonight — swipe it done to keep it.`
-    : s.current > 0
-      ? `${s.current} ${unit} in a row. Keep it going.`
-      : 'Swipe it done on your Habits page to start a streak.');
-  return { title: `Habit nudge: Time for ${n.habit.title}`, body };
+  return { title: n.habit.title, body: s.current > 0 ? `${s.current} ${unit} streak — keep it going.` : 'Due today. Mark it done when you finish.' };
 }
 
 /**
@@ -148,7 +142,8 @@ export class HabitReminderService {
         p.timezone || 'UTC',
       ]),
     );
-    const zoneOf = (id: string) => 'Asia/Kolkata';
+    if (profiles.error) throw new Error(profiles.error.message);
+    const zoneOf = (id: string) => zones.get(id) ?? 'UTC';
 
     // Only habits whose time has arrived need their logs read.
     const ripe = habits.filter((h) => {
@@ -181,12 +176,12 @@ export class HabitReminderService {
       const id=await this.push.send(nudge.habit.user_id, {
         title: text.title,
         body: text.body,
-        deeplink: '/habits',
+        deeplink: `/habits?habit=${nudge.habit.id}`,
         kind: 'habit_nudge',
         // For the phone's "Done" button: which habit, and the day it is for
         // (the server refuses any day but today, so a stale tap is harmless).
-        data: { habit_id: nudge.habit.id, date: nudge.today },
-      },{automatic:true,category:"habit_nudge",key:`habit:${nudge.habit.id}:${nudge.today}`});
+        data: { habit_id: nudge.habit.id, date: nudge.today, reminder_time: normalizeTime(nudge.habit.reminder_time) ?? "" },
+      },{automatic:false,category:"habit_nudge",key:`habit:${nudge.habit.id}:${nudge.today}`});
       if(id){await db.from("habits").update({last_notified_date:nudge.today}).eq("id",nudge.habit.id);sent++;}
     }
     if (sent) this.logger.log(`sent ${sent} habit nudge${sent === 1 ? '' : 's'}`);

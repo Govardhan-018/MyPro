@@ -608,6 +608,7 @@ export function createApi(
       /** `done` sets the state (idempotent); omitted, it flips it. */
       toggleToday: (id: string, body: { date?: string; done?: boolean } = {}) =>
         post<HabitResponse>(`/habits/${id}/toggle-today`, body),
+      snooze: (id:string,date:string) => post<{at:string}>(`/habits/${id}/snooze`,{date}),
       insight: (id: string) => get<HabitInsight>(`/habits/${id}/insight`),
     },
 

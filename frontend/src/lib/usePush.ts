@@ -124,7 +124,7 @@ export function usePush(enabled: boolean): PushState {
   }, [active]);
 
   const subscribe = useCallback(async () => {
-    if (!canPush() || !vapidKey.current) return;
+    if (!canPush()) {setStatus("unsupported");setReason("This browser does not support push notifications.");return;}
     setStatus('subscribing');
     setReason(null);
 
@@ -140,6 +140,8 @@ export function usePush(enabled: boolean): PushState {
         return;
       }
 
+      if(!vapidKey.current) vapidKey.current=(await api.profile.pushKey()).key;
+      if(!vapidKey.current)throw new Error("Push is not configured on the server.");
       const reg = await registration();
       // Reuse an existing subscription rather than creating a second one for
       // the same browser; the push service would accept both and you would

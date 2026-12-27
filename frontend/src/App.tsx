@@ -4013,6 +4013,10 @@ function AppShell({
       const data = event.data as { type?: string; deeplink?: string } | null;
       if (data?.type !== "mypro:navigate") return;
       const target = (data.deeplink ?? "").replace(/^\//, "");
+      if (target.startsWith("habits?")) {
+        window.location.hash=target;
+        return;
+      }
       if (target.startsWith("ledger?")) {
         const focus = parseLedgerReminder(target.split("?")[1] ?? "");
         if (focus) {

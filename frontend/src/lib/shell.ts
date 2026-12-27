@@ -16,7 +16,7 @@
  * escape.
  */
 import { getSession, onAuthChange } from './supabase';
-import type { AuthSession, ScheduleOccurrence } from '@mypro/shared';
+import type { AuthSession, ScheduleOccurrence, HabitListResponse } from '@mypro/shared';
 import { api } from './api';
 
 declare global {
@@ -38,12 +38,14 @@ export type ShellMessage =
   | { type: 'test-notification' }
   /** Schedules or calendar changed: re-arm the phone's clock now, not on next launch. */
   | { type: 'rearm' }
+  | { type: 'arm-habits'; list?: HabitListResponse }
   /** The next week's reminders, fetched here with the live session, for the phone to arm. */
   | { type: 'arm'; occurrences: ScheduleOccurrence[] }
   /** Ask the shell where notifications stand on this phone (answers via an event). */
   | { type: 'notification-status' }
   /** Re-request permission, or open Android's settings if it was refused. */
-  | { type: 'fix-notifications' };
+  | { type: 'fix-notifications' }
+  | { type: 'fix-exact-alarm' };
 
 /** What the native shell reports about notifications on the phone. */
 export interface ShellNotificationStatus {
@@ -52,6 +54,10 @@ export interface ShellNotificationStatus {
   push: 'ready' | 'unconfigured' | 'unavailable';
   pushReason: string | null;
   armed: number;
+  exactAlarm?: boolean;
+  channelBlocked?: boolean;
+  habitNext?: string | null;
+  habitError?: string | null;
   /** The last time the phone received its reminders, and what came of it. */
   lastArm: { at: string; armed: number | null; source: 'web' | 'native'; error: string | null } | null;
 }
