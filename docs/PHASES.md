@@ -1284,3 +1284,8 @@ See [RELIABILITY_REVIEW.md](RELIABILITY_REVIEW.md) for the staged accuracy, noti
 
 ### Offline podcasts (feature branch, awaiting device and deployment verification)
 RSS publisher-only downloads stored on device; separate audio and YouTube clocks; timestamp-source metadata on annotations, one-tap capture, deliberate seek, 15s mini controls, sleep timer and wide artwork. See `docs/PODCAST_OFFLINE.md` for verified source configuration, migration and Android acceptance checklist. No audio storage in Supabase.
+
+### Health lifecycle repair (0044)
+
+- Replace the recovery lock with unrestricted corrections, independent episode title, backdated updates, recovery notes, explicit reopen and linked recurrences. Add recoverable deletion and durable trash, medication course metadata, searchable history, account-local dates and sheet/keyboard handling.
+- Migration 0044 creates and verifies a durable private backup before additive changes. Production migration/deployment and physical Android smoke check are pending; see [HEALTH_EPISODES.md](HEALTH_EPISODES.md).

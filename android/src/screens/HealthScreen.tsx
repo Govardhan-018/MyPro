@@ -1,1016 +1,204 @@
-/**
- * Health Records — the web app's health view, as a phone screen.
- *
- * Same words and same anatomy as `HealthView` in `frontend/src/App.tsx`: the
- * privacy note, the three count tiles, then the illness history as a
- * timeline with its search and filters, and a record's full detail behind a
- * tap.
- *
- * `/health/records` already embeds `health_symptoms`, `health_medications`
- * and `health_documents`, so the detail sheet shows the same nested data the
- * browser does rather than a thinner summary.
- *
- * Creating and editing stay on the web. These are the most sensitive rows in
- * the database — they sit behind an extra RLS gate the assistant cannot pass
- * without a time-boxed grant — and editing a medical record on a phone in a
- * hurry is how a wrong dose gets written down. There is no Add button here
- * rather than a button that cannot finish the job.
- */
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Pressable, RefreshControl, ScrollView, View } from 'react-native';
+/** Legacy native shell uses the same episode API as the default WebView.
+ * A record is an episode, not an individual snapshot; all corrections and
+ * deletions follow the same transactional backend lifecycle. */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, View } from 'react-native';
 import { Text, TextInput } from '../components/Typography';
-import { Ionicons } from '@expo/vector-icons';
+import type { HealthMedicationRow, HealthRecordRow, HealthSeverity, HealthTrashRow, HealthUpdateRow } from '@mypro/shared';
 import { client } from '../lib/client';
-import {
-  Card, CardHeading, DataBanner, EmptyState, FadeIn, FilterChip, GhostButton, Kicker,
-  Loading, PageHeading, PrimaryButton, Sheet, Tag, useToast, type IconName,
-} from '../components/ui';
-import { colors, radius, shared, space, type, useTheme } from '../theme';
+import { Card, DataBanner, EmptyState, FilterChip, GhostButton, Loading, PageHeading, PrimaryButton, Sheet, useToast } from '../components/ui';
+import { colors, shared, space, type } from '../theme';
 
-const str = (value: unknown): string | null =>
-  typeof value === 'string' && value ? value : null;
-
-const num = (value: unknown): number | null => (typeof value === 'number' ? value : null);
-
-/** Supabase returns a to-many embed as an array; be tolerant anyway. */
-function many(raw: unknown): Record<string, unknown>[] {
-  if (Array.isArray(raw)) return raw as Record<string, unknown>[];
-  if (raw && typeof raw === 'object') return [raw as Record<string, unknown>];
-  return [];
-}
-
-interface Medication {
-  name: string;
-  dosage: string | null;
-  frequency: string | null;
-  startedOn: string | null;
-  endedOn: string | null;
-  reason: string | null;
-  notes: string | null;
-}
-
-interface Document {
-  name: string;
-  kind: string;
-}
-
-interface Record_ {
-  id: string;
-  name: string;
-  status: string;
-  severity: string | null;
-  startedOn: string | null;
-  endedOn: string | null;
-  doctor: string | null;
-  diagnosis: string | null;
-  consultationOn: string | null;
-  notes: string | null;
-  symptoms: string[];
-  symptomStart: string | null;
-  symptomSeverity: string | null;
-  symptomNotes: string | null;
-  medications: Medication[];
-  documents: Document[];
-}
-
-/** The web's `displayHealthDate`. */
-const dateLabel = (iso: string | null): string =>
-  iso
-    ? new Date(iso).toLocaleDateString(undefined, {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-      })
-    : 'Not recorded';
-
-/** The web's `illnessDuration`. */
-function duration(start: string | null, end: string | null): string {
-  if (!start) return 'Not recorded';
-  const from = new Date(start);
-  const to = end ? new Date(end) : new Date();
-  const days = Math.max(0, Math.round((to.getTime() - from.getTime()) / 86_400_000));
-  if (!end) return `${days} days so far`;
-  if (days === 0) return 'Same day';
-  if (days === 1) return '1 day';
-  if (days < 14) return `${days} days`;
-  return `${Math.round(days / 7)} weeks`;
-}
-
-function toRecord(row: Record<string, unknown>): Record_ {
-  const symptoms = many(row.health_symptoms);
-  const first = symptoms[0] ?? {};
-  return {
-    id: String(row.id),
-    name: str(row.name) ?? 'Untitled illness record',
-    status: str(row.status) ?? 'Incomplete record',
-    severity: str(row.severity),
-    startedOn: str(row.started_on),
-    endedOn: str(row.ended_on),
-    doctor: str(row.doctor),
-    diagnosis: str(row.diagnosis),
-    consultationOn: str(row.consultation_on),
-    notes: str(row.notes),
-    symptoms: symptoms.map((s) => str(s.name) ?? '').filter(Boolean),
-    symptomStart: str(first.started_on),
-    symptomSeverity: str(first.severity),
-    symptomNotes: str(first.notes),
-    medications: many(row.health_medications).map((m) => ({
-      name: str(m.name) ?? 'Medication',
-      dosage: str(m.dosage),
-      frequency: str(m.frequency),
-      startedOn: str(m.started_on),
-      endedOn: str(m.ended_on),
-      reason: str(m.reason),
-      notes: str(m.notes) ?? str(m.observations),
-    })),
-    documents: many(row.health_documents).map((d) => ({
-      name: str(d.filename) ?? 'Document',
-      kind: str(d.kind) ?? 'Document',
-    })),
-  };
-}
-
-/** A date the API will accept: `z.string().date()`. */
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-/** What the add/edit sheet holds while you fill it in. */
-interface Draft {
-  id: string | null;
-  name: string;
-  status: string;
-  severity: string;
-  startedOn: string;
-  endedOn: string;
-  doctor: string;
-  diagnosis: string;
-  notes: string;
-  /** Comma-separated; each becomes its own `health_symptoms` row. */
-  symptoms: string;
-  medication: string;
-  dosage: string;
-}
-
-/** The web's three status options. */
-const STATUSES = ['All statuses', 'Recovered', 'Recovery ongoing', 'Incomplete record'] as const;
+const dateInZone = (zone:string) => {
+  try {
+    const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+    const part=(key:string)=>parts.find(p=>p.type===key)?.value;
+    return `${part('year')}-${part('month')}-${part('day')}`;
+  } catch { return new Date().toISOString().slice(0,10); }
+};
+const validDate=(d:string)=>/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
+const days=(a:string,b:string)=>Math.max(1,Math.round((Date.parse(b)-Date.parse(a))/86400000)+1);
+const dateLabel=(d:string|null|undefined)=>d||'Not recorded';
+const history=(r:HealthRecordRow):HealthUpdateRow[]=>r.updates?.length?[...r.updates].sort((a,b)=>a.update_on.localeCompare(b.update_on)||a.episode_position-b.episode_position):[{...r,episode_position:1,update_on:r.started_on}];
+const at=(r:HealthRecordRow,d:string)=>history(r).filter(u=>u.update_on<=d).at(-1)??history(r)[0];
+const active=(m:HealthMedicationRow,d:string)=>(!m.course_status||m.course_status==='active')&&(!m.started_on||m.started_on<=d)&&(!m.ended_on||m.ended_on>=d);
+const uuid=()=> 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const n=Math.floor(Math.random()*16);return (c==='x'?n:(n&3)|8).toString(16);}); // mutation token, not a credential
+const msg=(e:unknown)=>e instanceof Error?e.message:'Could not save. Try again.';
+type Draft={
+ kind:'create'|'update'|'episode'|'recovery'; id?:string; updateId?:string; previousId?:string; baseId?:string; revision?:number;
+ requestId:string; name:string; date:string; severity:HealthSeverity|''; visited:boolean|null; doctor:string; location:string; visit:string; notes:string;
+ medicines:HealthMedicationRow[]; recoveryNote:string; first:boolean;
+};
+const draftFor=(kind:Draft['kind'],today:string,r?:HealthRecordRow,u?:HealthUpdateRow):Draft=>{
+  const date=kind==='episode'?r?.started_on??today:kind==='recovery'?r?.ended_on??today:u?.update_on??(r?.ended_on&&r.ended_on<today?r.ended_on:today);
+  const source=u??(r?at(r,date):undefined);
+  return {kind,id:r?.id,updateId:u?.id,baseId:r?history(r).at(-1)?.id:undefined,revision:r?.revision,requestId:uuid(),
+    name:kind==='episode'?r?.name??'':source?.name??'',date,severity:source?.severity??'',visited:source?.doctor_visited??null,doctor:source?.doctor??'',location:source?.hospital_location??'',visit:source?.consultation_on??'',
+    notes:u?.notes??'',medicines:(u?source?.health_medications??[]:(source?.health_medications??[]).filter(m=>active(m,date))).map(m=>({...m})),
+    recoveryNote:r?.recovery_note??'',first:u?.episode_position===1};
+};
+const medicineProblem=(m:HealthMedicationRow,today:string)=>{
+  if(!m.name.trim())return 'Name each medicine.';
+  if(m.quantity!=null&&(!Number.isInteger(m.quantity)||m.quantity<1||m.quantity>10000))return 'Enter a valid medicine quantity.';
+  if((m.started_on&&(!validDate(m.started_on)||m.started_on>today))||(m.ended_on&&(!validDate(m.ended_on)||m.ended_on>today))||(m.started_on&&m.ended_on&&m.ended_on<m.started_on))return 'Check medicine dates.';
+  if((m.course_status==='completed'||m.course_status==='stopped')&&!m.ended_on)return 'Choose the medicine end date.';
+  return null;
+};
 
 export function HealthScreen() {
-  const toast = useToast();
-  const { accent, colorMode } = useTheme();
-  const [records, setRecords] = useState<Record_[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [query, setQuery] = useState('');
-  const [status, setStatus] = useState<string>('All statuses');
-  const [year, setYear] = useState<string>('All years');
-  const [selected, setSelected] = useState<Record_ | null>(null);
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const rows = await client.api.health.records();
-      setRecords(rows.map(toRecord));
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not load your health records.');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+  const toast=useToast();
+  const [records,setRecords]=useState<HealthRecordRow[]>([]);
+  const [zone,setZone]=useState('UTC'),[now,setNow]=useState(()=>dateInZone('UTC'));
+  const [loading,setLoading]=useState(true),[refreshing,setRefreshing]=useState(false),[error,setError]=useState('');
+  const [query,setQuery]=useState(''),[filter,setFilter]=useState('All');
+  const [selected,setSelected]=useState<string|null>(null),[draft,setDraft]=useState<Draft|null>(null);
+  const [trash,setTrash]=useState<HealthTrashRow[]|null>(null),[options,setOptions]=useState<string|null>(null);
+  const [busy,setBusy]=useState(false),[formError,setFormError]=useState('');
+  const [undo,setUndo]=useState<{label:string;action:()=>Promise<unknown>}|null>(null);
+  const lock=useRef(false),original=useRef('');
+  const today=now,detail=records.find(r=>r.id===selected);
+  const load=useCallback(async()=>{
+    setError('');
+    try {setRecords(await client.api.health.records());}
+    catch(e){setError(msg(e));}
+    finally{setLoading(false);setRefreshing(false);}
+  },[]);
+  useEffect(()=>{void load();void client.api.profile.get().then(p=>{if(typeof p.timezone==='string'){setZone(p.timezone);setNow(dateInZone(p.timezone));}}).catch(()=>{});},[load]);
+  useEffect(()=>{const t=setInterval(()=>setNow(dateInZone(zone)),15000);return()=>clearInterval(t);},[zone]);
+  const visible=useMemo(()=>{
+    const q=query.trim().toLowerCase();
+    return records.filter(r=>(filter==='All'||(filter==='Ongoing'?!r.ended_on:!!r.ended_on))&&(!q||[r.name,r.recovery_note,...history(r).flatMap(u=>[u.name,u.doctor,u.notes,...(u.health_medications??[]).map(m=>m.name)])].some(s=>s?.toLowerCase().includes(q))))
+      .sort((a,b)=>Number(!b.ended_on)-Number(!a.ended_on)||b.started_on.localeCompare(a.started_on));
+  },[records,query,filter]);
+  const store=(row:HealthRecordRow)=>setRecords(list=>list.some(r=>r.id===row.id)?list.map(r=>r.id===row.id?row:r):[row,...list]);
+  const open=(d:Draft)=>{original.current=JSON.stringify(d);setDraft(d);setOptions(null);setFormError('');};
+  const close=()=>{
+    if(lock.current)return;
+    if(draft&&JSON.stringify(draft)!==original.current){
+      Alert.alert('Discard unsaved changes?','Your health record has not been saved.',[{text:'Keep editing',style:'cancel'},{text:'Discard',style:'destructive',onPress:()=>setDraft(null)}]);return;
     }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const openCreate = () =>
-    setDraft({
-      id: null,
-      name: '',
-      status: 'Recovery ongoing',
-      severity: '',
-      startedOn: '',
-      endedOn: '',
-      doctor: '',
-      diagnosis: '',
-      notes: '',
-      symptoms: '',
-      medication: '',
-      dosage: '',
-    });
-
-  const openEdit = (record: Record_) => {
-    setSelected(null);
-    setDraft({
-      id: record.id,
-      name: record.name,
-      status: record.status,
-      severity: record.severity ?? '',
-      startedOn: record.startedOn ?? '',
-      endedOn: record.endedOn ?? '',
-      doctor: record.doctor ?? '',
-      diagnosis: record.diagnosis ?? '',
-      notes: record.notes ?? '',
-      // Symptoms and medications are their own rows; editing them here would
-      // mean reconciling deletions, so an edit leaves the existing ones alone
-      // and these add to them.
-      symptoms: '',
-      medication: '',
-      dosage: '',
+    if(draft)setDraft(null);else if(trash)setTrash(null);else if(options)setOptions(null);else setSelected(null);
+    setFormError('');
+  };
+  const run=async(action:()=>Promise<void>)=>{if(lock.current)return;lock.current=true;setBusy(true);setFormError('');try{await action();}catch(e){setFormError(msg(e));}finally{lock.current=false;setBusy(false);}};
+  const save=()=>{
+    if(!draft||lock.current)return;
+    const d=draft,r=records.find(e=>e.id===d.id);
+    if(!validDate(d.date)||d.date>today)return setFormError('Enter a valid date no later than today (YYYY-MM-DD).');
+    if(d.kind!=='recovery'&&!d.name.trim())return setFormError('Enter a name.');
+    if(d.kind==='update'&&r&&(d.date<r.started_on||d.date>(r.ended_on??today)))return setFormError('Date must be within this episode.');
+    if(d.kind==='recovery'&&r&&d.date<history(r).at(-1)!.update_on)return setFormError('Recovery cannot precede the latest update.');
+    if(d.kind==='episode'&&r&&(d.date>(r.ended_on??today)||history(r).some(u=>u.episode_position>1&&u.update_on<d.date)))return setFormError('Start cannot follow any update or recovery.');
+    if(d.visit&&(!validDate(d.visit)||d.visit>today))return setFormError('Check the doctor visit date.');
+    if(d.kind==='create'||d.kind==='update'){const problem=d.medicines.map(m=>medicineProblem(m,today)).find(Boolean);if(problem)return setFormError(problem);}
+    void run(async()=>{
+      let row:HealthRecordRow;
+      if(d.kind==='episode')row=await client.api.health.editEpisode(d.id!,{title:d.name.trim(),started_on:d.date,expected_revision:d.revision});
+      else if(d.kind==='recovery'){
+        row=await client.api.health.recover(d.id!,d.date,d.baseId!,d.recoveryNote.trim()||null,d.revision);
+        const saved=row;setUndo({label:'Recovery saved',action:async()=>store(r?.ended_on?await client.api.health.recover(saved.id,r.ended_on,history(saved).at(-1)!.id,r.recovery_note,saved.revision):await client.api.health.reopen(saved.id,saved.revision))});
+      } else {
+        const body={name:d.name.trim(),severity:d.severity||null,doctor_visited:d.visited,doctor:d.doctor.trim()||null,hospital_location:d.location.trim()||null,consultation_on:d.visit||null,notes:d.notes.trim()||null,medications:d.medicines.map(m=>d.updateId?m:{...m,id:undefined})};
+        if(d.kind==='create')row=await client.api.health.create({...body,started_on:d.date,previous_episode_id:d.previousId,request_id:d.requestId});
+        else if(d.updateId)row=await client.api.health.update(d.id!,{...body,update_on:d.date,update_id:d.updateId,expected_update_id:d.baseId,expected_revision:d.revision});
+        else row=await client.api.health.continue(d.id!,{...body,update_on:d.date,expected_update_id:d.baseId!,expected_revision:d.revision,request_id:d.requestId});
+      }
+      store(row);setSelected(row.id);setDraft(null);toast.show('Saved');
     });
   };
-
-  const saveDraft = async () => {
-    if (!draft) return;
-    const name = draft.name.trim();
-    if (!name) {
-      toast.show('Give the record a name.');
-      return;
-    }
-    for (const [label, value] of [
-      ['Start date', draft.startedOn],
-      ['End date', draft.endedOn],
-    ] as const) {
-      if (value.trim() && !DATE_RE.test(value.trim())) {
-        toast.show(`${label} should look like 2025-11-16.`);
-        return;
+  const remove=(r:HealthRecordRow,u?:HealthUpdateRow)=>Alert.alert(u?'Delete update?':'Delete episode?','You can restore it from Recently deleted.',[{text:'Cancel',style:'cancel'},{text:'Delete',style:'destructive',onPress:()=>void run(async()=>{
+    setOptions(null);
+    if(u){store(await client.api.health.removeUpdate(r.id,u.id));setUndo({label:'Update deleted',action:async()=>store(await client.api.health.restoreUpdate(r.id,u.id))});}
+    else {await client.api.health.remove(r.id);setRecords(list=>list.filter(e=>e.id!==r.id));setSelected(null);setUndo({label:'Episode deleted',action:async()=>store(await client.api.health.restore(r.id))});}
+  })}]);
+  const undoBar=undo?<View style={{flexDirection:'row',alignItems:'center',gap:10}}><Text style={[type.meta,{flex:1}]}>{undo.label}</Text><GhostButton label="Undo" disabled={busy} onPress={()=>void run(async()=>{await undo.action();setUndo(null);})}/></View>:null;
+  const edit=<K extends keyof Draft>(key:K,value:Draft[K])=>{setDraft(d=>d?{...d,[key]:value}:null);setFormError('');};
+  const editDate=(v:string)=>{
+    if(draft?.kind==='update'&&!draft.updateId&&detail&&validDate(v)){
+      const initial=JSON.parse(original.current) as Draft;
+      if(JSON.stringify({...draft,date:initial.date})===original.current){
+        const source=at(detail,v);setDraft({...draft,date:v,name:source.name,severity:source.severity??'',visited:source.doctor_visited??null,doctor:source.doctor??'',location:source.hospital_location??'',visit:source.consultation_on??'',medicines:(source.health_medications??[]).filter(m=>active(m,v))});return;
       }
     }
-
-    const body: Record<string, unknown> = { name };
-    if (draft.status.trim()) body.status = draft.status.trim();
-    // The API takes mild | moderate | severe only.
-    const severity = draft.severity.trim().toLowerCase();
-    if (['mild', 'moderate', 'severe'].includes(severity)) body.severity = severity;
-    // A start date is required now; a new record defaults to today.
-    if (draft.startedOn.trim()) body.started_on = draft.startedOn.trim();
-    else if (!draft.id) body.started_on = new Date().toISOString().slice(0, 10);
-    if (draft.endedOn.trim()) body.ended_on = draft.endedOn.trim();
-    if (draft.doctor.trim()) body.doctor = draft.doctor.trim();
-    if (draft.diagnosis.trim()) body.diagnosis = draft.diagnosis.trim();
-    if (draft.notes.trim()) body.notes = draft.notes.trim();
-    // Medicines are saved with the record (on create; editing keeps the list).
-    if (!draft.id && draft.medication.trim()) body.medications = [{ name: draft.medication.trim() }];
-
-    setSaving(true);
-    try {
-      const saved = draft.id
-        ? ((await client.api.health.update(draft.id, body)) as Record<string, unknown>)
-        : ((await client.api.health.create(body)) as Record<string, unknown>);
-      const id = draft.id ?? (typeof saved?.id === 'string' ? saved.id : null);
-
-      if (id) {
-        // Each symptom is its own row; the field takes a comma-separated list.
-        const symptoms = draft.symptoms
-          .split(',')
-          .map((entry) => entry.trim())
-          .filter(Boolean);
-        for (const symptom of symptoms) {
-          await client.api.health.addSymptom(id, { name: symptom }).catch(() => undefined);
-        }
-      }
-
-      setDraft(null);
-      toast.show(draft.id ? 'Record updated' : 'Record added');
-      await load();
-    } catch (caught) {
-      toast.show(caught instanceof Error ? caught.message : 'Could not save that record.');
-    } finally {
-      setSaving(false);
-    }
+    edit('date',v);
   };
-
-  const confirmDelete = (record: Record_) => {
-    Alert.alert(
-      'Delete record?',
-      `"${record.name}" and everything filed under it will be removed. This cannot be undone.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            setSelected(null);
-            try {
-              await client.api.health.remove(record.id);
-              toast.show('Record deleted');
-              await load();
-            } catch {
-              toast.show('Could not delete that.');
-              void load();
-            }
-          },
-        },
-      ],
-    );
-  };
-
-  const years = useMemo(() => {
-    const set = new Set<string>();
-    for (const record of records) {
-      if (record.startedOn) set.add(new Date(record.startedOn).getFullYear().toString());
-    }
-    return ['All years', ...[...set].sort((a, b) => b.localeCompare(a))];
-  }, [records]);
-
-  const visible = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return records.filter((record) => {
-      if (status !== 'All statuses' && record.status !== status) return false;
-      if (year !== 'All years') {
-        const recordYear = record.startedOn
-          ? new Date(record.startedOn).getFullYear().toString()
-          : '';
-        if (recordYear !== year) return false;
-      }
-      if (!needle) return true;
-      return (
-        record.name.toLowerCase().includes(needle) ||
-        record.symptoms.some((symptom) => symptom.toLowerCase().includes(needle)) ||
-        (record.doctor ?? '').toLowerCase().includes(needle) ||
-        (record.notes ?? '').toLowerCase().includes(needle)
-      );
-    });
-  }, [records, query, status, year]);
-
-  const totalMedications = records.reduce((sum, r) => sum + r.medications.length, 0);
-  const totalDocuments = records.reduce((sum, r) => sum + r.documents.length, 0);
-
-  /** `healthStats` — the three tiles, with the web's labels. */
-  const stats: { icon: IconName; value: number; label: string }[] = [
-    { icon: 'pulse', value: records.length, label: 'Total illnesses recorded' },
-    { icon: 'medical', value: totalMedications, label: 'Total medication records' },
-    { icon: 'document-text', value: totalDocuments, label: 'Medical documents saved' },
-  ];
-
-  if (loading) return <Loading />;
-
-  return (
-    <View style={shared.screen}>
-      <ScrollView
-        contentContainerStyle={{
-          paddingHorizontal: space.gutter,
-          paddingTop: 22,
-          paddingBottom: 28,
-        }}
-        keyboardShouldPersistTaps="handled"
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              setRefreshing(true);
-              void load();
-            }}
-            tintColor={colors.textMuted}
-          />
-        }
-      >
-        <PageHeading
-          eyebrow="Personal health history"
-          title="Your health, clearly organized."
-          lede="A private record of past illnesses, symptoms, medications, and recovery."
-          actionIcon="add"
-          actionLabel="Add a record"
-          onAction={openCreate}
-        />
-
-        {!!error && <DataBanner message={error} error />}
-
-        {/* `.health-privacy-note` */}
-        <FadeIn index={1}>
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'flex-start',
-              gap: 10,
-              marginBottom: 18,
-              paddingHorizontal: 14,
-              paddingVertical: 12,
-              borderWidth: 1,
-              borderColor: colors.divider,
-              borderRadius: radius.md,
-              backgroundColor: 'rgba(255,255,255,0.035)',
-            }}
-          >
-            <Ionicons name="lock-closed-outline" size={16} color={colors.textMuted} />
-            <Text style={{ flex: 1, color: colors.textMuted, fontSize: 12.5, lineHeight: 18 }}>
-              <Text style={{ color: colors.text, fontWeight: '600' }}>
-                Personal reference only.{' '}
-              </Text>
-              You decide what to record. MyPro does not provide medical advice, and the assistant
-              cannot read any of this without a grant you give it.
-            </Text>
-          </View>
-        </FadeIn>
-
-        {/* `.health-overview` — three tiles across. */}
-        <FadeIn index={2}>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            {stats.map((stat) => (
-              <View
-                key={stat.label}
-                style={{
-                  flex: 1,
-                  minHeight: 112,
-                  paddingHorizontal: 12,
-                  paddingVertical: 14,
-                  borderWidth: 1,
-                  borderColor: colors.border,
-                  borderRadius: radius.card,
-                  backgroundColor: colors.surface,
-                  justifyContent: 'space-between',
-                  gap: 10,
-                }}
-              >
-                <View
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 11,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    borderWidth: 1,
-                    borderColor: colors.divider,
-                    backgroundColor: 'rgba(255,255,255,0.05)',
-                  }}
-                >
-                  <Ionicons
-                    name={stat.icon}
-                    size={16}
-                    color={colorMode ? accent : colors.text}
-                  />
-                </View>
-                <View>
-                  <Text
-                    style={{
-                      color: colors.text,
-                      fontSize: 24,
-                      fontWeight: '600',
-                      letterSpacing: -1,
-                    }}
-                  >
-                    {stat.value}
-                  </Text>
-                  <Text
-                    style={{
-                      color: colors.textSoft,
-                      fontSize: 11,
-                      lineHeight: 14,
-                      marginTop: 5,
-                    }}
-                  >
-                    {stat.label}
-                  </Text>
-                </View>
-              </View>
-            ))}
-          </View>
-        </FadeIn>
-
-        {/* `.illness-history-card` */}
-        <FadeIn index={3} style={{ marginTop: 12 }}>
-          <Card>
-            <CardHeading kicker="Illness history" title="Previous sickness episodes" />
-
-            {/* `.health-history-filters` */}
-            <View
-              style={{
-                height: 46,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 10,
-                paddingHorizontal: 14,
-                borderWidth: 1,
-                borderColor: colors.borderStrong,
-                borderRadius: radius.md,
-                backgroundColor: 'rgba(255,255,255,0.04)',
-              }}
-            >
-              <Ionicons name="search" size={15} color={colors.textSoft} />
-              <TextInput
-                style={{ flex: 1, color: colors.text, fontSize: 16, paddingVertical: 0 }}
-                placeholder="Search illness or symptom"
-                placeholderTextColor="rgba(255,255,255,0.44)"
-                value={query}
-                onChangeText={setQuery}
-                accessibilityLabel="Search illness or symptom"
-              />
-            </View>
-
-            {records.length > 0 && (
-              <>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  style={{ marginTop: 10, flexGrow: 0 }}
-                  contentContainerStyle={{ gap: 6 }}
-                >
-                  {STATUSES.map((option) => (
-                    <FilterChip
-                      key={option}
-                      label={option}
-                      active={status === option}
-                      onPress={() => setStatus(option)}
-                    />
-                  ))}
-                </ScrollView>
-
-                {years.length > 1 && (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    style={{ marginTop: 6, flexGrow: 0 }}
-                    contentContainerStyle={{ gap: 6 }}
-                  >
-                    {years.map((option) => (
-                      <FilterChip
-                        key={option}
-                        label={option}
-                        active={year === option}
-                        onPress={() => setYear(option)}
-                      />
-                    ))}
-                  </ScrollView>
-                )}
-              </>
-            )}
-
-            {/* `.illness-timeline` */}
-            <View style={{ marginTop: 16 }}>
-              {visible.length === 0 ? (
-                <EmptyState
-                  icon="clipboard-outline"
-                  title={records.length ? 'No illness records found' : 'No records yet'}
-                  body={
-                    records.length
-                      ? 'Try a different search, status or year.'
-                      : 'Add illnesses, medications and documents in the web app; they will be here to look up.'
-                  }
-                />
-              ) : (
-                visible.map((record, index) => (
-                  <TimelineRow
-                    key={record.id}
-                    record={record}
-                    first={index === 0}
-                    accent={colorMode ? accent : colors.text}
-                    onPress={() => setSelected(record)}
-                  />
-                ))
-              )}
-            </View>
-          </Card>
-        </FadeIn>
-      </ScrollView>
-
-      {/* `.health-detail-modal`, a bottom sheet on mobile. */}
-      <Sheet
-        visible={!!selected}
-        onClose={() => setSelected(null)}
-        kicker="Illness record"
-        title={selected?.name}
-      >
-        {selected && (
-          <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 8 }}>
-            <Text style={[type.meta, { marginBottom: space.md }]}>
-              {dateLabel(selected.startedOn)} · {selected.status}
-            </Text>
-
-            <DetailSection icon="clipboard-outline" title="Basic information">
-              <DetailGrid
-                items={[
-                  ['Illness', selected.name],
-                  ['Started', dateLabel(selected.startedOn)],
-                  ['Ended', dateLabel(selected.endedOn)],
-                  ['Duration', duration(selected.startedOn, selected.endedOn)],
-                  ['Severity', selected.severity ?? 'Not recorded'],
-                  ['Recovery status', selected.status],
-                ]}
-              />
-            </DetailSection>
-
-            <DetailSection icon="thermometer-outline" title="Symptoms">
-              {selected.symptoms.length > 0 && (
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginBottom: 10 }}>
-                  {selected.symptoms.map((symptom) => (
-                    <Tag key={symptom}>{symptom}</Tag>
-                  ))}
-                </View>
-              )}
-              <DetailGrid
-                items={[
-                  ['Symptoms began', dateLabel(selected.symptomStart)],
-                  ['Recorded severity', selected.symptomSeverity ?? 'Not recorded'],
-                  ['Observations', selected.symptomNotes ?? 'Not recorded'],
-                ]}
-              />
-            </DetailSection>
-
-            <DetailSection icon="medkit-outline" title="Medical consultation">
-              <DetailGrid
-                items={[
-                  ['Doctor or hospital', selected.doctor ?? 'Not recorded'],
-                  ['Consultation date', dateLabel(selected.consultationOn)],
-                  ['Recorded diagnosis', selected.diagnosis ?? 'Not recorded'],
-                  ['Medical notes', selected.notes ?? 'Not recorded'],
-                ]}
-              />
-            </DetailSection>
-
-            <DetailSection icon="medical-outline" title="Medication history">
-              {selected.medications.length === 0 ? (
-                <Text style={type.meta}>No medications recorded.</Text>
-              ) : (
-                selected.medications.map((medication) => (
-                  <View key={medication.name} style={{ marginBottom: 12 }}>
-                    <Text style={[type.h3, { marginBottom: 6 }]}>{medication.name}</Text>
-                    <DetailGrid
-                      items={[
-                        ['Dosage', medication.dosage ?? 'Not recorded'],
-                        ['Frequency', medication.frequency ?? 'Not recorded'],
-                        ['Started', dateLabel(medication.startedOn)],
-                        ['Ended', dateLabel(medication.endedOn)],
-                        ['Reason', medication.reason ?? 'Not recorded'],
-                        ['Observations', medication.notes ?? 'Not recorded'],
-                      ]}
-                    />
-                  </View>
-                ))
-              )}
-            </DetailSection>
-
-            <DetailSection icon="document-text-outline" title="Documents">
-              {selected.documents.length === 0 ? (
-                <Text style={type.meta}>No documents saved against this record.</Text>
-              ) : (
-                <View style={{ gap: 8 }}>
-                  {selected.documents.map((document) => (
-                    <View
-                      key={document.name}
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}
-                    >
-                      <Ionicons name="document-outline" size={15} color={colors.textMuted} />
-                      <Text style={{ flex: 1, color: colors.textStrong, fontSize: 13.5 }}>
-                        {document.name}
-                      </Text>
-                      <Text style={type.label}>{document.kind}</Text>
-                    </View>
-                  ))}
-                </View>
-              )}
-            </DetailSection>
-
-            <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
-              <GhostButton
-                label="Edit"
-                onPress={() => openEdit(selected)}
-                style={{ flex: 1 }}
-              />
-              <GhostButton
-                label="Delete"
-                onPress={() => confirmDelete(selected)}
-                style={{ flex: 1 }}
-              />
-            </View>
-
-            <Text style={[type.meta, { marginTop: 12 }]}>
-              Symptoms and medications are kept as their own entries; adding more from the
-              edit sheet adds to what is already there.
-            </Text>
-          </ScrollView>
-        )}
-      </Sheet>
-
-      {/* `.health-form-modal`, which becomes a bottom sheet on mobile. */}
-      <Sheet
-        visible={!!draft}
-        onClose={() => setDraft(null)}
-        kicker={draft?.id ? 'Edit record' : 'New record'}
-        title={draft?.id ? draft.name || 'Record' : 'Add an illness'}
-      >
-        {draft && (
-          <ScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0 }}>
-            <View style={{ gap: 14 }}>
-              <Field
-                label="Illness"
-                value={draft.name}
-                onChange={(name) => setDraft({ ...draft, name })}
-                placeholder="What was it?"
-              />
-
-              <View style={{ gap: 8 }}>
-                <Text style={type.label}>Recovery status</Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                  {STATUSES.filter((option) => option !== 'All statuses').map((option) => (
-                    <FilterChip
-                      key={option}
-                      label={option}
-                      active={draft.status === option}
-                      onPress={() => setDraft({ ...draft, status: option })}
-                    />
-                  ))}
-                </View>
-              </View>
-
-              <Field
-                label="Severity"
-                value={draft.severity}
-                onChange={(severity) => setDraft({ ...draft, severity })}
-                placeholder="Mild, moderate, severe…"
-              />
-
-              <View style={{ flexDirection: 'row', gap: 10 }}>
-                <View style={{ flex: 1 }}>
-                  <Field
-                    label="Started"
-                    value={draft.startedOn}
-                    onChange={(startedOn) => setDraft({ ...draft, startedOn })}
-                    placeholder="2025-11-16"
-                    keyboard="numbers-and-punctuation"
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Field
-                    label="Ended"
-                    value={draft.endedOn}
-                    onChange={(endedOn) => setDraft({ ...draft, endedOn })}
-                    placeholder="Leave blank if ongoing"
-                    keyboard="numbers-and-punctuation"
-                  />
-                </View>
-              </View>
-
-              <Field
-                label="Symptoms"
-                value={draft.symptoms}
-                onChange={(symptoms) => setDraft({ ...draft, symptoms })}
-                placeholder="Separate with commas"
-              />
-
-              <Field
-                label="Doctor or hospital"
-                value={draft.doctor}
-                onChange={(doctor) => setDraft({ ...draft, doctor })}
-                placeholder="Who you saw"
-              />
-
-              <Field
-                label="Recorded diagnosis"
-                value={draft.diagnosis}
-                onChange={(diagnosis) => setDraft({ ...draft, diagnosis })}
-                placeholder="What you were told"
-              />
-
-              <View style={{ flexDirection: 'row', gap: 10 }}>
-                <View style={{ flex: 1 }}>
-                  <Field
-                    label="Medication"
-                    value={draft.medication}
-                    onChange={(medication) => setDraft({ ...draft, medication })}
-                    placeholder="Name"
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Field
-                    label="Dosage"
-                    value={draft.dosage}
-                    onChange={(dosage) => setDraft({ ...draft, dosage })}
-                    placeholder="e.g. 500mg"
-                  />
-                </View>
-              </View>
-
-              <Field
-                label="Notes"
-                value={draft.notes}
-                onChange={(notes) => setDraft({ ...draft, notes })}
-                placeholder="Anything worth remembering"
-                multiline
-              />
-
-              <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
-                <GhostButton
-                  label="Cancel"
-                  onPress={() => setDraft(null)}
-                  style={{ flex: 1 }}
-                />
-                <PrimaryButton
-                  label={draft.id ? 'Save' : 'Add record'}
-                  onPress={() => void saveDraft()}
-                  busy={saving}
-                  disabled={!draft.name.trim()}
-                  style={{ flex: 1 }}
-                />
-              </View>
-
-              <Text style={type.meta}>
-                Your own record, kept for you. MyPro gives no medical advice, and the
-                assistant cannot read any of this without a grant you give it.
-              </Text>
-            </View>
-          </ScrollView>
-        )}
-      </Sheet>
-    </View>
-  );
+  const medEdit=(i:number,change:Partial<HealthMedicationRow>)=>draft&&edit('medicines',draft.medicines.map((m,j)=>j===i?{...m,...change}:m));
+  const title=draft?(draft.kind==='episode'?'Edit episode':draft.kind==='recovery'?'Recovery':draft.kind==='create'?'Log a sickness':draft.updateId?'Edit update':'Add update'):trash?'Recently deleted':detail?.name;
+  return <View style={{flex:1}}>
+    <ScrollView contentContainerStyle={{padding:18,gap:12}} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={()=>{setRefreshing(true);void load();}}/>}>
+      <PageHeading eyebrow="HEALTH" title="How you’ve been." lede={`${records.filter(r=>!r.ended_on).length} ongoing · ${records.length} logged`} actionIcon="add" actionLabel="Log a sickness" onAction={()=>open(draftFor('create',today))}/>
+      {error&&<DataBanner message={error} error/>}{!detail&&!draft&&undoBar}
+      <GhostButton label="Recently deleted" onPress={()=>void run(async()=>{setTrash(await client.api.health.trash());})}/>
+      <TextInput style={shared.input} placeholder="Search health history" placeholderTextColor={colors.textSoft} value={query} onChangeText={setQuery} accessibilityLabel="Search health history"/>
+      <View style={{flexDirection:'row',gap:6}}>{['All','Ongoing','Recovered'].map(f=><FilterChip key={f} label={f} active={filter===f} onPress={()=>setFilter(f)}/>)}</View>
+      {loading?<Loading/>:visible.length?visible.map(r=><Pressable key={r.id} accessibilityRole="button" accessibilityLabel={`Open ${r.name}`} onPress={()=>{setSelected(r.id);setOptions(null);setFormError('');}}>
+        <Card><Text style={type.h3}>{r.name}</Text><Text style={type.meta}>{r.started_on} · {r.ended_on?'Recovered':'Ongoing'} · {days(r.started_on,r.ended_on??today)} days</Text>
+          <Text style={type.meta}>{history(r).length-1} updates{r.previous_episode_id?' · Linked recurrence':''}</Text></Card>
+      </Pressable>):<EmptyState icon="heart-outline" title="No matching episodes" body="Log a sickness or try another search."/>}
+      {!selected&&!draft&&!trash&&!!formError&&<DataBanner message={formError} error/>}
+    </ScrollView>
+    <Sheet visible={!!draft||!!detail||!!trash} onClose={close} title={title} kicker="Health episode">
+      <KeyboardAvoidingView behavior={Platform.OS==='ios'?'padding':'height'} style={{flexShrink:1}}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{gap:12,paddingBottom:8}} style={{flexGrow:0}}>
+        {formError&&<DataBanner message={formError} error/>}
+        {trash&&!draft&&!detail&&(!trash.length?<Text style={type.meta}>No deleted entries.</Text>:trash.map(item=><Card key={item.id}><Text style={type.h3}>{item.name}</Text><GhostButton label="Restore" disabled={busy} onPress={()=>void run(async()=>{store(item.kind==='episode'?await client.api.health.restore(item.episode_id):await client.api.health.restoreUpdate(item.episode_id,item.id));setTrash(list=>list?.filter(t=>t.id!==item.id)??[]);setUndo(null);})}/></Card>))}
+        {draft?<>
+          {draft.kind!=='recovery'&&<Field label={draft.kind==='episode'?'Episode title':'Symptom'} value={draft.name} onChange={v=>edit('name',v)}/>}
+          <Field label={draft.kind==='recovery'?'Recovery date':draft.kind==='update'?'Update date':'Start date'} value={draft.date} onChange={editDate} date disabled={draft.first}/>
+          {draft.first&&<Text style={type.meta}>Edit the episode to change its first date.</Text>}
+          {(draft.kind==='create'||draft.kind==='update')&&<>
+            <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(['','mild','moderate','severe'] as const).map(s=><FilterChip key={s} label={s||'Not recorded'} active={draft.severity===s} onPress={()=>edit('severity',s)}/>)}</View>
+            <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{([null,true,false] as const).map(v=><FilterChip key={String(v)} label={v===null?'Visit not recorded':v?'Doctor visited':'Not visited'} active={draft.visited===v} onPress={()=>edit('visited',v)}/>)}</View>
+            <Field label="Doctor or hospital" value={draft.doctor} onChange={v=>edit('doctor',v)}/>
+            <Field label="Location" value={draft.location} onChange={v=>edit('location',v)}/>
+            <Field label="Visit date" value={draft.visit} onChange={v=>edit('visit',v)} date/>
+            <Field label="Notes" value={draft.notes} onChange={v=>edit('notes',v)} multiline/>
+            <Text style={type.h3}>Medicines</Text>
+            {draft.medicines.map((m,i)=><Card key={m.id??i}>
+              <Field label={`Medicine ${i+1}`} value={m.name} onChange={v=>medEdit(i,{name:v})}/>
+              <Field label="Dose" value={m.dosage??''} onChange={v=>medEdit(i,{dosage:v||null})}/>
+              <Field label="Frequency" value={m.frequency??''} onChange={v=>medEdit(i,{frequency:v||null})}/>
+              <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(['pills','syrup','other'] as const).map(f=><FilterChip key={f} label={f} active={m.form===f} onPress={()=>medEdit(i,{form:f})}/>)}</View>
+              <Field label="Quantity" value={m.quantity==null?'':String(m.quantity)} onChange={v=>medEdit(i,{quantity:v?Number(v):null})}/>
+              <Field label="Started" value={m.started_on??''} date onChange={v=>medEdit(i,{started_on:v||null})}/>
+              <Field label="Ended" value={m.ended_on??''} date onChange={v=>medEdit(i,{ended_on:v||null})}/>
+              <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(['active','completed','stopped'] as const).map(s=><FilterChip key={s} label={s} active={m.course_status===s} onPress={()=>medEdit(i,{course_status:s})}/>)}</View>
+              <GhostButton label="Remove medicine" onPress={()=>edit('medicines',draft.medicines.filter((_,j)=>j!==i))}/>
+            </Card>)}
+            <GhostButton label="Add medicine" disabled={draft.medicines.length>=30} onPress={()=>edit('medicines',[...draft.medicines,{name:'',course_status:'active'}])}/>
+          </>}
+          {draft.kind==='recovery'&&<Field label="Recovery note" value={draft.recoveryNote} multiline onChange={v=>edit('recoveryNote',v)}/>}
+          <PrimaryButton label="Save" busy={busy} onPress={save}/><GhostButton label="Cancel" disabled={busy} onPress={close}/>
+        </>:detail&&!trash?<>
+          <Text style={type.meta}>{dateLabel(detail.started_on)} · {detail.ended_on?'Recovered':'Ongoing'} · {days(detail.started_on,detail.ended_on??today)} days</Text>
+          <View style={{flexDirection:'row',gap:8}}><GhostButton label="Edit episode" style={{flex:1}} disabled={busy} onPress={()=>open(draftFor('episode',today,detail))}/><GhostButton label="⋯" disabled={busy} onPress={()=>setOptions(options==='episode'?null:'episode')}/></View>
+          {options==='episode'&&<GhostButton label="Delete episode" disabled={busy} onPress={()=>remove(detail)}/>}
+          <PrimaryButton label="Add update" disabled={busy} onPress={()=>open(draftFor('update',today,detail))}/>
+          <GhostButton label={detail.ended_on?'Edit recovery':'Mark recovered'} disabled={busy} onPress={()=>open(draftFor('recovery',today,detail))}/>
+          {detail.ended_on&&<View style={{flexDirection:'row',gap:8}}><GhostButton label="Reopen" style={{flex:1}} disabled={busy} onPress={()=>void run(async()=>{const old=detail,row=await client.api.health.reopen(detail.id,detail.revision);store(row);setUndo({label:'Episode reopened',action:async()=>store(await client.api.health.recover(row.id,old.ended_on!,history(row).at(-1)!.id,old.recovery_note,row.revision))});})}/><GhostButton label="It came back" style={{flex:1}} disabled={busy} onPress={()=>open({...draftFor('create',today),name:detail.name,previousId:detail.id})}/></View>}
+          {undoBar}
+          {records.filter(r=>r.previous_episode_id===detail.id||r.id===detail.previous_episode_id).map(r=><GhostButton key={r.id} label={`Linked: ${r.name} · ${r.started_on}`} onPress={()=>setSelected(r.id)}/>)}
+          <Text style={type.h3}>Timeline</Text>
+          {history(detail).map((u,i)=><Card key={u.id}>
+            <Text style={type.meta}>{u.update_on} · {i===0?'Started':'Update '+i}</Text><Text style={type.h3}>{u.name}</Text>
+            {!!u.severity&&<Text style={type.meta}>{u.severity}</Text>}{!!u.doctor&&<Text style={type.meta}>{u.doctor}</Text>}
+            {!!u.notes&&<Text style={{color:colors.text}}>{u.notes}</Text>}
+            {(u.health_medications??[]).map((m,j)=><View key={m.id??j}><Text style={type.h3}>{m.name}</Text><Text style={type.meta}>{[m.dosage,m.frequency,m.course_status,m.started_on,m.ended_on].filter(Boolean).join(' · ')}</Text></View>)}
+            <View style={{flexDirection:'row',gap:8}}><GhostButton label="Edit" style={{flex:1}} disabled={busy} onPress={()=>open(draftFor('update',today,detail,u))}/>{u.episode_position!==1&&<GhostButton label="⋯" disabled={busy} onPress={()=>setOptions(options===u.id?null:u.id)}/>}</View>
+            {options===u.id&&<GhostButton label="Delete update" disabled={busy} onPress={()=>remove(detail,u)}/>}
+          </Card>)}
+          {detail.ended_on&&<Card><Text style={type.h3}>Recovered · {detail.ended_on}</Text>{!!detail.recovery_note&&<Text style={{color:colors.text}}>{detail.recovery_note}</Text>}</Card>}
+        </>:null}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </Sheet>
+  </View>;
 }
 
-/** A labelled text field in the record form. */
-function Field({
-  label,
-  value,
-  onChange,
-  placeholder,
-  multiline,
-  keyboard,
-}: {
-  label: string;
-  value: string;
-  onChange: (next: string) => void;
-  placeholder?: string;
-  multiline?: boolean;
-  keyboard?: 'default' | 'numbers-and-punctuation';
-}) {
-  return (
-    <View style={{ gap: 7 }}>
-      <Text style={type.label}>{label}</Text>
-      <TextInput
-        style={[shared.input, multiline && { minHeight: 80, textAlignVertical: 'top' }]}
-        placeholder={placeholder}
-        placeholderTextColor="rgba(255,255,255,0.44)"
-        value={value}
-        onChangeText={onChange}
-        multiline={multiline}
-        keyboardType={keyboard ?? 'default'}
-        accessibilityLabel={label}
-      />
-    </View>
-  );
-}
-
-/** `.illness-record-row` — a timeline dot, a date, and the record's panel. */
-function TimelineRow({
-  record,
-  first,
-  accent,
-  onPress,
-}: {
-  record: Record_;
-  first: boolean;
-  accent: string;
-  onPress: () => void;
-}) {
-  return (
-    <View
-      style={{
-        flexDirection: 'row',
-        gap: 9,
-        paddingVertical: 15,
-        borderTopWidth: first ? 0 : 1,
-        borderTopColor: colors.dividerFaint,
-      }}
-    >
-      {/* `.illness-timeline-dot`, over the timeline's hairline. */}
-      <View style={{ width: 10, alignItems: 'center', paddingTop: 7 }}>
-        <View
-          style={{
-            width: 9,
-            height: 9,
-            borderRadius: 5,
-            backgroundColor: accent,
-          }}
-        />
-        <View
-          style={{
-            flex: 1,
-            width: 1,
-            marginTop: 6,
-            backgroundColor: colors.divider,
-          }}
-        />
-      </View>
-
-      {/* `.illness-record-content` */}
-      <Pressable
-        onPress={onPress}
-        accessibilityRole="button"
-        accessibilityLabel={`Open ${record.name}`}
-        style={({ pressed }) => ({
-          flex: 1,
-          paddingHorizontal: 16,
-          paddingVertical: 14,
-          borderWidth: 1,
-          borderColor: colors.divider,
-          borderRadius: 15,
-          backgroundColor: pressed ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.025)',
-          gap: 8,
-        })}
-      >
-        <View style={{ gap: 6 }}>
-          <Text style={{ color: colors.text, fontSize: 16, fontWeight: '600' }}>
-            {record.name}
-          </Text>
-          <Text style={{ color: colors.textMuted, fontSize: 12.5 }}>
-            {dateLabel(record.startedOn)}
-            {record.endedOn ? ` — ${dateLabel(record.endedOn)}` : ''}
-          </Text>
-        </View>
-
-        {/* `.recovery-status` */}
-        <View style={{ flexDirection: 'row' }}>
-          <View
-            style={{
-              paddingHorizontal: 9,
-              paddingVertical: 5,
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: colors.divider,
-            }}
-          >
-            <Text style={{ color: colors.textMuted, fontSize: 11.5 }}>{record.status}</Text>
-          </View>
-        </View>
-
-        {/* `.symptom-tags` */}
-        {record.symptoms.length > 0 && (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
-            {record.symptoms.slice(0, 4).map((symptom) => (
-              <Tag key={symptom}>{symptom}</Tag>
-            ))}
-            {record.symptoms.length > 4 && <Tag>{`+${record.symptoms.length - 4}`}</Tag>}
-          </View>
-        )}
-
-        {/* `.illness-record-footer` */}
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 8,
-            marginTop: 2,
-          }}
-        >
-          <Text style={{ flex: 1, color: colors.textSoft, fontSize: 12.5 }} numberOfLines={1}>
-            {record.medications.length
-              ? `${record.medications.length} medication${
-                  record.medications.length === 1 ? '' : 's'
-                }`
-              : 'No medications'}
-            {record.documents.length ? ` · ${record.documents.length} document(s)` : ''}
-          </Text>
-          <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600' }}>View</Text>
-          <Ionicons name="chevron-forward" size={14} color={colors.textFaint} />
-        </View>
-      </Pressable>
-    </View>
-  );
-}
-
-/** `.health-detail-section` — an icon, a title, and the section's content. */
-function DetailSection({
-  icon,
-  title,
-  children,
-}: {
-  icon: IconName;
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <View style={{ marginBottom: 18 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 10 }}>
-        <View
-          style={{
-            width: 28,
-            height: 28,
-            borderRadius: 9,
-            alignItems: 'center',
-            justifyContent: 'center',
-            borderWidth: 1,
-            borderColor: colors.divider,
-            backgroundColor: 'rgba(255,255,255,0.05)',
-          }}
-        >
-          <Ionicons name={icon} size={14} color={colors.textMuted} />
-        </View>
-        <Kicker>{title}</Kicker>
-      </View>
-      {children}
-    </View>
-  );
-}
-
-/** `DetailGrid` — label over value, one per row on a phone. */
-function DetailGrid({ items }: { items: [string, string][] }) {
-  return (
-    <View style={{ gap: 10 }}>
-      {items.map(([label, value]) => (
-        <View key={label} style={{ gap: 2 }}>
-          <Text style={{ color: colors.textFaint, fontSize: 11.5 }}>{label}</Text>
-          <Text style={{ color: colors.textStrong, fontSize: 14, lineHeight: 20 }}>{value}</Text>
-        </View>
-      ))}
-    </View>
-  );
+function Field({label,value,onChange,multiline,date,disabled}:{label:string;value:string;onChange:(v:string)=>void;multiline?:boolean;date?:boolean;disabled?:boolean}){
+  return <View style={{gap:6,marginBottom:space.sm}}><Text style={type.label}>{label}</Text>
+    <TextInput accessibilityLabel={label} value={value} onChangeText={onChange} editable={!disabled} multiline={multiline}
+      maxLength={multiline?10000:date?10:200} placeholder={date?'YYYY-MM-DD':undefined} placeholderTextColor={colors.textSoft}
+      style={[shared.input,multiline&&{minHeight:90,textAlignVertical:'top'},disabled&&{opacity:.6}]}/>
+  </View>;
 }

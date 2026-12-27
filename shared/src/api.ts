@@ -35,6 +35,7 @@ import type {
   HealthRecordInput,
   HealthUpdateInput,
   HealthRecordRow,
+  HealthTrashRow,
 } from './types';
 
 export class ApiError extends Error {
@@ -393,19 +394,26 @@ export function createApi(
     },
     health: {
       records: () => get<HealthRecordRow[]>('/health/records'),
+      trash: () => get<HealthTrashRow[]>('/health/trash'),
       /** Only `name` and `started_on` are required; medications ride along. */
       create: (body: HealthRecordInput | Record<string, unknown>) =>
         post<HealthRecordRow>('/health/records', body),
-      /** 403 once 10 days have passed after recovery. */
+      /** Corrections remain available after recovery. */
       update: (id: string, body: Partial<HealthRecordInput> | Record<string, unknown>) =>
         patch<HealthRecordRow>(`/health/records/${id}`, body),
       continue: (id: string, body: HealthUpdateInput) =>
         post<HealthRecordRow>(`/health/records/${id}/updates`, body),
-      recover: (id: string, ended_on: string, expected_update_id: string) =>
-        post<HealthRecordRow>(`/health/records/${id}/recover`, { ended_on, expected_update_id }),
+      recover: (id: string, ended_on: string, expected_update_id: string, recovery_note?: string | null, expected_revision?: number) =>
+        post<HealthRecordRow>(`/health/records/${id}/recover`, { ended_on, expected_update_id, recovery_note, expected_revision }),
+      reopen: (id: string, expected_revision?: number) =>
+        post<HealthRecordRow>(`/health/records/${id}/reopen`, { expected_revision }),
+      editEpisode: (id: string, body: {title: string; started_on: string; expected_revision?: number}) =>
+        patch<HealthRecordRow>(`/health/records/${id}/episode`, body),
+      restore: (id: string) => post<HealthRecordRow>(`/health/records/${id}/restore`, {}),
+      restoreUpdate: (id: string, updateId: string) => post<HealthRecordRow>(`/health/records/${id}/updates/${updateId}/restore`, {}),
       removeUpdate: (id: string, updateId: string) => del(`/health/records/${id}/updates/${updateId}`) as Promise<HealthRecordRow>,
       remove: (id: string) => del(`/health/records/${id}`),
-      /** Legacy (the native Android screen); same 10-day lock. */
+      /** Legacy native Android symptom route. */
       addSymptom: (id: string, body: Record<string, unknown>) =>
         post(`/health/records/${id}/symptoms`, body),
       // assistant consent

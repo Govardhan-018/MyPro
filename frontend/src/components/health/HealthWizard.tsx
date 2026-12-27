@@ -15,11 +15,13 @@
  * travel, and it is claimed only when clearly sideways. A mouse drag that
  * starts in a text field is left alone so text can be selected.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Minus, Plus, Trash, X } from "lucide-react";
-import type { HealthRecordInput, HealthRecordRow, HealthSeverity, MedicationForm } from "@mypro/shared";
-import { MED_FORMS, SEVERITIES, SEVERITY, shortDate } from "./healthModel";
+import { X } from "lucide-react";
+import type { HealthRecordInput, HealthRecordRow, HealthSeverity, HealthMedicationRow } from "@mypro/shared";
+import { MedicationFields } from "./MedicationFields";
+import { useHealthDraftGuard } from "./useHealthSheet";
+import { healthRequestId, SEVERITIES, SEVERITY, shortDate, durationLabel, medicationProblem } from "./healthModel";
 
 type StepId = "origin" | "severity" | "doctor" | "meds" | "recovery";
 
@@ -30,13 +32,6 @@ const STEP_TITLE: Record<StepId, string> = {
   meds: "Medicines",
   recovery: "Recovery & notes",
 };
-
-interface MedDraft {
-  key: number;
-  name: string;
-  form: MedicationForm;
-  quantity: string;
-}
 
 interface Draft {
   origin: "new" | "continuation";
@@ -49,12 +44,10 @@ interface Draft {
   doctorName: string;
   location: string;
   visitOn: string;
-  meds: MedDraft[];
-  recoveryDays: string;
+  meds: HealthMedicationRow[];
+  recoveryNote: string;
   notes: string;
 }
-
-let medKey = 1;
 
 function draftFrom(record: HealthRecordRow | null | undefined, today: string): Draft {
   if (!record) {
@@ -70,7 +63,7 @@ function draftFrom(record: HealthRecordRow | null | undefined, today: string): D
       location: "",
       visitOn: "",
       meds: [],
-      recoveryDays: "",
+      recoveryNote: "",
       notes: "",
     };
   }
@@ -85,13 +78,8 @@ function draftFrom(record: HealthRecordRow | null | undefined, today: string): D
     doctorName: record.doctor ?? "",
     location: record.hospital_location ?? "",
     visitOn: record.consultation_on ?? "",
-    meds: (record.health_medications ?? []).map((m) => ({
-      key: medKey++,
-      name: m.name,
-      form: m.form ?? "pills",
-      quantity: m.quantity ? String(m.quantity) : "",
-    })),
-    recoveryDays: record.recovery_days != null ? String(record.recovery_days) : "",
+    meds: (record.health_medications ?? []).map(m=>({...m})),
+    recoveryNote: record.recovery_note??"",
     notes: record.notes ?? "",
   };
 }
@@ -100,7 +88,6 @@ const orNull = (v: string) => (v.trim() ? v.trim() : null);
 
 function toInput(d: Draft): HealthRecordInput {
   const doctorVisited = d.doctor === "yes" ? true : d.doctor === "no" ? false : null;
-  const days = Number.parseInt(d.recoveryDays, 10);
   return {
     name: d.name.trim(),
     started_on: d.startedOn,
@@ -112,18 +99,10 @@ function toInput(d: Draft): HealthRecordInput {
     doctor: doctorVisited ? orNull(d.doctorName) : null,
     hospital_location: doctorVisited ? orNull(d.location) : null,
     consultation_on: doctorVisited ? orNull(d.visitOn) : null,
-    recovery_days: Number.isFinite(days) && days >= 0 ? days : null,
+    recovery_note: d.endedOn ? orNull(d.recoveryNote) : null,
     notes: orNull(d.notes),
-    medications: d.meds
-      .filter((m) => m.name.trim())
-      .map((m) => {
-        const qty = Number.parseInt(m.quantity, 10);
-        return {
-          name: m.name.trim(),
-          form: m.form,
-          quantity: m.form === "pills" && Number.isFinite(qty) && qty > 0 ? qty : null,
-        };
-      }),
+    medications: d.meds,
+
   };
 }
 
@@ -139,6 +118,7 @@ export function HealthWizard({
   onClose,
   onSave,
   onContinue,
+  recurrence,
 }: {
   open: boolean;
   /** Edit this record; absent → a new one. */
@@ -149,8 +129,12 @@ export function HealthWizard({
   onClose: () => void;
   onSave: (input: HealthRecordInput) => Promise<void>;
   onContinue: () => void;
+  recurrence?: HealthRecordRow;
 }) {
-  const [draft, setDraft] = useState<Draft>(() => draftFrom(record, today));
+  const initial = () => ({...draftFrom(record,today),...(recurrence?{name:recurrence.name}:{} )});
+  const [draft, setDraft] = useState<Draft>(initial);
+  const [dirty,setDirty] = useState(false);
+  const request=useRef(healthRequestId()), inFlight=useRef(false);
   const [step, setStep] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -159,14 +143,6 @@ export function HealthWizard({
   const stepRefs = useRef<(HTMLDivElement | null)[]>([]);
   const gesture = useRef<{ x: number; y: number; axis: "x" | "y" | null; dx: number; id: number } | null>(null);
   const swallowClick = useRef(false);
-
-  useEffect(() => {
-    if (!open) return;
-    setDraft(draftFrom(record, today));
-    setStep(0);
-    setError(null);
-    setSaving(false);
-  }, [open, record, today]);
 
   const steps = useMemo<StepId[]>(
     () => ["origin", "severity", ...(draft.doctor === "yes" ? (["doctor"] as const) : []), "meds", "recovery"],
@@ -181,27 +157,15 @@ export function HealthWizard({
       ? "Pick when it started"
       : draft.startedOn > today || draft.endedOn > today || draft.visitOn > today
         ? "Dates cannot be in the future"
+        : recurrence?.ended_on && draft.startedOn<recurrence.ended_on
+          ? "Recurrence cannot precede the previous recovery"
       : draft.endedOn && draft.endedOn < draft.startedOn
         ? "It can’t end before it started"
         : draft.origin === "continuation" && !draft.parentId
           ? "Pick the sickness this continues"
           : null;
 
-  // Esc closes; the page behind does not scroll.
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !saving) onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
-    };
-  }, [open, onClose, saving]);
-
+  useHealthDraftGuard(open&&dirty,open&&saving);
   // The viewport takes the height of the step on screen, so a short step
   // doesn't leave a tall empty sheet behind it.
   useLayoutEffect(() => {
@@ -217,6 +181,7 @@ export function HealthWizard({
   }, [open, current, steps.length]);
 
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => {
+    setDirty(true);
     setDraft((d) => ({ ...d, [key]: value }));
     setError(null);
   };
@@ -232,20 +197,22 @@ export function HealthWizard({
   };
 
   const save = async () => {
+    if(inFlight.current)return;
+    const medProblem=medicationProblem(draft.meds,today);
+    if(medProblem){setStep(steps.indexOf("meds"));setError(medProblem);return;}
     if (firstStepProblem) {
       setStep(0);
       setError(firstStepProblem);
       return;
     }
-    setSaving(true);
+    inFlight.current=true;setSaving(true);
     setError(null);
     try {
-      await onSave(toInput(draft));
-      onClose();
+      await onSave({...toInput(draft),request_id:request.current,previous_episode_id:recurrence?.id});
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save");
       setSaving(false);
-    }
+    } finally { inFlight.current=false; }
   };
 
   // ---- swipe between steps --------------------------------------------
@@ -259,7 +226,7 @@ export function HealthWizard({
   const onPointerDown = (e: React.PointerEvent) => {
     // A mouse drag in a field selects text; a finger drag there is a swipe
     // (touch selects with a long-press), and most steps are mostly fields.
-    if (e.pointerType === "mouse" && (e.target as HTMLElement).closest("input, textarea, select")) return;
+    if ((e.target as HTMLElement).closest("input, textarea, select, button")) return;
     gesture.current = { x: e.clientX, y: e.clientY, axis: null, dx: 0, id: e.pointerId };
     swallowClick.current = false;
   };
@@ -304,7 +271,7 @@ export function HealthWizard({
       case "origin":
         return (
           <>
-            <div className="hw-segment" role="radiogroup" aria-label="Is this new?">
+            {recurrence?<p className="hw-hint">Linked to {recurrence.name} · recovered {shortDate(recurrence.ended_on,Number(today.slice(0,4)))}</p>:<div className="hw-segment" role="radiogroup" aria-label="Is this new?">
               {(["new", "continuation"] as const).map((o) => (
                 <button
                   key={o}
@@ -318,7 +285,7 @@ export function HealthWizard({
                   {o === "new" ? "New sickness" : "Continuation"}
                 </button>
               ))}
-            </div>
+            </div>}
             <label className="hw-field">
               <span>
                 Symptom <em>required</em>
@@ -337,7 +304,7 @@ export function HealthWizard({
                 <span>
                   Started <em>required</em>
                 </span>
-                <input type="date" value={draft.startedOn} max={today} onChange={(e) => set("startedOn", e.target.value)} />
+                <input type="date" value={draft.startedOn} min={recurrence?.ended_on??undefined} max={today} onChange={(e) => set("startedOn", e.target.value)} />
               </label>
               <label className="hw-field">
                 <span>Ended</span>
@@ -419,120 +386,16 @@ export function HealthWizard({
           </>
         );
       case "meds":
-        return (
-          <>
-            {draft.meds.length === 0 && <p className="hw-hint">Nothing yet — add what you took, or skip this.</p>}
-            <ul className="hw-meds">
-              {draft.meds.map((m, i) => (
-                <li key={m.key}>
-                  <div className="hw-med-top">
-                    <input
-                      value={m.name}
-                      maxLength={200}
-                      placeholder="Medicine name"
-                      aria-label={`Medicine ${i + 1} name`}
-                      onChange={(e) =>
-                        set("meds", draft.meds.map((x) => (x.key === m.key ? { ...x, name: e.target.value } : x)))
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="hw-icon"
-                      aria-label={`Remove medicine ${i + 1}`}
-                      onClick={() => set("meds", draft.meds.filter((x) => x.key !== m.key))}
-                    >
-                      <Trash size={16} />
-                    </button>
-                  </div>
-                  <div className="hw-med-bottom">
-                    <div className="hw-chips" role="radiogroup" aria-label="Form">
-                      {MED_FORMS.map((f) => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={m.form === f.id}
-                          className={m.form === f.id ? "selected" : ""}
-                          onClick={() =>
-                            set("meds", draft.meds.map((x) => (x.key === m.key ? { ...x, form: f.id } : x)))
-                          }
-                        >
-                          {f.label}
-                        </button>
-                      ))}
-                    </div>
-                    {m.form === "pills" && (
-                      <input
-                        className="hw-qty"
-                        type="number"
-                        inputMode="numeric"
-                        min={1}
-                        placeholder="No."
-                        aria-label={`Number of pills for medicine ${i + 1}`}
-                        value={m.quantity}
-                        onChange={(e) =>
-                          set("meds", draft.meds.map((x) => (x.key === m.key ? { ...x, quantity: e.target.value } : x)))
-                        }
-                      />
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-            <button
-              type="button"
-              className="hw-add"
-              onClick={() => set("meds", [...draft.meds, { key: medKey++, name: "", form: "pills", quantity: "" }])}
-              disabled={draft.meds.length >= 30}
-            >
-              <Plus size={16} /> Add medicine
-            </button>
-          </>
-        );
-      case "recovery": {
-        const days = Number.parseInt(draft.recoveryDays, 10);
-        const n = Number.isFinite(days) ? days : null;
-        return (
-          <>
-            <div className="hw-field">
-              <span>Days to recover</span>
-              <div className="hw-stepper">
-                <button
-                  type="button"
-                  aria-label="Fewer days"
-                  disabled={!n}
-                  onClick={() => set("recoveryDays", n && n > 1 ? String(n - 1) : "")}
-                >
-                  <Minus size={16} />
-                </button>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  placeholder="—"
-                  aria-label="Days to recover"
-                  value={draft.recoveryDays}
-                  onChange={(e) => set("recoveryDays", e.target.value)}
-                />
-                <button type="button" aria-label="More days" onClick={() => set("recoveryDays", String((n ?? 0) + 1))}>
-                  <Plus size={16} />
-                </button>
-                <small>{n === 1 ? "day" : "days"}</small>
-              </div>
-            </div>
-            <label className="hw-field">
-              <span>Notes</span>
-              <textarea
-                rows={5}
-                value={draft.notes}
-                maxLength={10_000}
-                placeholder="What helped, what the doctor said, anything to remember…"
-                onChange={(e) => set("notes", e.target.value)}
-              />
-            </label>
-          </>
-        );
-      }
+        return <MedicationFields medicines={draft.meds} today={today} onChange={m=>set("meds",m)}/>;
+      case "recovery":
+        return <>
+          {draft.endedOn && <>
+            <p className="hw-hint">Duration: {durationLabel(draft.startedOn,draft.endedOn)} (inclusive).</p>
+            <label className="hw-field"><span>Recovery note</span><textarea rows={3} maxLength={10000} value={draft.recoveryNote} onChange={e=>set("recoveryNote",e.target.value)}/></label>
+          </>}
+          <label className="hw-field"><span>Notes</span><textarea rows={5} value={draft.notes} maxLength={10000} placeholder="Anything to remember…" onChange={e=>set("notes",e.target.value)}/></label>
+        </>;
+
     }
   };
 

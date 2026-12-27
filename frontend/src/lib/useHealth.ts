@@ -1,15 +1,6 @@
-/**
- * The health episode data layer (migration 0040).
- *
- * Records are logged fast while unwell — only the symptom and its start date
- * are required — and filled in later, until 10 days after recovery. The
- * server is the authority on that window (`editable`, `editable_until`); a
- * late edit answers 403 and the list reloads so the card shows Locked.
- *
- * No documents or photos: nothing is uploaded or stored.
- */
+/** Health episode data layer. Failed mutations leave the local record intact. */
 import { useCallback, useEffect, useState } from 'react';
-import type { HealthRecordInput, HealthRecordRow, HealthUpdateInput } from '@mypro/shared';
+import type { HealthRecordInput, HealthRecordRow, HealthUpdateInput, HealthTrashRow } from '@mypro/shared';
 import { api, ApiError } from './api';
 import { isApiConfigured } from './env';
 
@@ -22,7 +13,12 @@ export interface HealthState {
   /** Create (no id) or edit (id). Throws with the server's message. */
   save: (input: HealthRecordInput | (Partial<HealthRecordInput> & { update_id?: string; expected_update_id?: string }), id?: string) => Promise<HealthRecordRow>;
   continueEpisode: (id: string, input: HealthUpdateInput) => Promise<HealthRecordRow>;
-  recover: (id: string, date: string, latestId: string) => Promise<HealthRecordRow>;
+  recover: (id: string, date: string, latestId: string, note?: string | null, revision?: number) => Promise<HealthRecordRow>;
+  reopen: (id:string, revision?:number) => Promise<HealthRecordRow>;
+  editEpisode: (id:string, input:{title:string; started_on:string; expected_revision?:number}) => Promise<HealthRecordRow>;
+  trash: () => Promise<HealthTrashRow[]>;
+  restore: (id:string) => Promise<HealthRecordRow>;
+  restoreUpdate: (id:string, updateId:string) => Promise<HealthRecordRow>;
   removeUpdate: (id: string, updateId: string) => Promise<HealthRecordRow>;
   remove: (id: string) => Promise<void>;
   clearError: () => void;
@@ -69,8 +65,8 @@ export function useHealth(): HealthState {
     store(() => id ? api.health.update(id, input) : api.health.create(input));
   const continueEpisode: HealthState['continueEpisode'] = (id,input) =>
     store(() => api.health.continue(id,input));
-  const recover: HealthState['recover'] = (id,date,latest) =>
-    store(() => api.health.recover(id,date,latest));
+  const recover: HealthState['recover'] = (id,date,latest,note,revision) =>
+    store(() => api.health.recover(id,date,latest,note,revision));
   const removeUpdate: HealthState['removeUpdate'] = (id,updateId) =>
     store(() => api.health.removeUpdate(id,updateId));
   const remove = useCallback(async (id: string) => {
@@ -78,5 +74,11 @@ export function useHealth(): HealthState {
     setRecords(list => list.filter(r => r.id !== id));
   }, []);
 
-  return { configured, loading, error, records, reload, save, continueEpisode, recover, removeUpdate, remove, clearError: () => setError(null) };
+  return { configured, loading, error, records, reload, save, continueEpisode, recover,
+    reopen: (id,revision)=>store(()=>api.health.reopen(id,revision)),
+    editEpisode: (id,input)=>store(()=>api.health.editEpisode(id,input)),
+    trash: api.health.trash,
+    restore: id=>store(()=>api.health.restore(id)),
+    restoreUpdate: (id,updateId)=>store(()=>api.health.restoreUpdate(id,updateId)),
+    removeUpdate, remove, clearError: () => setError(null) };
 }

@@ -401,9 +401,10 @@ item_sources(
 ### 4.10 Health (gated — separate, minimal, auditable)
 
 ```sql
-health_episodes(id, user_id, started_on date, ended_on date, created_at) -- 0040: one illness
+health_episodes(id, user_id, started_on date, ended_on date, created_at,
+                title, recovery_note, recovery_history, previous_episode_id, deleted_at, revision) -- 0044
 health_records(id, user_id, episode_id, update_on date, episode_position, -- 0040: timeline snapshot
-               name, status, severity,     -- severity: mild|moderate|severe
+               name, status, severity, deleted_at, -- severity: mild|moderate|severe
                started_on date, ended_on date, diagnosis text,
                doctor text, consultation_on date, notes text,
                parent_record_id → health_records,         -- legacy provenance only
@@ -413,8 +414,8 @@ health_records(id, user_id, episode_id, update_on date, episode_position, -- 004
 health_symptoms(id, health_record_id, name, started_on date, severity text, notes text)   -- 1:M
 health_medications(id, health_record_id, name, dosage text, frequency text,
                    started_on date, ended_on date, reason text, observations text,
-                   form text, quantity int)               -- 0030: pills|syrup|other, pills/fills
-health_documents(...)   -- RETIRED (0030): no API/UI writes or reads it; table kept, droppable
+                   form text, quantity int, course_status text) -- active|completed|stopped
+health_documents(...)   -- legacy metadata read-only; retained with backup
 
 health_access_grants(
   id, user_id,
@@ -425,15 +426,14 @@ health_access_grants(
 ```
 
 Only `name` and `started_on` are required to create an illness episode.
-Ongoing episodes never lock. After recovery, the existing 10-day edit window
-is measured in the profile's calendar timezone: the episode locks at local
-midnight after the tenth day following its end date. Editing does not reset
-the window. Continuation appends a date-ordered snapshot to the episode,
-carrying forward medicines and symptoms unless explicitly changed; reopening
-a recent recovery requires confirmation. The episode's original start remains
-unchanged. The database serializes owner-only writes, validates dates and
-rejects stale continuation requests. Existing health rows and child IDs,
-fields and document references are preserved during migration 0040.
+Episodes never lock. Update dates are editable and ordered within the episode;
+profile-local calendar dates are validated in PostgreSQL. Recovery saves a date
+and note; reopening is explicit and recurrence creates a linked new episode.
+Revision and mutation-token checks guard stale writes and duplicate submissions.
+Deletes are recoverable soft deletes. Migration 0044 makes a verified private
+snapshot of all five Health tables before additive schema changes; versioned
+RPCs reject an out-of-order backend deployment. Existing fields and child IDs
+are preserved.
 See [HEALTH_EPISODES.md](HEALTH_EPISODES.md) for the backup/preview/deployment gate.
 The assistant health-access shutdown from 0036 remains unchanged.
 

@@ -159,5 +159,107 @@ await check("episode RPC cannot be called by assistant/service role",async()=>{
   await reject(()=>value("select public.assistant_read_health($1)",[A]),/permission denied/);
   await admin();
 });
+// 0040 assertions above establish the legacy baseline, including the wrong
+// behavior (locked records, append-only updates and permanent deletion).
+await admin();
+const oldPayload = {};
+for(const t of ["health_episodes","health_records","health_medications","health_symptoms","health_documents"])
+  oldPayload[t]=(await value(`select coalesce(jsonb_agg(to_jsonb(r) order by id),'[]'::jsonb) from ${t} r`));
+await check("0044 makes and verifies a private five-table backup",async()=>{
+  await run(file("migrations/0044_health_episode_lifecycle.sql"));
+  const backup=await value("select payload from mypro_health_backup.episode_0044");
+  assert.deepEqual(backup,oldPayload);
+  assert.equal(await value("select backup_hash=md5(payload::text) from mypro_health_backup.episode_0044"),true);
+});
+await as(A);
+await check("recovered episodes remain editable and title independent from latest symptom",async()=>{
+  assert.equal((await get(E)).editable,true);
+  await write("episode",E,{title:"Corrected fever",started_on:(await get(E)).started_on,expected_revision:(await get(E)).revision});
+  assert.equal((await get(E)).name,"Corrected fever");
+  await write("edit",E,{name:"Different symptom",update_id:E,expected_revision:(await get(E)).revision});
+  assert.equal((await get(E)).name,"Corrected fever");assert.equal((await get(E)).updates[0].name,"Different symptom");
+});
+await check("backdated updates insert chronologically, same-day order stable, edit date moves entry",async()=>{
+  let ep=await get(R);
+  const mid=await value("select (current_date-16)::text");
+  const req="00000000-0000-4000-8000-000000000044";
+  await write("continue",R,{update_on:mid,expected_update_id:ep.updates.at(-1).id,expected_revision:ep.revision,request_id:req,notes:"backdated"});
+  const after=await get(R);const newRow=after.updates.find(u=>u.notes==="backdated");assert.equal(newRow.update_on,mid);
+  assert.equal(after.updates.length,ep.updates.length+1);
+  await write("continue",R,{update_on:mid,expected_update_id:ep.updates.at(-1).id,expected_revision:ep.revision,request_id:req,notes:"backdated"});
+  assert.equal((await get(R)).updates.length,after.updates.length);
+  await reject(()=>write("edit",R,{update_id:newRow.id,name:"stale",expected_revision:ep.revision}),/Episode changed/);
+  await write("edit",R,{update_id:newRow.id,update_on:yesterday,expected_revision:after.revision});
+  assert.equal((await get(R)).updates.find(u=>u.id===newRow.id).update_on,yesterday);
+});
+let newEpisode;
+await check("create double-submit is idempotent; blank, future and reversed dates fail",async()=>{
+  const request_id="00000000-0000-4000-8000-000000000045";
+  const payload={name:"Synthetic episode",started_on:today,request_id};
+  newEpisode=await write("create",null,payload);
+  assert.equal(await write("create",null,payload),newEpisode);
+  assert.equal((await list()).filter(x=>x.name==="Synthetic episode").length,1);
+  await reject(()=>write("create",null,{name:"  ",started_on:today}),/Name the symptom/);
+  await reject(()=>write("create",null,{name:"x",started_on:future}),/Invalid start/);
+});
+await check("same-day recovery with note, closed corrections, separate explicit reopen and recovery history",async()=>{
+  let ep=await get(newEpisode);const first=ep.updates[0].id;
+  await write("recover",newEpisode,{ended_on:today,expected_update_id:first,expected_revision:ep.revision,recovery_note:"same-day recovered"});
+  ep=await get(newEpisode);assert.equal(ep.ended_on,today);assert.equal(ep.recovery_note,"same-day recovered");
+  await write("continue",newEpisode,{update_on:today,expected_update_id:first,expected_revision:ep.revision,notes:"historical correction"});
+  ep=await get(newEpisode);assert.equal(ep.ended_on,today);
+  await write("reopen",newEpisode,{expected_revision:ep.revision});
+  ep=await get(newEpisode);assert.equal(ep.ended_on,null);assert.equal(ep.recovery_history.at(-1).note,"same-day recovered");
+  await reject(()=>write("recover",newEpisode,{ended_on:yesterday,expected_update_id:ep.updates.at(-1).id}),/Recovery date/);
+  await reject(()=>write("recover",newEpisode,{ended_on:future,expected_update_id:ep.updates.at(-1).id}),/Recovery date/);
+});
+await check("recurrence links without replacing previous episode; owner/date checks",async()=>{
+  const ep=await get(E);
+  const rec=await write("create",null,{name:ep.name,started_on:today,previous_episode_id:E});
+  assert.equal((await get(rec)).previous_episode_id,E);
+  assert.equal((await get(E)).ended_on,ep.ended_on);
+  await reject(()=>write("create",null,{name:"x",started_on:today,previous_episode_id:O}),/Recurrence/);
+  await reject(()=>write("create",null,{name:"x",started_on:old,previous_episode_id:E}),/Recurrence/);
+});
+await check("medicine status, dates and stable IDs; prefill excludes stopped courses",async()=>{
+  let ep=await get(newEpisode),u=ep.updates.at(-1);
+  const meds=[{name:"active medicine",dosage:"2 units",frequency:"daily",course_status:"active",started_on:today},
+    {name:"stopped medicine",course_status:"stopped",started_on:today,ended_on:today}];
+  await write("edit",newEpisode,{update_id:u.id,medications:meds,expected_revision:ep.revision});
+  ep=await get(newEpisode);u=ep.updates.at(-1);const active=u.health_medications.find(m=>m.name==="active medicine");
+  await write("edit",newEpisode,{update_id:u.id,medications:u.health_medications.map(m=>({...m,dosage:"corrected dose"})),expected_revision:ep.revision});
+  ep=await get(newEpisode);assert.equal(ep.health_medications.find(m=>m.name==="active medicine").id,active.id);
+  await write("continue",newEpisode,{update_on:today,expected_update_id:u.id,expected_revision:ep.revision});
+  ep=await get(newEpisode);assert.equal(ep.health_medications.length,1);assert.equal(ep.health_medications[0].name,"active medicine");
+  await reject(()=>write("edit",newEpisode,{medications:[{name:"x",started_on:future}]}),/Invalid medicine dates/);
+  await reject(()=>write("edit",newEpisode,{medications:[{name:"x",course_status:"completed"}]}),/medicine end date/);
+  const many=Array.from({length:25},(_,i)=>({name:"Medicine "+i}));
+  await write("edit",newEpisode,{medications:many});assert.equal((await get(newEpisode)).health_medications.length,25);
+  await write("edit",newEpisode,{medications:[]});assert.equal((await get(newEpisode)).health_medications.length,0);
+});
+await check("delete/undo preserves update ID, episode ID and child data, owner isolation",async()=>{
+  const ep=await get(R),target=ep.updates.find(u=>u.id===L);
+  await write("delete_update",R,{update_id:L});assert.ok(!(await get(R)).updates.some(u=>u.id===L));
+  assert.ok((await value("select public.health_episode_trash()")).some(t=>t.id===L&&t.kind==="update"));
+  await write("restore_update",R,{update_id:L});assert.deepEqual((await get(R)).updates.find(u=>u.id===L).health_medications,target.health_medications);
+  await write("delete_episode",R);assert.equal(await get(R),undefined);
+  assert.ok((await value("select public.health_episode_trash()")).some(t=>t.id===R&&t.kind==="episode"));
+  await reject(()=>write("restore_episode",O),/No such episode/);
+  await write("restore_episode",R);assert.equal((await get(R)).id,R);
+});
+await check("50+ updates and long notes, future/start-bound guards and original date correction",async()=>{
+  let ep=await get(newEpisode);
+  for(let i=0;i<52;i++){await write("continue",newEpisode,{update_on:today,expected_update_id:ep.updates.at(-1).id,expected_revision:ep.revision,notes:i===0?"x".repeat(10000):"entry "+i});ep=await get(newEpisode);}
+  assert.ok(ep.updates.length>=50);assert.ok(ep.updates.some(u=>u.notes?.length===10000));
+  await reject(()=>write("continue",newEpisode,{update_on:yesterday,expected_update_id:ep.updates.at(-1).id}),/Update date/);
+  await reject(()=>write("continue",newEpisode,{update_on:future,expected_update_id:ep.updates.at(-1).id}),/Update date/);
+  await write("episode",newEpisode,{title:"Retitled",started_on:yesterday,expected_revision:ep.revision});
+  assert.equal((await get(newEpisode)).updates[0].update_on,yesterday);
+});
+await check("v2 RPC denies service role and owner cannot read backup",async()=>{
+  await reject(()=>q("select payload from mypro_health_backup.episode_0044"),/permission denied/);
+  const rows=await value("select public.health_episode_list_v2()");assert.ok(rows.some(x=>x.id===newEpisode));assert.ok(!rows.some(x=>x.id===O));
+  await admin();await run("set role service_role");await reject(()=>value("select public.health_episode_list_v2()"),/permission denied/);await admin();
+});
 console.log(`${passed} PostgreSQL episode integration checks passed`);
 } finally { await db.close(); }

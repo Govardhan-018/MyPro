@@ -486,6 +486,7 @@ export type MedicationForm = 'pills' | 'syrup' | 'other';
 export type HealthMedicationRow = {
   id?: string;
   name: string;
+  course_status?: 'active' | 'completed' | 'stopped' | null;
   form?: MedicationForm | null;
   /** Number of pills / fills. */
   quantity?: number | null;
@@ -522,7 +523,11 @@ export type HealthRecordRow = {
   health_medications?: HealthMedicationRow[];
   created_at: string;
   last_edited_at?: string | null;
-  /** Inside the 10-day edit window. */
+  revision?: number;
+  previous_episode_id?: string | null;
+  recovery_note?: string | null;
+  recovery_history?: { ended_on: string; note: string | null }[];
+  /** Always editable, even after recovery. */
   editable: boolean;
   /** Exclusive deadline (ISO), or null for ongoing episodes. */
   editable_until: string | null;
@@ -534,17 +539,26 @@ export type HealthUpdateRow = Omit<HealthRecordRow, 'updates' | 'editable' | 'ed
   episode_position: number;
   status?: string | null;
   diagnosis?: string | null;
+  health_documents?: { id: string; filename: string; kind?: string | null }[];
   health_symptoms?: { id: string; name: string; started_on?: string | null; severity?: string | null; notes?: string | null }[];
 };
 
 export type HealthUpdateInput = Partial<Omit<HealthRecordInput, 'started_on' | 'ended_on' | 'parent_record_id'>> & {
   update_on: string;
-  confirm_reopen?: boolean;
   expected_update_id: string;
+  expected_revision?: number;
+  request_id?: string;
 };
+
+export type HealthTrashRow = {id:string; episode_id:string; name:string; deleted_at:string; kind:"episode"|"update"};
 
 export type HealthRecordInput = {
   name: string;
+  previous_episode_id?: string | null;
+  recovery_note?: string | null;
+  request_id?: string;
+  update_on?: string;
+  expected_revision?: number;
   started_on: string;
   ended_on?: string | null;
   severity?: HealthSeverity | null;

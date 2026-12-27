@@ -18,6 +18,8 @@ const day = z.string().date();
 const opt = <T extends z.ZodType>(t: T) => t.nullable().optional();
 
 const medication = z.object({
+  id: z.string().uuid().optional(),
+  course_status: opt(z.enum(['active', 'completed', 'stopped'])),
   name: z.string().trim().min(1, 'Name the medicine').max(200),
   form: opt(z.enum(['pills', 'syrup', 'other'])),
   /** Number of pills / fills. */
@@ -47,7 +49,9 @@ const recordFields = {
   diagnosis: opt(z.string().max(2000)),
 };
 
-const createRecord = z.object(recordFields).superRefine(checkDates);
+const revision = z.number().int().nonnegative().optional();
+const requestId = z.string().uuid().optional();
+const createRecord = z.object({...recordFields, previous_episode_id: opt(z.string().uuid()), recovery_note: opt(z.string().max(10000)), request_id: requestId}).superRefine(checkDates);
 
 function checkDates(v: { started_on?: string; ended_on?: string | null }, ctx: z.RefinementCtx) {
   if (v.started_on && v.ended_on && v.ended_on < v.started_on) {
@@ -73,15 +77,20 @@ const followup = z.object({
   ...recordFields,
   name: recordFields.name.optional(),
   update_on: day,
-  confirm_reopen: z.boolean().optional(),
+  expected_revision: revision,
+  request_id: requestId,
+  confirm_reopen: z.boolean().optional(), // accepted for older clients; explicit reopen is separate
   expected_update_id: z.string().uuid(),
 }).omit({ started_on: true, ended_on: true, parent_record_id: true }).strict();
 const editUpdate = z.object({
   ...recordFields,
   name: recordFields.name.optional(), started_on: day.optional(),
   update_id: z.string().uuid().optional(), expected_update_id: z.string().uuid().optional(),
+  update_on: day.optional(), expected_revision: revision,
 }).superRefine(checkDates);
-const recovery = z.object({ ended_on: day, expected_update_id: z.string().uuid() }).strict();
+const recovery = z.object({ ended_on: day, expected_update_id: z.string().uuid(), recovery_note: opt(z.string().max(10000)), expected_revision: revision }).strict();
+const episodeEdit = z.object({ title: recordFields.name, started_on: day, expected_revision: revision }).strict();
+const reopen = z.object({ expected_revision: revision }).strict();
 const uuid = z.string().uuid();
 
 type Row = Record<string, unknown> & { id: string; updates?: Row[] };
@@ -91,7 +100,7 @@ function present(row: Row): Row {
     ...(row.updates ? { updates: row.updates.map(present) } : {}) };
 }
 function rpcError(error: { code?: string; message: string }): never {
-  if (error.code === 'PGRST202' || error.code === '42883') throw new ServiceUnavailableException('Health is upgrading. Apply database migration 0040, then retry. Your existing records are unchanged.');
+  if (error.code === 'PGRST202' || error.code === '42883') throw new ServiceUnavailableException('Health is upgrading. Apply database migrations 0040 and 0044, then retry. Your existing records are unchanged.');
   if (error.code === '42501') throw new ForbiddenException(error.message);
   if (error.code === 'P0002') throw new NotFoundException(error.message);
   if (error.code === '40001') throw new ConflictException(error.message);
@@ -107,9 +116,14 @@ export class HealthService {
 
   async list(user: AuthUser, id?: string): Promise<Row[]> {
     const db = this.supabase.forUser(user.token);
-    const res = await db.rpc('health_episode_list', { p_id: id ?? null });
+    const res = await db.rpc('health_episode_list_v2', { p_id: id ?? null });
     if (res.error) rpcError(res.error);
     return ((res.data ?? []) as Row[]).map(present);
+  }
+  async trash(user: AuthUser) {
+    const res = await this.supabase.forUser(user.token).rpc('health_episode_trash');
+    if (res.error) rpcError(res.error);
+    return res.data ?? [];
   }
   async get(user: AuthUser, id: string) {
     if (!uuid.safeParse(id).success) throw new NotFoundException('No such episode');
@@ -120,7 +134,7 @@ export class HealthService {
   private async mutate(user: AuthUser, action: string, id: string | null, payload: unknown) {
     if (id && !uuid.safeParse(id).success) throw new NotFoundException('No such episode');
     const db = this.supabase.forUser(user.token);
-    const res = await db.rpc('health_episode_write', { p_action: action, p_id: id, p_payload: payload });
+    const res = await db.rpc('health_episode_write_v2', { p_action: action, p_id: id, p_payload: payload });
     if (res.error) rpcError(res.error);
     return res.data as string;
   }
@@ -136,6 +150,19 @@ export class HealthService {
   }
   async recover(user: AuthUser, id: string, body: unknown) {
     return this.get(user, await this.mutate(user, 'recover', id, parse(recovery, body)));
+  }
+  async editEpisode(user: AuthUser, id: string, body: unknown) {
+    return this.get(user, await this.mutate(user, 'episode', id, parse(episodeEdit, body)));
+  }
+  async reopen(user: AuthUser, id: string, body: unknown) {
+    return this.get(user, await this.mutate(user, 'reopen', id, parse(reopen, body)));
+  }
+  async restore(user: AuthUser, id: string) {
+    return this.get(user, await this.mutate(user, 'restore_episode', id, {}));
+  }
+  async restoreUpdate(user: AuthUser, id: string, updateId: string) {
+    if (!uuid.safeParse(updateId).success) throw new NotFoundException('No such update');
+    return this.get(user, await this.mutate(user, 'restore_update', id, {update_id: updateId}));
   }
   async removeUpdate(user: AuthUser, id: string, updateId: string) {
     if (!uuid.safeParse(updateId).success) throw new NotFoundException('No such update');
@@ -211,7 +238,7 @@ export class HealthRecordsController {
     return this.health.get(u, id);
   }
 
-  /** Edit within the episode recovery window; 403 after. */
+  /** Edit at any point in the episode lifecycle. */
   @Patch(':id') update(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) {
     return this.health.update(u, id, b);
   }
@@ -221,6 +248,18 @@ export class HealthRecordsController {
   }
   @Post(':id/recover') recover(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) {
     return this.health.recover(u, id, b);
+  }
+  @Patch(':id/episode') editEpisode(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) {
+    return this.health.editEpisode(u,id,b);
+  }
+  @Post(':id/reopen') reopen(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) {
+    return this.health.reopen(u,id,b);
+  }
+  @Post(':id/restore') restore(@CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.health.restore(u,id);
+  }
+  @Post(':id/updates/:updateId/restore') restoreUpdate(@CurrentUser() u: AuthUser, @Param('id') id: string, @Param('updateId') updateId: string) {
+    return this.health.restoreUpdate(u,id,updateId);
   }
   @Delete(':id/updates/:updateId') removeUpdate(@CurrentUser() u: AuthUser, @Param('id') id: string, @Param('updateId') updateId: string) {
     return this.health.removeUpdate(u, id, updateId);
@@ -238,6 +277,8 @@ export class HealthRecordsController {
 @UseGuards(AuthGuard)
 export class HealthMetaController {
   constructor(private readonly health: HealthService) {}
+
+  @Get('trash') trash(@CurrentUser() u: AuthUser) { return this.health.trash(u); }
 
   /** Is the assistant currently allowed to read health data? */
   @Get('grant') grant(@CurrentUser() u: AuthUser) {

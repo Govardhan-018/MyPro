@@ -4279,7 +4279,7 @@ function AppShell({
       return <KnowledgeView items={libraryItems} onJumpToSource={jumpToSource} />;
     if (displayedView === "ledger")
       return <LedgerView focus={deepLinkFocus.ledgerReminder ? {...deepLinkFocus.ledgerReminder, token:deepLinkFocus.token} : undefined} />;
-    if (displayedView === "health") return <HealthView />;
+    if (displayedView === "health") return <HealthView timezone={profile.profile.timezone} />;
     if (displayedView === "schedules")
       return <SchedulesView onOpenSettings={() => navigate("settings")} />;
     if (displayedView === "settings")
