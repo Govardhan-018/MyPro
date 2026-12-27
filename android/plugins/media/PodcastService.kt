@@ -53,7 +53,6 @@ class PodcastService : Service() {
       override fun onRewind(){skip(-15000)}
       override fun onFastForward(){skip(15000)}
       override fun onStop(){stopSelf()}
-      override fun onCustomAction(action:String?,extras:Bundle?){when(action){"back15"->skip(-15000);"forward15"->skip(15000)}}
       override fun onSkipToPrevious(){skip(-15000)}
       override fun onSkipToNext(){skip(15000)}
     })
