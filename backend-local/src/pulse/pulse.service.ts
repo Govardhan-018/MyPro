@@ -864,11 +864,11 @@ export class PulseService implements OnApplicationBootstrap {
       case 'email':
         return `You have ${c.payload?.count ?? 1} email(s) that look like they need a reply.`;
       case 'silence':
-        return "Hey — it's been a while. How are you doing?";
+        return 'Take a moment to check in.';
       case 'evening':
-        return 'Winding down — anything you want to note before the day closes?';
+        return 'Review today and note anything to carry forward.';
       case 'weekly':
-        return 'A quiet Sunday note: how did the week land for you?';
+        return 'Review the past week and plan the next.';
       case 'interest': {
         const entity = (c.payload?.entity as string) ?? 'something you follow';
         return `${entity}: ${title}`.slice(0, 300);
@@ -901,9 +901,13 @@ export class PulseService implements OnApplicationBootstrap {
       case 'discovery':
         return `New on ${short(c.payload?.topic) || 'your interests'}`;
       case 'morning':
-        return 'Your morning';
+        return 'Today’s brief';
       case 'weekly':
-        return `${name} · Sunday letter`;
+        return 'Weekly review';
+      case 'task': return 'Task reminder';
+      case 'email': return 'Email needs a reply';
+      case 'evening': return 'Evening review';
+      case 'silence': return 'Check-in';
       default:
         return name;
     }

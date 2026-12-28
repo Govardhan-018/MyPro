@@ -324,7 +324,7 @@ try {
     const legacy=id(91), transfer=id(92); await as(A);
     await write("create",legacy,entry("expense",12345,{category:"Coffee",person:"Unspecified merchant"}));
     await admin();const before=await val("select to_jsonb(e) from ledger_entries e where id=$1",[legacy]);
-    await run(file("0046_ledger_daybook.sql"));
+    await run(file("0047_ledger_daybook.sql"));
     assert.deepEqual(await val("select payload from mypro_ledger_backup.daybook_snapshot where id=$1",[legacy]),before);
     assert.deepEqual(await val("select to_jsonb(e)-'classification' from ledger_entries e where id=$1",[legacy]),before);
     await as(A);await assert.rejects(()=>val("select count(*) from mypro_ledger_backup.daybook_snapshot"),/permission denied/);

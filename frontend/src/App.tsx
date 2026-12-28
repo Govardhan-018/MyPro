@@ -2873,6 +2873,8 @@ function SettingsView({
           </div>
           {deliveryNote&&<p role="status" className="settings-hint">{deliveryNote}</p>}
           {notifyPrefs&&<div className="settings-panel">
+            <label><input type="checkbox" checked={notifyPrefs.categories["privacy:hide_ledger_amount"]===true} onChange={e=>setNotifyPrefs({...notifyPrefs,categories:{...notifyPrefs.categories,"privacy:hide_ledger_amount":e.target.checked}})}/> Hide IOU amounts in all notifications</label>
+            <p className="settings-hint">Amounts are shown only on supported Android builds. To hide details only on the lock screen, use Android's sensitive-content notification setting.</p>
             <label><input type="checkbox" checked={notifyPrefs.automatic_enabled} onChange={e=>setNotifyPrefs({...notifyPrefs,automatic_enabled:e.target.checked})}/> AI-initiated notifications</label>
             {Object.entries({"pulse:email":"Email","pulse:task":"Tasks","habit_nudge":"Habits","pulse:interest":"Interests","pulse:discovery":"News","pulse:morning":"Morning brief","pulse:evening":"Evening brief","pulse:weekly":"Weekly brief","pulse:silence":"Check-ins","schedule":"Scheduled AI updates","brief":"Briefs"}).map(([key,label])=><label key={key}><input type="checkbox" checked={notifyPrefs.categories[key]!==false} onChange={e=>setNotifyPrefs({...notifyPrefs,categories:{...notifyPrefs.categories,[key]:e.target.checked}})}/>{label}</label>)}
             <label>Quiet hours (IST) <input type="time" value={notifyPrefs.quiet_start.slice(0,5)} onChange={e=>setNotifyPrefs({...notifyPrefs,quiet_start:e.target.value})}/> – <input type="time" value={notifyPrefs.quiet_end.slice(0,5)} onChange={e=>setNotifyPrefs({...notifyPrefs,quiet_end:e.target.value})}/></label>

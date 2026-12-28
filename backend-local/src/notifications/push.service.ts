@@ -2,9 +2,10 @@ import { randomUUID, createHash } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import webpush, { type PushSubscription, type SendResult, WebPushError } from 'web-push';
 import { SupabaseService } from '../common/supabase.service';
-import { localDate, localTime, normalizeTime, summarizeHabit } from '../habits/habit-engine';
-import { signHabitAction, signReceipt } from './habit-action';
+import { addDays, localDate, localTime, normalizeTime, summarizeHabit } from '../habits/habit-engine';
+import { signHabitAction, signReceipt, signLedgerSnooze } from './habit-action';
 import { env } from '../config/env';
+import { ledgerPresentation } from './presentation';
 
 /** What the user actually sees, on whatever surface reaches them. */
 export function pushPreview(value: string, maxBytes = 1200): string {
@@ -45,6 +46,7 @@ interface DeviceRow {
   id: string;
   channel_type: 'web_push' | 'fcm' | 'telegram';
   token: string;
+  platform?: string | null;
   armed_at?: string | null;
   armed_occurrences?: string[];
 }
@@ -184,6 +186,8 @@ export class PushService {
       return read();
     };
     try {
+      let display: {title:string;body:string;data:Record<string,string>}|undefined;
+      let showNativeAmount=false;
       // For habit nudges, a completion after enqueue makes them obsolete.
       if(p.kind==='habit_nudge'&&p.data?.habit_id&&p.data.date){
         const [h,l,profile]=await Promise.all([
@@ -198,6 +202,8 @@ export class PushService {
           return finish('suppressed','Habit reminder is no longer due');
         const summary=summarizeHabit({...h.data,custom_days:(h.data.habit_days??[]).map((d:{day_of_week:number})=>d.day_of_week)},(l.data??[]).map(r=>r.completed_date),day);
         if(summary.doneToday||!summary.dueToday)return finish('suppressed','Habit no longer needs a reminder');
+        display={title:h.data.title||p.title,body:summary.week?summary.week.done+' of '+summary.week.target+' sessions this week':summary.current>0?summary.current+'-'+summary.unit+' streak · Due today':'Due today',data:summary.week?{progress_done:String(summary.week.done),progress_max:String(summary.week.target)}:{}};
+
       }
       if(j.ledger_iou_id){
         const [e,links]=await Promise.all([
@@ -206,6 +212,18 @@ export class PushService {
         if(e.error||links.error)return finish('failed','Could not recheck ledger IOU');
         const paid=(links.data??[]).reduce((n,p)=>n+BigInt(p.amount_paise),0n);
         if(!e.data||j.ledger_action||e.data.status!=='confirmed'||e.data.due_on!==j.ledger_due_on||(p.kind==='ledger_nudge'&&p.body!==Array.from(String(e.data.person)).slice(0,80).join('')+(e.data.kind==='receivable'?' · I’ll get':' · I’ll give'))||paid>=BigInt(e.data.amount_paise))return finish('suppressed','Ledger IOU no longer needs a reminder');
+        // Keep p (and the durable notification row) unchanged: ledger actions validate that original body.
+        // The current outstanding amount is derived only after the existing stale/settled checks.
+        try {
+          const today=localDate(new Date(),'Asia/Kolkata');
+          const v=ledgerPresentation({person:String(e.data.person),kind:e.data.kind,remaining:BigInt(e.data.amount_paise)-paid,dueOn:e.data.due_on,today,tomorrow:addDays(today,1)});
+          display={title:v.title,body:v.body,data:{rich_title:v.richTitle,ledger_amount:v.amount,ledger_person:v.person,ledger_due:v.due,ledger_direction:v.incoming?'in':'out'}};
+          // Privacy choice affects presentation only. Failure to read it defaults to redaction.
+          const preferences=await db.from('notification_preferences').select('categories').eq('user_id',j.user_id).maybeSingle();
+          showNativeAmount=!preferences.error&&preferences.data?.categories?.['privacy:hide_ledger_amount']!==true;
+
+        } catch { /* Presentation failure must never stop a valid delivery. */ }
+
       }
       // Dynamic AI facts are checked by their producer; do not retry them
       // later without re-running the research.
@@ -222,9 +240,14 @@ export class PushService {
       }
       if(p.fanOut===false)return finish('sent','Recorded in app only');
       const actionSecret=process.env.NOTIFICATION_ACTION_SECRET, base=process.env.NOTIFICATION_PUBLIC_URL;
-      const outbound:NotifyPayload={...p,data:{...p.data}};
+      const outbound:NotifyPayload={...p,title:display?.title??p.title,body:display?.body??p.body,data:{...p.data}};
+      if(display&&p.kind==='habit_nudge')outbound.data={...outbound.data,...display.data};
       if(p.kind==='habit_nudge' && actionSecret && actionSecret.length>=32 && base?.startsWith("https://")){
         outbound.data={...outbound.data,action_token:signHabitAction(j.id,Date.parse(j.due_at)+2*3600_000,actionSecret),action_url:base.replace(/\/$/,'').replace(/\/api\/v1$/,'')+'/api/v1/internal/habit-action'};
+      }
+      if(p.kind==='ledger_nudge'&&process.env.NOTIFICATION_LEDGER_SNOOZE_ENABLED==='true'&&actionSecret&&actionSecret.length>=32&&base?.startsWith('https://')){
+        // Enable only after migration 0046 is verified. Old builds keep their in-app actions.
+        outbound.data={...outbound.data,ledger_snooze_token:signLedgerSnooze(j.id,Date.parse(j.due_at)+24*3600_000,actionSecret),ledger_snooze_url:base.replace(/\/$/,'').replace(/\/api\/v1$/,'')+'/api/v1/internal/habit-action/ledger-snooze'};
       }
       const devices=await this.devicesFor(j.user_id);
       if(!devices.length){
@@ -242,6 +265,11 @@ export class PushService {
         let status='failed',reason='Gateway rejected the notification';
         try {
           const devicePayload={...outbound,data:{...outbound.data}};
+          // Only the new native build can render the amount with a public lock-screen version.
+          if(p.kind==='ledger_nudge'&&display){
+            devicePayload.data={...devicePayload.data,ledger_direction:display.data.ledger_direction};
+            if(showNativeAmount&&d.channel_type==='fcm'&&d.platform?.startsWith('android-rich/'))devicePayload.data={...devicePayload.data,...display.data};
+          }
           if(actionSecret&&actionSecret.length>=32&&base?.startsWith('https://')){
             devicePayload.data.receipt_token=signReceipt(id,d.id,Date.now()+25*3600_000,actionSecret);
             devicePayload.data.receipt_url=base.replace(/\/$/,'').replace(/\/api\/v1$/,'')+'/api/v1/internal/habit-action/receipt';
@@ -303,13 +331,13 @@ export class PushService {
   private async devicesFor(userId: string): Promise<DeviceRow[]> {
     const db = this.supabase.admin;
     const [firstDevices, channelsRes] = await Promise.all([
-      db.from('device_tokens').select('id, channel_type, token, armed_at, armed_occurrences').eq('user_id', userId),
+      db.from('device_tokens').select('id, channel_type, token, platform, armed_at, armed_occurrences').eq('user_id', userId),
       db.from('notification_channels').select('type, enabled').eq('user_id', userId),
     ]);
     // Before migration 0022 there is no armed_at; push everywhere instead.
     const devicesRes =
       firstDevices.error && /armed_at|armed_occurrences/.test(firstDevices.error.message)
-        ? await db.from('device_tokens').select('id, channel_type, token').eq('user_id', userId)
+        ? await db.from('device_tokens').select('id, channel_type, token, platform').eq('user_id', userId)
         : firstDevices;
 
     if (devicesRes.error) {
@@ -395,6 +423,7 @@ export class PushService {
           deeplink: payload.deeplink ?? null,
           kind: payload.kind ?? null,
           habit_id: payload.data?.habit_id, date: payload.data?.date,
+          ledger_direction:payload.data?.ledger_direction,ledger_snooze_token:payload.data?.ledger_snooze_token,ledger_snooze_url:payload.data?.ledger_snooze_url,
           action_token:payload.data?.action_token, action_url:payload.data?.action_url, receipt_token:payload.data?.receipt_token, receipt_url:payload.data?.receipt_url,
         }),
         { TTL: payload.kind === "habit_nudge" ? 3600 : 60 * 60 * 24, urgency: "high", timeout: PUSH_TIMEOUT_MS },

@@ -36,7 +36,7 @@ module.exports = function withPodcastMedia(config) {
     const name=c.android.package;
     const dest=path.join(c.modRequest.platformProjectRoot,'app/src/main/java',...name.split('.'),'podcast');
     fs.mkdirSync(dest,{recursive:true});
-    for(const file of ['PodcastPackage.kt','PodcastService.kt','HabitNotificationReceiver.kt']){
+    for(const file of ['PodcastPackage.kt','PodcastService.kt','HabitNotificationReceiver.kt','NativeNotificationPresentation.kt']){
       fs.writeFileSync(path.join(dest,file),fs.readFileSync(path.join(__dirname,'media',file),'utf8').replaceAll('MYPRO_PACKAGE',name));
     }
     return c;
