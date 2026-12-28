@@ -21,3 +21,15 @@ export function verifyReceipt(token:string,secret:string,now=Date.now()):{job:st
   const expected=signReceipt(job,device,Number(expiry),secret).split('.')[3];
   return timingSafeEqual(Buffer.from(expected),Buffer.from(sig))?{job,device}:null;
 }
+
+/** Separate scope: a ledger snooze token cannot log habits or record repayments. */
+export function signLedgerSnooze(jobId:string,expiry:number,secret:string):string {
+  const value=jobId+'.'+expiry;
+  return value+'.'+createHmac('sha256',secret).update('mypro:ledger-snooze:'+value).digest('hex');
+}
+export function verifyLedgerSnooze(token:string,secret:string,now=Date.now()):string|null {
+  const [id,expiry,signature,...rest]=token.split('.');
+  if(rest.length||!(/^[a-f0-9-]{36}$/i.test(id??''))||!(/^\d{13}$/.test(expiry??''))||!(/^[a-f0-9]{64}$/.test(signature??''))||Number(expiry)<=now)return null;
+  const expected=signLedgerSnooze(id,Number(expiry),secret).split('.')[2];
+  return timingSafeEqual(Buffer.from(expected),Buffer.from(signature))?id:null;
+}

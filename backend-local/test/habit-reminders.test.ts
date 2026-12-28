@@ -78,7 +78,7 @@ describe('pickNudges', () => {
     const [n] = pickNudges([base], zone, () => ['2026-11-28', '2026-11-29'], at0715);
     const text = nudgeText(n);
     expect(text.title).toBe('Morning Walk');
-    expect(text.body).toMatch(/2 days streak/);
+    expect(text.body).toMatch(/2-day streak/);
   });
 });
 

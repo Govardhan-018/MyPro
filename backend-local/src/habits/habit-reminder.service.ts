@@ -76,8 +76,7 @@ export function pickNudges(
 
 export function nudgeText(n: Nudge): { title: string; body: string } {
   const { summary: s } = n;
-  const unit = `${s.unit}${s.current === 1 ? '' : 's'}`;
-  return { title: n.habit.title, body: s.current > 0 ? `${s.current} ${unit} streak — keep it going.` : 'Due today. Mark it done when you finish.' };
+  return { title: n.habit.title, body: s.current > 0 ? `${s.current}-${s.unit} streak · Due today` : 'Due today.' };
 }
 
 /**

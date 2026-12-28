@@ -1289,3 +1289,9 @@ RSS publisher-only downloads stored on device; separate audio and YouTube clocks
 
 - Replace the recovery lock with unrestricted corrections, independent episode title, backdated updates, recovery notes, explicit reopen and linked recurrences. Add recoverable deletion and durable trash, medication course metadata, searchable history, account-local dates and sheet/keyboard handling.
 - Migration 0044 creates and verifies a durable private backup before additive changes. Production migration/deployment and physical Android smoke check are pending; see [HEALTH_EPISODES.md](HEALTH_EPISODES.md).
+
+### Native notification presentation (Option C, feature branch)
+- Native Expo presentation is decorated after construction, preserving delivery identifiers, queue, receipts, and taps; category accents, icons, channels, private public versions, IOU cards, real weekly habit progress, and browser fallback artwork.
+- Wording is factual and concise; the IOU's stored validation body remains unchanged. Account privacy suppresses amounts before the push payload is created.
+- Background scheduler snooze reuses the existing Expo alarm store. Ledger snooze is signed and idempotent; apply migration 0046 and then enable `NOTIFICATION_LEDGER_SNOOZE_ENABLED=true` on the agent. Review/settlement remains in Ledger.
+- Release gates: migration verification, APK build, real phone (closed app & locked screen), and push/receipt/duplicate regression checks. No deployment or main merge yet.
