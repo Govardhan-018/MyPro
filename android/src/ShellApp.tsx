@@ -18,6 +18,7 @@ import {
   type WebViewNavigation,
 } from 'react-native-webview';
 import { Text } from './components/Typography';
+import { NotificationLab } from './components/NotificationLab';
 import { client } from './lib/client';
 import {
   clearDeviceForSignOut,
@@ -61,6 +62,7 @@ type IncomingMessage =
   | { type: 'session'; session: Parameters<typeof client.auth.setSession>[0] }
   | { type: 'haptic'; kind: string }
   | { type: 'test-notification' }
+  | { type: 'notification-lab'; request: string; mode: string; kind: string; hide: boolean }
   | { type: 'podcast-command'; action: string; id: string; args: Record<string,unknown>; request: string }
   /** Schedules or calendar changed in the web: re-arm the clock right now. */
   | { type: 'rearm' }
@@ -81,6 +83,7 @@ export function ShellApp() {
 function Shell() {
   const webRef = useRef<WebView>(null);
   const [loaded, setLoaded] = useState(false);
+  const [labVisible, setLabVisible] = useState(false);
   const [failed, setFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const canGoBack = useRef(false);
@@ -162,6 +165,13 @@ function Shell() {
         }
         const task=()=>action==='chunk'?module.chunk(id,args.data,args.first):module.command(action,id,args);
         void Promise.resolve().then(task).then(()=>replyToWeb({type:'podcast-reply',request,ok:true})).catch(e=>replyToWeb({type:'podcast-reply',request,ok:false,error:String(e?.message??e)}));
+      } else if (message.type === 'notification-lab') {
+        const {request,mode,kind,hide}=message;
+        const module=NativeModules.MyProNotificationLab;
+        if(originOf(event.nativeEvent.url)!==originOf(WEB_URL) || !['A','B','C'].includes(mode) || !['iou','habit','schedule'].includes(kind) || typeof hide!=='boolean' || typeof request!=='string' || request.length>80 || !module){
+          replyToWeb({type:'notification-lab',request,ok:false,error:'Lab-enabled Android build required.'});return;
+        }
+        void module.post(mode,kind,hide).then(()=>replyToWeb({type:'notification-lab',request,ok:true})).catch((e:Error)=>replyToWeb({type:'notification-lab',request,ok:false,error:e.message}));
       } else if (message.type === 'test-notification') {
         void fireTestNotification().then((result) => {
           replyToWeb({ type: 'test-notification', result });
@@ -216,6 +226,7 @@ function Shell() {
   // the app here; hand the outcome to the web as the query its Settings reads.
   useEffect(() => {
     const open = (url: string | null) => {
+      if (url === 'mypro://notification-lab' || url === 'mypro://notification-lab/') { setLabVisible(true); return; }
       if (!url || !url.startsWith('mypro://gmail')) return;
       const query = url.split('?')[1] ?? '';
       const target = `${WEB_URL}/?${query}`;
@@ -329,6 +340,7 @@ function Shell() {
   return (
     <View style={{ flex: 1, backgroundColor: '#000000', paddingTop: STATUS_BAR }}>
       <StatusBar style="light" />
+      <NotificationLab visible={labVisible} close={()=>setLabVisible(false)}/>
       {failed ? (
         <ErrorScreen onReload={reload} />
       ) : (
