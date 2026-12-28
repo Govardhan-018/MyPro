@@ -113,6 +113,14 @@ export class SchedulerService implements OnModuleInit {
     if (!env().SCHEDULER_ENABLED || this.running) return;
     this.running = true;
     try {
+      // Calendar series replenish the durable queue before due jobs are drained.
+      // A missing migration must not interrupt existing schedules.
+      try {
+        const calendar = await this.supabase.admin.rpc('refresh_calendar_reminders');
+        if (calendar.error) this.logger.warn('Calendar reminder refresh: ' + calendar.error.message);
+      } catch (error) {
+        this.logger.warn('Calendar reminder refresh: ' + String(error));
+      }
       await this.push.drain();
       // A crashed worker may have committed an external action. Make the
       // ambiguity visible; never replay it merely because the process died.

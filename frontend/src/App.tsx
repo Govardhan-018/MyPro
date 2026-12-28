@@ -1,3 +1,4 @@
+import { reminderWords } from "./lib/calendarReminder";
 import { createPortal } from "react-dom";
 import { AnimatedNumber } from "./components/ui/AnimatedNumber";
 import { useRowSwipe } from "./lib/useRowSwipe";
@@ -652,7 +653,7 @@ function TodayView({
                     <strong>{event.allDay ? "All day" : timeLabel(event.startsAt)}</strong>
                     <span>
                       {event.kind === "reminder"
-                        ? leadLabel(effectiveLead(event), event.allDay)
+                        ? event.reminderChoice ? reminderWords(event.reminderChoice,event.allDay) : leadLabel(effectiveLead(event), event.allDay)
                         : event.allDay
                           ? ""
                           : durationLabel(event)}
@@ -4064,7 +4065,7 @@ function AppShell({
       const data = event.data as { type?: string; deeplink?: string } | null;
       if (data?.type !== "mypro:navigate") return;
       const target = (data.deeplink ?? "").replace(/^\//, "");
-      if (target.startsWith("habits?")) {
+      if (target.startsWith("habits?") || target.startsWith("calendar?")) {
         window.location.hash=target;
         return;
       }
@@ -4268,6 +4269,11 @@ function AppShell({
     (item: NotificationRow) => {
       void notifications.markRead(item.id);
       const target = (item.deeplink ?? "").replace(/^\//, "");
+      if (target.startsWith("calendar?")) {
+        setBellOpen(false);
+        window.location.hash=target;
+        return;
+      }
       if (NOTIFICATION_VIEWS.includes(target as View)) {
         setBellOpen(false);
         navigate(target as View);

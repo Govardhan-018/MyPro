@@ -25,9 +25,18 @@ import {
   X,
 } from "lucide-react";
 import "./calendar-loading.css";
+import { AnimatePresence } from "framer-motion";
+import { DateTimeSheet, PickerField, PickerSheet, ReminderSheet } from "./CalendarPickers";
 import {
-  ALL_DAY_LEAD_OPTIONS,
-  LEAD_OPTIONS,
+  choiceError,
+  choiceMoment,
+  eventAnchor,
+  formatReminderDate,
+  reminderWords,
+  type ReminderChoice,
+  type CalendarRecurrence,
+} from "../../lib/calendarReminder";
+import {
   dateKeyOf,
   describeEventTime,
   effectiveLead,
@@ -69,7 +78,9 @@ interface ItemForm {
   time: string;
   endTime: string;
   allDay: boolean;
-  lead: number;
+  choice: ReminderChoice;
+  recurrence: CalendarRecurrence;
+  reminderChanged: boolean;
   /** Location for an event, note for a reminder. */
   extra: string;
 }
@@ -83,21 +94,25 @@ const pad2 = (n: number) => String(n).padStart(2, "0");
 const nowTime = (d: Date) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 
 /** A new item's default time: the next quarter hour, an hour out, today. */
-function defaultTime(now = new Date()): string {
+function defaultStart(now = new Date()): Date {
   const at = new Date(now.getTime() + 60 * 60_000);
   at.setMinutes(Math.ceil(at.getMinutes() / 15) * 15, 0, 0);
-  return nowTime(at);
+  return at;
 }
 
 function blankForm(date: string, kind: CalKind = "reminder"): ItemForm {
+  const today = date === isoDate(new Date());
+  const start = defaultStart();
   return {
     kind,
     title: "",
-    date,
-    time: date === isoDate(new Date()) ? defaultTime() : "09:00",
+    date: today ? isoDate(start) : date,
+    time: today ? nowTime(start) : "09:00",
     endTime: "",
     allDay: false,
-    lead: kind === "event" ? 60 : 0,
+    choice: { mode: "offset", minutes: kind === "event" ? 60 : 0 },
+    recurrence: "once",
+    reminderChanged: true,
     extra: "",
   };
 }
@@ -110,7 +125,9 @@ function formFromItem(item: CalEvent): ItemForm {
     time: item.allDay ? "09:00" : timeInputValue(item.startsAt),
     endTime: item.allDay ? "" : timeInputValue(item.endsAt),
     allDay: item.allDay,
-    lead: effectiveLead(item),
+    choice: item.reminderChoice ?? { mode: "offset", minutes: effectiveLead(item) },
+    recurrence: item.recurrence ?? "once",
+    reminderChanged: false,
     extra: (item.kind === "reminder" ? item.note : item.location) ?? "",
   };
 }
@@ -125,12 +142,12 @@ function toInput(form: ItemForm): NewEventInput {
     allDay: form.allDay,
     location: form.kind === "event" ? form.extra : undefined,
     note: form.kind === "reminder" ? form.extra : undefined,
-    leadMinutes: form.lead,
+    reminderChoice: form.reminderChanged ? form.choice : undefined,
+    recurrence: form.reminderChanged ? form.recurrence : undefined,
   };
 }
 
-const fmtWhen = (d: Date) =>
-  d.toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const fmtWhen = formatReminderDate;
 
 export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
   const [refDate, setRefDate] = useState(() => new Date());
@@ -165,6 +182,38 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
   const [form, setForm] = useState<ItemForm>(() => blankForm(todayIso));
   const [busy, setBusy] = useState<null | "save" | "delete" | "done">(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [picker, setPicker] = useState<
+    "date" | "time" | "endTime" | "reminder" | "recurrence" | null
+  >(null);
+  const pickerHistory = useRef<string | null>(null);
+  const openPicker = (next: NonNullable<typeof picker>) => {
+    if (pickerHistory.current) return;
+    const key = Math.random().toString(36).slice(2);
+    pickerHistory.current = key;
+    window.history.pushState(
+      { ...window.history.state, calendarPicker: key },
+      "",
+      window.location.href,
+    );
+    setPicker(next);
+  };
+  const closePicker = () => {
+    const key = pickerHistory.current;
+    if (picker === null) return;
+    setPicker(null);
+    if (key && window.history.state?.calendarPicker === key) window.history.back();
+    else pickerHistory.current = null;
+  };
+  useEffect(() => {
+    const pop = () => {
+      if (pickerHistory.current) {
+        pickerHistory.current = null;
+        setPicker(null);
+      }
+    };
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
+  }, []);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     // The sheet's "now" ticks while open, so an item that starts while you look
@@ -187,7 +236,7 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
     setSheet({ open: true, mode: "edit", item });
   };
   const closeSheet = () => {
-    if (busy) return;
+    if (busy || pickerHistory.current) return;
     setSheet({ open: false });
   };
   const setField = <K extends keyof ItemForm>(key: K, value: ItemForm[K]) =>
@@ -200,37 +249,51 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
   const scheduleRow = live ? agenda.scheduleFor(live) : undefined;
   const action = live && !fromSchedule ? eventActionState(live, now) : null;
   const phase = live ? eventPhaseOf(live, now) : null;
-  const scheduleSent = Boolean(fromSchedule && live && (live.completedAt || new Date(live.startsAt).getTime() <= now));
-  const locked = Boolean(live) && (fromSchedule ? scheduleSent : Boolean(action && (!action.editable || action.completed)));
+  const scheduleSent = Boolean(
+    fromSchedule && live && (live.completedAt || new Date(live.startsAt).getTime() <= now),
+  );
+  const locked =
+    Boolean(live) &&
+    (fromSchedule ? scheduleSent : Boolean(action && (!action.editable || action.completed)));
 
   // --- Validation ----------------------------------------------------------
-  const nowDate = new Date(now);
   const isCreate = sheet.open && sheet.mode === "create";
-  const isPastDate = isCreate && !!form.date && form.date < todayIso;
-  const timeNeeded = !form.allDay;
-  const timeMissing = timeNeeded && !form.time;
-  const timeInPast =
-    timeNeeded && !!form.time && form.date === todayIso && form.time <= nowTime(nowDate) && (isCreate || fromSchedule);
+  const anchor = eventAnchor(form.date, form.time, form.allDay);
+  const initialForm = live ? formFromItem(live) : null;
+  const timingChanged =
+    !initialForm ||
+    form.date !== initialForm.date ||
+    form.time !== initialForm.time ||
+    form.allDay !== initialForm.allDay ||
+    form.recurrence !== initialForm.recurrence;
+  const timeMissing = !form.allDay && !form.time;
   const endBeforeStart =
-    form.kind === "event" && !form.allDay && !!form.endTime && !!form.time && form.endTime <= form.time;
-  const validation = isPastDate
-    ? "Pick today or a future date."
-    : timeInPast
-      ? "That time has already passed today."
+    form.kind === "event" &&
+    !form.allDay &&
+    !!form.endTime &&
+    !!form.time &&
+    form.endTime <= form.time;
+  const alertAt = choiceMoment(form.choice, anchor);
+  const reminderValidation =
+    !fromSchedule && (form.reminderChanged || timingChanged)
+      ? form.recurrence !== "once" && form.choice.mode === "exact"
+        ? "Choose a relative reminder for repeating items."
+        : choiceError(form.choice, anchor, now)
+      : null;
+  const validation = !anchor
+    ? "Choose a valid date and time."
+    : timingChanged && anchor.getTime() <= now
+      ? "That time has already passed."
       : endBeforeStart
         ? "The end time has to be after the start."
-        : null;
+        : reminderValidation;
   const invalid = !form.title.trim() || timeMissing || Boolean(validation);
 
-  /** When the alert will actually fire, for the hint under "Remind before". */
-  const alertAt = useMemo(() => {
-    if (!form.date || (!form.allDay && !form.time)) return null;
-    const startsAt = form.allDay ? `${form.date}T00:00:00.000Z` : new Date(`${form.date}T${form.time}:00`).toISOString();
-    return remindAt({ startsAt, allDay: form.allDay, leadMinutes: form.lead, kind: form.kind });
-  }, [form.date, form.time, form.allDay, form.lead, form.kind]);
-  const leadAlreadyPassed = alertAt !== null && form.lead > 0 && alertAt.getTime() <= now;
-
-  const run = async (kind: "save" | "delete" | "done", work: () => Promise<void>, fallback: string) => {
+  const run = async (
+    kind: "save" | "delete" | "done",
+    work: () => Promise<void>,
+    fallback: string,
+  ) => {
     setBusy(kind);
     setFormError(null);
     try {
@@ -247,6 +310,10 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
     run(
       "save",
       async () => {
+        if (!fromSchedule && (form.reminderChanged || timingChanged)) {
+          const problem = choiceError(form.choice, anchor, Date.now());
+          if (problem) throw new Error(problem);
+        }
         if (fromSchedule && scheduleRow) {
           // A Schedules reminder keeps living in Schedules: rebuild its whole
           // row from the form (PATCH validates the full schedule).
@@ -258,7 +325,15 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
           if ("error" in built) throw new Error(built.error);
           await schedules.update(scheduleRow.id, built.input);
         } else if (live) {
-          await calendar.updateEvent(live.id, toInput(form));
+          await calendar.updateEvent(live.id, {
+            ...toInput({
+              ...form,
+              reminderChanged:
+                form.reminderChanged || (timingChanged && Boolean(live.reminderChoice)),
+            }),
+            preserveSeriesAnchor:
+              !timingChanged && !form.reminderChanged && form.endTime === initialForm?.endTime,
+          });
         } else {
           await calendar.createEvent(toInput(form));
           setSelectedIso(form.date);
@@ -290,7 +365,13 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
   }, [focus]);
   useEffect(() => {
     if (!pendingFocus || loading) return;
-    const match = items.find((i) => i.id === pendingFocus || i.scheduleId === pendingFocus);
+    const match = items.find(
+      (i) =>
+        i.id === pendingFocus ||
+        i.scheduleId === pendingFocus ||
+        (i.seriesId === pendingFocus &&
+          (!focus?.at || dateKeyOf(i) === isoDate(new Date(focus.at)))),
+    );
     if (match) {
       setSelectedIso(dateKeyOf(match));
       openItem(match);
@@ -302,10 +383,6 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
 
   const selectedItems = dayOrder(byDate.get(selectedIso) ?? []);
   const selectedDate = new Date(`${selectedIso}T00:00:00`);
-  const leadOptions = form.allDay ? ALL_DAY_LEAD_OPTIONS : LEAD_OPTIONS;
-  const leadChoices = leadOptions.some((o) => o.minutes === form.lead)
-    ? leadOptions
-    : [...leadOptions, { minutes: form.lead, label: leadLabel(form.lead, form.allDay) }];
 
   return (
     <div className="page-content calendar-view cal-view">
@@ -318,13 +395,23 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
 
       <div className="cal-toolbar" role="toolbar" aria-label="Calendar navigation">
         <div className="cal-nav">
-          <button type="button" className="cal-tool cal-tool-icon" aria-label="Previous month" onClick={() => shiftMonth(-1)}>
+          <button
+            type="button"
+            className="cal-tool cal-tool-icon"
+            aria-label="Previous month"
+            onClick={() => shiftMonth(-1)}
+          >
             <ArrowLeft size={18} />
           </button>
           <button type="button" className="cal-tool cal-tool-today" onClick={goToday}>
             Today
           </button>
-          <button type="button" className="cal-tool cal-tool-icon" aria-label="Next month" onClick={() => shiftMonth(1)}>
+          <button
+            type="button"
+            className="cal-tool cal-tool-icon"
+            aria-label="Next month"
+            onClick={() => shiftMonth(1)}
+          >
             <ArrowRight size={18} />
           </button>
         </div>
@@ -372,6 +459,7 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
             aria-modal="true"
             aria-label={isCreate ? "Quick add" : "Edit item"}
             onMouseDown={(e) => e.stopPropagation()}
+            inert={picker !== null}
           >
             <div className="modal-heading">
               <div>
@@ -425,7 +513,9 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
                             ...f,
                             kind: k,
                             // Switching kind on a fresh form adopts that kind's usual lead.
-                            lead: isCreate ? (k === "event" ? 60 : 0) : f.lead,
+                            choice: isCreate
+                              ? { mode: "offset", minutes: k === "event" ? 60 : 0 }
+                              : f.choice,
                           }))
                         }
                       >
@@ -440,36 +530,44 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
                   <input
                     value={form.title}
                     onChange={(e) => setField("title", e.target.value)}
-                    placeholder={form.kind === "reminder" ? "What should I remind you about?" : "Event title"}
+                    placeholder={
+                      form.kind === "reminder" ? "What should I remind you about?" : "Event title"
+                    }
                     autoFocus={isCreate}
                     maxLength={300}
                   />
                 </label>
                 <div className="field-grid">
-                  <label className="field-label">
-                    DATE
-                    <input
-                      type="date"
-                      value={form.date}
-                      min={isCreate || fromSchedule ? todayIso : undefined}
-                      onChange={(e) => setField("date", e.target.value)}
-                    />
-                  </label>
-                  <label className={`field-label ${form.allDay ? "is-disabled" : ""}`}>
-                    {form.kind === "event" ? "STARTS" : "TIME"}
-                    <input
-                      type="time"
-                      value={form.allDay ? "" : form.time}
-                      disabled={form.allDay}
-                      onChange={(e) => setField("time", e.target.value)}
-                    />
-                  </label>
+                  <PickerField
+                    label="DATE"
+                    value={
+                      form.date
+                        ? new Date(form.date + "T12:00:00").toLocaleDateString("en-GB")
+                        : "Choose date"
+                    }
+                    onClick={() => openPicker("date")}
+                  />
+                  <PickerField
+                    label={form.kind === "event" ? "STARTS" : "TIME"}
+                    icon="clock"
+                    value={
+                      form.allDay
+                        ? "All day"
+                        : anchor
+                          ? timeLabel(anchor.toISOString())
+                          : "Choose time"
+                    }
+                    disabled={form.allDay}
+                    onClick={() => openPicker("time")}
+                  />
                 </div>
                 {!fromSchedule && (
                   <label className="cal-switch-row">
                     <span>
                       <strong>All day</strong>
-                      <small>{form.allDay ? "Reminds the morning of, at 9 AM" : "No specific time"}</small>
+                      <small>
+                        {form.allDay ? "Reminds the morning of, at 9 AM" : "No specific time"}
+                      </small>
                     </span>
                     <input
                       type="checkbox"
@@ -481,35 +579,48 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
                         setForm((f) => ({
                           ...f,
                           allDay,
-                          // Sub-day leads mean nothing all day: snap to morning-of / day before.
-                          lead: allDay ? (f.lead >= 1440 ? 1440 : 0) : f.lead,
+                          reminderChanged: true,
                         }));
                       }}
                     />
                   </label>
                 )}
                 {form.kind === "event" && !form.allDay && (
-                  <label className="field-label">
-                    ENDS (OPTIONAL)
-                    <input
-                      type="time"
-                      value={form.endTime}
-                      min={form.time || undefined}
-                      onChange={(e) => setField("endTime", e.target.value)}
-                    />
-                  </label>
+                  <PickerField
+                    label="ENDS (OPTIONAL)"
+                    icon="clock"
+                    value={
+                      form.endTime
+                        ? timeLabel(new Date(form.date + "T" + form.endTime + ":00").toISOString())
+                        : "No end time"
+                    }
+                    onClick={() => openPicker("endTime")}
+                  />
                 )}
                 {!fromSchedule && (
-                  <label className="field-label">
-                    REMIND BEFORE
-                    <select value={form.lead} onChange={(e) => setField("lead", Number(e.target.value))}>
-                      {leadChoices.map((o) => (
-                        <option key={o.minutes} value={o.minutes}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <>
+                    <PickerField
+                      label="REMIND ME"
+                      icon="bell"
+                      value={reminderWords(form.choice, form.allDay)}
+                      onClick={() => openPicker("reminder")}
+                    />
+                    <PickerField
+                      label="REPEAT"
+                      icon="repeat"
+                      value={
+                        form.recurrence === "once"
+                          ? "Does not repeat"
+                          : form.recurrence[0].toUpperCase() + form.recurrence.slice(1)
+                      }
+                      onClick={() => openPicker("recurrence")}
+                    />
+                    {live?.seriesId && (
+                      <p className="cal-alert-hint">
+                        Changes and deletion apply to the series, not just this occurrence.
+                      </p>
+                    )}
+                  </>
                 )}
                 {!fromSchedule && (
                   <label className="field-label">
@@ -517,16 +628,18 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
                     <input
                       value={form.extra}
                       onChange={(e) => setField("extra", e.target.value)}
-                      placeholder={form.kind === "event" ? "Where is it?" : "Anything to remember with it"}
+                      placeholder={
+                        form.kind === "event" ? "Where is it?" : "Anything to remember with it"
+                      }
                       maxLength={300}
                     />
                   </label>
                 )}
-                {alertAt && !validation && (
-                  <p className={`cal-alert-hint ${leadAlreadyPassed ? "warn" : ""}`}>
+                {alertAt && !validation && !fromSchedule && (
+                  <p className="cal-alert-hint">
                     <Bell size={14} />
-                    {leadAlreadyPassed
-                      ? "That lead time has already passed — you’ll be alerted at the time itself."
+                    {alertAt.getTime() <= now
+                      ? `Reminder was set for ${fmtWhen(alertAt)}.`
                       : `You’ll be reminded ${fmtWhen(alertAt)}.`}
                   </p>
                 )}
@@ -557,7 +670,12 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
                   <Trash2 size={15} /> {busy === "delete" ? "Deleting…" : "Delete"}
                 </button>
               )}
-              <button type="button" className="secondary-button" onClick={closeSheet} disabled={busy !== null}>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={closeSheet}
+                disabled={busy !== null}
+              >
                 {locked ? "Close" : "Cancel"}
               </button>
               {live && action && (action.completed || action.canComplete) && (
@@ -568,7 +686,9 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
                   disabled={busy !== null}
                   aria-busy={busy === "done"}
                 >
-                  {action.completed ? "Mark not done" : (
+                  {action.completed ? (
+                    "Mark not done"
+                  ) : (
                     <>
                       <Check size={15} /> Mark done
                     </>
@@ -583,11 +703,70 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
                   disabled={busy !== null || invalid}
                   aria-busy={busy === "save"}
                 >
-                  {busy === "save" ? "Saving…" : live ? "Save changes" : form.kind === "reminder" ? "Add reminder" : "Add event"}
+                  {busy === "save"
+                    ? "Saving…"
+                    : live
+                      ? "Save changes"
+                      : form.kind === "reminder"
+                        ? "Add reminder"
+                        : "Add event"}
                 </button>
               )}
             </div>
           </div>
+          <AnimatePresence>
+            {picker === "reminder" && (
+              <ReminderSheet
+                key="reminder"
+                choice={form.choice}
+                anchor={anchor}
+                allDay={form.allDay}
+                recurring={form.recurrence !== "once"}
+                onClose={closePicker}
+                onDone={(choice) => {
+                  setForm((f) => ({ ...f, choice, reminderChanged: true }));
+                  closePicker();
+                }}
+              />
+            )}
+            {(picker === "date" || picker === "time" || picker === "endTime") && (
+              <DateTimeSheet
+                key={picker}
+                type={picker === "date" ? "date" : "time"}
+                value={form[picker]}
+                optional={picker === "endTime"}
+                onClose={closePicker}
+                onDone={(v) => {
+                  setField(picker, v);
+                  closePicker();
+                }}
+              />
+            )}
+            {picker === "recurrence" && (
+              <PickerSheet key="recurrence" title="Repeat" onClose={closePicker}>
+                <div className="cal-picker-presets">
+                  {(["once", "daily", "weekly", "monthly"] as const).map((r) => (
+                    <button
+                      type="button"
+                      key={r}
+                      className={r === form.recurrence ? "selected" : ""}
+                      onClick={() => {
+                        setForm((f) => ({
+                          ...f,
+                          recurrence: r,
+                          reminderChanged: true,
+                          choice: f.choice,
+                        }));
+                        closePicker();
+                      }}
+                    >
+                      {r === "once" ? "Does not repeat" : r[0].toUpperCase() + r.slice(1)}
+                    </button>
+                  ))}
+                </div>
+              </PickerSheet>
+            )}
+          </AnimatePresence>
         </div>
       )}
     </div>
@@ -847,7 +1026,7 @@ function DayPanel({
                       {item.source === "schedule" && <span className="cal-badge is-source">Schedules</span>}
                       {item.paused && <span className="cal-badge is-source">Paused</span>}
                       <span className="cal-lead">
-                        <Bell size={12} /> {leadLabel(lead, item.allDay)}
+                        <Bell size={12} /> {item.reminderChoice ? reminderWords(item.reminderChoice, item.allDay) : leadLabel(lead, item.allDay)}
                       </span>
                     </span>
                     {extra && (
@@ -930,7 +1109,7 @@ function ItemDetails({
         <div>
           <dt>Alert</dt>
           <dd>
-            {leadLabel(lead, item.allDay)}
+            {item.reminderChoice ? reminderWords(item.reminderChoice, item.allDay) : leadLabel(lead, item.allDay)}
             {fires ? ` · ${fmtWhen(fires)}` : ""}
           </dd>
         </div>

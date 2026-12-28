@@ -1298,3 +1298,10 @@ RSS publisher-only downloads stored on device; separate audio and YouTube clocks
 
 ### Ledger Daybook (0047)
 - Implemented calendar-first history, filterable Activity, analytical Reports, Categories, receipt details and person-wise IOUs on the Ledger branch; home visuals retained. Additive transfer/classification migration with verified original-row snapshot. Production backup, migration and release remain gated; see [LEDGER.md](LEDGER.md).
+
+### Calendar picker — custom reminder times
+Implemented on the reminder-picker branch: shared themed date, clock and
+reminder sheets for Calendar Quick Add and Edit; preset/relative/exact
+choices, live validation, daily/weekly/monthly relative reminders, and
+migration 0048 durable queue scheduling. Production deployment and real
+registered-device delivery verification remain pending.

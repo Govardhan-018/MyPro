@@ -893,3 +893,24 @@ deployment and device-verification steps and limitations.
 ### Ledger Daybook schema (0047)
 
 The existing owner-scoped `ledger_entries` / `ledger_write` contract adds a nullable `classification` field and `transfer` kind. A transfer is a recorded movement between the user's own accounts, not income, expense, or repayment. No funds are moved by My Pro. Snapshot/verify originals in a restricted backup schema before altering the table; the unchanged-original-record check aborts the transaction on mismatch. Existing clients can omit classification; old rows retain original labels. Apply the migration only after a verified production backup, before deploying the matching API and frontend.
+
+### Calendar reminder picker (migration 0048)
+
+Calendar events and reminders now have explicit, mutually exclusive
+`reminder_offset_minutes` or `reminder_at`, a saved IANA zone, recurrence
+(once/daily/weekly/monthly) and a queue revision. Migration 0048 is additive:
+old `event_reminders` and their native arming behavior are preserved.
+New explicit choices enqueue one server notification per occurrence; the
+agent's existing single minute clock replenishes recurring occurrences and
+drains the durable `notification_jobs` queue. Changes cancel outstanding jobs
+and create jobs for the new revision in the same database transaction;
+dispatch also rechecks the revision. Exact timestamps are one-off; repeats
+use offsets. All-day items are anchored at 09:00 in the saved time zone.
+Monthly series skip months without the selected day. Recurring calendar
+items are projections of one series; edit/delete applies to the series.
+
+**Deployment order:** apply and verify 0048 in the target database, deploy
+both Render services, then the frontend. Old clients continue to support
+legacy events; after editing a legacy event into a server reminder the shell
+re-arms to remove its old local alarms. A live registered-device push and
+Android Back gesture need end-to-end verification on the deployed build.

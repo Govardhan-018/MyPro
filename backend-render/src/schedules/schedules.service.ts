@@ -452,11 +452,11 @@ export class SchedulesService {
    */
   private async calendarOccurrences(user: AuthUser, from: Date, until: Date, tz?: string) {
     const db = this.supabase.forUser(user.token);
-    // Fetch past the window so a lead-time reminder (up to a day early) for an
+    // Fetch past the window so a lead-time reminder (up to 28 days early) for an
     // item just beyond the edge is still caught, and a day behind so an
     // all-day item's morning reminder (stored as UTC midnight) is not missed.
     const fetchFrom = new Date(from.getTime() - 24 * 60 * 60_000);
-    const fetchUntil = new Date(until.getTime() + 2 * 24 * 60 * 60_000);
+    const fetchUntil = new Date(until.getTime() + 29 * 24 * 60 * 60_000);
     const zone = tz && IANAZone.isValidZone(tz) ? tz : await this.profileZone(user);
     const query = (columns: string) =>
       db
@@ -466,7 +466,8 @@ export class SchedulesService {
         .lte('starts_at', fetchUntil.toISOString())
         .order('starts_at');
     const cols = 'id, title, description, starts_at, all_day, location, event_reminders(minutes_before)';
-    let { data, error } = await query(`${cols}, kind`);
+    let { data, error } = await query(`${cols}, kind, reminder_offset_minutes, reminder_at`);
+    if (error && /reminder_offset_minutes|reminder_at/.test(error.message)) ({ data, error } = await query(`${cols}, kind`));
     // Before migration 0025 there is no `kind` column: read without it.
     if (error && /kind/.test(error.message)) ({ data, error } = await query(cols));
     if (error) throw new BadRequestException(error.message);
@@ -480,10 +481,14 @@ export class SchedulesService {
       location: string | null;
       kind?: CalendarKind | null;
       event_reminders: { minutes_before: number }[] | null;
+      reminder_offset_minutes?: number | null;
+      reminder_at?: string | null;
     };
 
     const out: ScheduleOccurrenceOut[] = [];
     for (const event of (data ?? []) as unknown as EventRow[]) {
+      // New explicit choices are durable server jobs. Do not arm a duplicate.
+      if (event.reminder_offset_minutes != null || event.reminder_at) continue;
       const moments = calendarReminderMoments(
         event,
         (event.event_reminders ?? []).map((r) => r.minutes_before),
