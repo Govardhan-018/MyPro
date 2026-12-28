@@ -809,11 +809,15 @@ export function MyProDarkReader({
   );
 
   const firstPage = pdfText?.page(currentPage);
-  // A real blank page is displayable once the text pass has finished; an
-  // empty placeholder during extraction/OCR is not yet the rendered page.
-  const pageReady = !hasAttachedPdf || Boolean(firstPage &&
-    (firstPage.blocks?.length || firstPage.paragraphs.length || pdfStatus === "ready" || pdfStatus === "scanned") &&
-    pdfStatus !== "error");
+  // Once the real PDF is open, a scan or blank cover can be read from
+  // the original-page view while text recognition continues. Do not keep
+  // the full-screen opening overlay hostage to an entire OCR pass.
+  const originalAvailable = Boolean(pdfText?.originalPage && (pdfText?.pageCount ?? 0) > 0);
+  const pageReady = !hasAttachedPdf || (pdfStatus !== "error" && (
+    Boolean(firstPage && (firstPage.blocks?.length || firstPage.paragraphs.length ||
+      pdfStatus === "ready" || pdfStatus === "scanned" || (firstPage.empty && originalAvailable))) ||
+    (pdfStatus === "ocr" && originalAvailable)
+  ));
   useLayoutEffect(() => {
     if (pagePainted || !isOpen || !pageReady) return;
     let firstFrame = 0;
@@ -1741,7 +1745,7 @@ const key = `${page}-${idx}`;
     if (pdfStatus === "ocr") {
       // Recognition runs front to back and saves as it goes, so saying which
       // page is being read is the difference between "working" and "stuck".
-      return `No text layer in this PDF, so MyPro is reading the scan itself. Page ${page} is still to come.`;
+      return `MyPro is recognizing text on this scan. Open Original page to read page ${page} now.`;
     }
     if (pdfStatus === "loading") return "Opening the PDF…";
     if (pdfText?.page(page)?.empty) return "This page has no text (it may be an image or a blank page).";
