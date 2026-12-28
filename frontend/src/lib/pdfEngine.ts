@@ -89,7 +89,9 @@ export const pdfEngine: PdfEngine = {
       disableAutoFetch: true,
       wasmUrl: new URL(`${import.meta.env.BASE_URL}assets/pdf-decoders/`, window.location.href).href,
     });
-    const doc = await task.promise;
+    let doc: PdfjsDocument;
+    try { doc = await task.promise; }
+    catch (error) { void task.destroy().catch(() => {}); throw error; }
 
     return {
       pageCount: doc.numPages,
@@ -254,11 +256,33 @@ export const pdfEngine: PdfEngine = {
 
       close() {
         // Tearing down the loading task also shuts the worker down.
-        void task.destroy();
+        return task.destroy();
       },
     };
   },
 };
+
+/** Validate new imports; an unreadable or encrypted file must not become a ghost book. */
+export async function validatePdfImport(file: File): Promise<number> {
+  const signature = new TextDecoder().decode(await file.slice(0, 1024).arrayBuffer());
+  if (!signature.includes('%PDF-')) throw new Error('Choose a valid PDF file.');
+  const bytes = await file.arrayBuffer();
+  let handle: PdfHandle | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const opening = pdfEngine.open(bytes);
+  try {
+    handle = await Promise.race([opening, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => { timedOut = true; reject(new Error('PDF validation timed out. Try again.')); }, 30_000);
+    })]);
+    if (!Number.isInteger(handle.pageCount) || handle.pageCount < 1) throw new Error('The PDF has no readable pages.');
+    return handle.pageCount;
+  } catch (error) {
+    if (timedOut) { void opening.then(late => late.close?.()).catch(() => {}); throw error; }
+    if (error instanceof Error && error.name === 'PasswordException') throw new Error('This PDF is password-protected. Unlock a copy before importing.');
+    throw new Error('This PDF is damaged or cannot be opened. Choose another file.');
+  } finally { clearTimeout(timer); await handle?.close?.(); }
+}
 
 /** The real page count of a PDF, for the import flow (0 if unreadable). */
 export async function readPageCount(bytes: ArrayBuffer): Promise<number> {

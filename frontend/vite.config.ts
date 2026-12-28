@@ -37,6 +37,7 @@ export default defineConfig(({ mode }) => {
       figmaMakeKitPlugin({ storiesGlob: "/src/**/*.stories.{ts,tsx,js,jsx}" }),
       figmaLinkedPackageSourcemaps(),
       pdfDecoderAssets(),
+      ocrModelAssets(),
       offlineAssetManifest(),
     ],
     resolve: {
@@ -550,4 +551,29 @@ function pdfDecoderAssets(): Plugin {
     },
     generateBundle() { for (const name of files()) this.emitFile({ type: 'asset', fileName: `assets/pdf-decoders/${name}`, source: fs.readFileSync(path.join(dir,name)) }); },
   };
+}
+
+/** Pinned OCR runtime and English model, same-origin and independent of CDNs.
+ * The service worker caches these versioned URLs on first use. */
+function ocrModelAssets(): Plugin {
+  const prefix = "ocr-assets/v6.1.2-eng1.0.0/";
+  const core = path.resolve(__dirname, "node_modules/tesseract.js-core");
+  const language = path.resolve(__dirname, "node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz");
+  const files = new Map([
+    ["tesseract-core-lstm.wasm.js", path.join(core, "tesseract-core-lstm.wasm.js")],
+    ["tesseract-core-simd-lstm.wasm.js", path.join(core, "tesseract-core-simd-lstm.wasm.js")],
+    ["eng.traineddata.gz", language],
+  ]);
+  return { name: "mypro-ocr-assets", configureServer(server) {
+    server.middlewares.use((req, res, next) => {
+      const url = req.url?.split("?")[0] ?? "";
+      const i = url.indexOf(prefix);
+      const file = i < 0 ? undefined : files.get(url.slice(i + prefix.length));
+      if (!file) return next();
+      res.setHeader("Content-Type", file.endsWith(".js") ? "application/javascript" : "application/octet-stream");
+      res.end(fs.readFileSync(file));
+    });
+  }, generateBundle() {
+    for (const [name, file] of files) this.emitFile({ type: "asset", fileName: `${prefix}${name}`, source: fs.readFileSync(file) });
+  } };
 }

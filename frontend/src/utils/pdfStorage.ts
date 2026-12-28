@@ -85,8 +85,9 @@ export async function storePdfLocally(
     const store = tx.objectStore(STORE_NAME);
     const request = store.put(record);
 
-    request.onsuccess = () => resolve(record);
-    request.onerror = () => reject(request.error);
+    tx.oncomplete = () => { db.close(); resolve(record); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? request.error); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("PDF storage transaction aborted")); };
   });
 }
 
@@ -255,9 +256,9 @@ export async function saveOcrPage(key:string, doc:import('@mypro/shared').PdfTex
     old.onsuccess=()=>{
       const previous=old.result?.doc;
       // A previously consolidated partial cache can be resumed too. Never
-      // resurrect native pages after the new scan switches to forced OCR.
+      // lose native pages in a mixed PDF while saving a recognized page.
       const base:typeof doc.pages={};
-      if(previous?.extractedAt===doc.extractedAt) for(const [n,p] of Object.entries(previous.pages??{}) as [string,typeof page][]) if(doc.pages[n] && p.ocr) base[n]=p;
+      if(previous?.extractedAt===doc.extractedAt) for(const [n,p] of Object.entries(previous.pages??{}) as [string,typeof page][]) if(doc.pages[n]) base[n]=p;
       manifest.put({id:key,doc:{...doc,pages:base},savedAt:new Date().toISOString()});
       pages.put({bookKey:key,page:page.page,extractedAt:doc.extractedAt,value:page});
     };

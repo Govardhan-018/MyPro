@@ -107,7 +107,7 @@ import { MobileNavSheet } from "./components/MobileNavSheet";
 import { isApiConfigured } from "./lib/env";
 import { storePdfLocally } from "./utils/pdfStorage";
 import { extractVideoId, fetchYouTubeMeta } from "./lib/youtube";
-import { readPageCount } from "./lib/pdfEngine";
+import { validatePdfImport } from "./lib/pdfEngine";
 import {
   api,
   gmailScopesGrantSend,
@@ -1131,13 +1131,23 @@ function LibraryView({
   const lookupToken = useRef(0);
   const [form, setForm] = useState(emptyAddForm);
   const [addingItem, setAddingItem] = useState(false);
+  const addLock = useRef(false);
+  const addToken = useRef(0);
+  const committingAdd = useRef(false);
+  const [committingItem, setCommittingItem] = useState(false);
+  const [addError, setAddError] = useState("");
   const [toast, setToast] = useState("");
   const request = useSimulatedRequest();
   const setField = (key: keyof typeof emptyAddForm, value: string) =>
     setForm((current) => ({ ...current, [key]: value }));
 
   const closeAdd = () => {
-    if (addingItem) return;
+    if (committingAdd.current) return;
+    addToken.current += 1;
+    addLock.current = false;
+    setAddingItem(false);
+    setAddError("");
+    pendingPdfRef.current = null;
     setShowAdd(false);
     setForm(emptyAddForm);
   };
@@ -1179,6 +1189,11 @@ function LibraryView({
   );
 
   const addLibraryItem = async () => {
+    if (addLock.current) return;
+    addLock.current = true;
+    const token = ++addToken.current;
+    setAddingItem(true);
+    setAddError("");
     const tone =
       addType === "Podcast" ? "blue" : addType === "Article" ? "peach" : "lavender";
     const title = form.title.trim() || `Untitled ${addType.toLowerCase()}`;
@@ -1197,57 +1212,61 @@ function LibraryView({
       description: form.description.trim() || undefined,
     };
     const pdfFile = addType === "Digital Book" ? pendingPdfRef.current : null;
-    let pdfBytes: ArrayBuffer | null = null;
-    if (addType === "Digital Book") {
-      base.currentPage = 1;
-      base.pdfFileName = pdfFile?.name || form.fileName || "document.pdf";
-      base.pdfStorageOption = "device";
-      base.syncStatus = "local";
-      base.fileSizeBytes = pdfFile?.size;
-      // The PDF itself knows how long it is — ask it rather than guessing.
-      if (pdfFile) {
-        try {
-          pdfBytes = await pdfFile.arrayBuffer();
-          const detected = await readPageCount(pdfBytes);
-          base.totalPages = detected || total;
-        } catch {
-          base.totalPages = total;
-        }
-      } else {
-        base.totalPages = total;
-      }
-    } else if (addType === "Physical Book") {
-      base.totalPages = total;
-      base.currentPage = current;
-      base.progress = total ? Math.round((current / total) * 100) : 0;
-      if (base.progress > 0) base.status = "In Progress";
-    } else if (addType === "Podcast") {
-      base.youtubeUrl = form.url.trim();
-      if (form.coverUrl) base.image = form.coverUrl;
-      base.podcastName = form.channel.trim() || "Podcast";
-      base.episodeTitle = title;
-      base.durationSeconds = parseTimestamp(form.duration) || 3600;
-      base.currentTimeSeconds = parseTimestamp(form.timestamp);
-      base.playbackSpeed = 1;
-    } else {
-      base.readTimeMinutes = 8;
-    }
-    setAddingItem(true);
     try {
+      if (addType === "Digital Book") {
+        base.currentPage = 1;
+        base.pdfFileName = pdfFile?.name || form.fileName || "document.pdf";
+        base.pdfStorageOption = "device";
+        base.syncStatus = "local";
+        base.fileSizeBytes = pdfFile?.size;
+        if (!pdfFile) throw new Error("Choose a PDF file first.");
+        base.totalPages = await validatePdfImport(pdfFile);
+        // A duplicate on this device must not silently overwrite the original.
+        if (libraryItems.some(item => item.type === "Books" && item.pdfFileName === pdfFile.name && item.fileSizeBytes === pdfFile.size)) {
+          const { getPdfBlobByAnyKey } = await import("./utils/pdfStorage");
+          const digest = async (blob: Blob) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()))).join(",");
+          for (const item of libraryItems.filter(item => item.pdfFileName === pdfFile.name && item.fileSizeBytes === pdfFile.size)) {
+            const existing = await getPdfBlobByAnyKey([item.id, item.title]);
+            if (existing && await digest(existing) === await digest(pdfFile)) throw new Error("This PDF is already in your library.");
+          }
+        }
+      } else if (addType === "Physical Book") {
+        base.totalPages = total;
+        base.currentPage = current;
+        base.progress = total ? Math.round((current / total) * 100) : 0;
+        if (base.progress > 0) base.status = "In Progress";
+      } else if (addType === "Podcast") {
+        base.youtubeUrl = form.url.trim();
+        if (form.coverUrl) base.image = form.coverUrl;
+        base.podcastName = form.channel.trim() || "Podcast";
+        base.episodeTitle = title;
+        base.durationSeconds = parseTimestamp(form.duration) || 3600;
+        base.currentTimeSeconds = parseTimestamp(form.timestamp);
+        base.playbackSpeed = 1;
+      } else {
+        base.readTimeMinutes = 8;
+      }
+      if (token !== addToken.current) return;
+      committingAdd.current = true;
+      setCommittingItem(true);
       const stored = await onCreateItem(base);
       // Park the bytes in the device vault, keyed by the item id when we have
       // one (the title is the legacy key, kept as a fallback on read).
-      if (pdfFile && pdfBytes) {
+      if (pdfFile) {
         await storePdfLocally(stored.id ?? stored.title, pdfFile, pdfFile.name);
       }
     } catch (caught) {
-      setAddingItem(false);
-      setToast(caught instanceof Error ? caught.message : "Could not add item.");
-      await request(2600);
-      setToast("");
+      if (token === addToken.current) setAddError(caught instanceof Error ? caught.message : "Could not add item.");
       return;
+    } finally {
+      if (token === addToken.current) {
+        addLock.current = false;
+        committingAdd.current = false;
+        setCommittingItem(false);
+        setAddingItem(false);
+      }
     }
-    setAddingItem(false);
+    if (token !== addToken.current) return;
     setShowAdd(false);
     pendingPdfRef.current = null;
     setForm(emptyAddForm);
@@ -1744,8 +1763,9 @@ function LibraryView({
                 Video metadata retrieval is shown as a prototype interaction.
               </p>
             )}
+            {addError && <p role="alert" className="data-banner data-banner-error">{addError}</p>}
             <div className="modal-footer">
-              <button className="secondary-button" onClick={closeAdd} disabled={addingItem}>
+              <button className="secondary-button" onClick={closeAdd} disabled={committingItem}>
                 Cancel
               </button>
               <button
@@ -1790,8 +1810,12 @@ function LibraryView({
                 onClick={async () => {
                   const item = confirmRemove;
                   setConfirmRemove(null);
-                  await onRemoveItem(item);
-                  setToast(`“${item.title}” removed`);
+                  try {
+                    await onRemoveItem(item);
+                    setToast(`“${item.title}” removed`);
+                  } catch (error) {
+                    setToast(error instanceof Error ? error.message : "Could not remove the item. Try again.");
+                  }
                   await request(2600);
                   setToast("");
                 }}

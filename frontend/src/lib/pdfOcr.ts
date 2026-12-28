@@ -25,22 +25,8 @@ type Worker = Awaited<ReturnType<Tesseract["createWorker"]>>;
 const read = (key: string): string =>
   ((import.meta.env as Record<string, string | undefined>)[key] ?? "").trim();
 
-/**
- * Where the recogniser's own assets come from.
- *
- * The worker script is served from our own origin — Vite emits it as a hashed
- * asset from the installed package, so no URL is written down here. The core
- * WebAssembly and the language data are left to the library's own defaults
- * unless these are set, which keeps third-party URLs out of this repo while
- * still allowing them to be pinned or self-hosted later:
- *
- *   VITE_OCR_CORE_PATH   a directory serving tesseract-core*.wasm.js
- *   VITE_OCR_LANG_PATH   a directory serving <lang>.traineddata.gz
- *   VITE_OCR_LANGUAGE    defaults to 'eng'
- *
- * Note the language data (a few megabytes) is fetched once on first use and
- * then cached by the browser, so the second scanned book costs nothing.
- */
+/** The default English OCR model and matching WASM are installed with the app.
+ * Explicit overrides are kept for deployments that provide other languages. */
 const LANGUAGE = read("VITE_OCR_LANGUAGE") || "eng";
 
 /**
@@ -85,8 +71,9 @@ export function createPdfOcr(): PdfOcr {
       // Served from our own origin rather than a CDN.
       const workerUrl = (await import("tesseract.js/dist/worker.min.js?url")).default;
 
-      const corePath = read("VITE_OCR_CORE_PATH");
-      const langPath = read("VITE_OCR_LANG_PATH");
+      const localAssets = new URL(`${import.meta.env.BASE_URL}ocr-assets/v6.1.2-eng1.0.0/`, window.location.href).href;
+      const corePath = read("VITE_OCR_CORE_PATH") || localAssets;
+      const langPath = read("VITE_OCR_LANG_PATH") || localAssets;
 
       return tesseract.createWorker(LANGUAGE, undefined, {
         workerPath: workerUrl,

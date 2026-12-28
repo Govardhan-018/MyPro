@@ -7746,3 +7746,8 @@ button.learning-thumbnail {
 .reader-reading-moment { position: absolute; z-index: 30; bottom: max(80px, calc(env(safe-area-inset-bottom) + 60px)); inset-inline: 16px; margin-inline: auto; width: min(90%, 420px); padding: 18px; border: 1px solid var(--book-line); background: var(--book-paper, #f4efe5); color: var(--book-ink, #302a23); box-shadow: 0 6px 24px #0002; border-radius: 10px; font-size: 14px; }
 .reader-reading-moment blockquote { margin: 12px 0 0; font-style: italic; max-height: 8em; overflow: auto; }
 .reader-reading-moment button { float: right; border: 0; background: transparent; color: inherit; }
+
+/* Keep real extraction progress and controls visible on narrow screens too. */
+.mypro-dark-reader .reader-extraction-controls { display:flex; align-items:center; gap:8px; padding:6px 12px; flex-shrink:0; color:var(--book-muted, currentColor); border-bottom:1px solid var(--book-line, rgba(255,255,255,.1)); font:12px var(--font-ui); }
+.mypro-dark-reader .reader-extraction-controls > span { flex:1; min-width:0; }
+.mypro-dark-reader .reader-extraction-controls > button { color:inherit; border:1px solid currentColor; border-radius:7px; padding:5px 8px; white-space:nowrap; }

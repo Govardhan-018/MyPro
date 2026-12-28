@@ -216,8 +216,9 @@ export function useLibrary(seed: LibraryItem[]): LibraryState {
   const createItem = useCallback(
     async (item: LibraryItem) => {
       if (!configured) {
-        setItems((current) => [item, ...current]);
-        return item;
+        const local = { ...item, id: item.id ?? crypto.randomUUID() };
+        setItems((current) => [local, ...current]);
+        return local;
       }
       const row = await api.library.create(itemToCreateBody(item));
       const mapped = rowToItem(row);
@@ -229,10 +230,9 @@ export function useLibrary(seed: LibraryItem[]): LibraryState {
 
   const removeItem = useCallback(
     async (item: LibraryItem) => {
-      setItems((current) => current.filter((entry) => entry !== item && entry.id !== item.id));
-      if (configured && item.id) {
-        await api.library.remove(item.id).catch(() => {});
-      }
+      // Do not optimistically hide a book when its server deletion failed.
+      if (configured && item.id) await api.library.remove(item.id);
+      setItems((current) => current.filter((entry) => entry !== item && (!item.id || entry.id !== item.id)));
     },
     [configured],
   );

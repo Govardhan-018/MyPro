@@ -1747,6 +1747,7 @@ const key = `${page}-${idx}`;
       // page is being read is the difference between "working" and "stuck".
       return `MyPro is recognizing text on this scan. Open Original page to read page ${page} now.`;
     }
+    if (pdfStatus === "paused") return "Text extraction paused. Resume to prepare more pages, or open Original page.";
     if (pdfStatus === "loading") return "Opening the PDF…";
     if (pdfText?.page(page)?.empty) return "This page has no text (it may be an image or a blank page).";
     return `Extracting page ${page}…`;
@@ -1768,6 +1769,7 @@ const key = `${page}-${idx}`;
       // only honest way to show it is progressing.
       return total ? `Reading the scan · ${count}/${total}` : "Reading the scan…";
     }
+    if (pdfStatus === "paused") return `Paused · ${pdfText?.extracted ?? 0}/${pdfText?.pageCount ?? 0}`;
     if (pdfStatus === "scanned") return "Scanned PDF · no readable text";
     if (pdfStatus === "error") return "PDF unreadable";
     return null;
@@ -1970,7 +1972,7 @@ const key = `${page}-${idx}`;
             <span className="reader-crumb-separator">/</span>
             <span className="reader-chapter-title">{currentChapter}</span>
           </div>
-          {extractionNote() && (
+          {extractionNote() && !["ocr", "extracting", "paused"].includes(pdfStatus) && (
             <span
               className={`reader-pdf-status ${
                 pdfStatus === "error" || pdfStatus === "scanned" ? "warn" : ""
@@ -2345,6 +2347,13 @@ const key = `${page}-${idx}`;
         </div>
       </header>
 
+      {pdfText && ["ocr", "extracting", "paused"].includes(pdfStatus) && (
+        <div className="reader-extraction-controls" data-no-tab-swipe>
+          <span role="status">{pdfText.pauseRequested && pdfStatus !== "paused" ? "Pausing after this page…" : extractionNote()}</span>
+          <button type="button" onClick={() => pdfText.pauseRequested ? pdfText.resume?.() : pdfText.pause?.()}>{pdfText.pauseRequested ? "Resume" : "Pause"}</button>
+          <button type="button" onClick={close} aria-label="Cancel extraction and close book">Cancel &amp; close</button>
+        </div>
+      )}
       {/* ================= READER BODY ================= */}
       <div className="reader-body">
         {isSidebarOpen && (

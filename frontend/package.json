@@ -22,6 +22,7 @@
     "@fontsource/changa-one": "^5.3.0",
     "@mypro/shared": "workspace:*",
     "@supabase/supabase-js": "^2.45.0",
+    "@tesseract.js-data/eng": "1.0.0",
     "@types/nspell": "2.1.6",
     "canvas-confetti": "^1.9.3",
     "dictionary-en": "4.0.0",
@@ -32,7 +33,8 @@
     "pdfjs-dist": "^6.5.438",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "tesseract.js": "6.0.1"
+    "tesseract.js": "6.0.1",
+    "tesseract.js-core": "6.1.2"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",

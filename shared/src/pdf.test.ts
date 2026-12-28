@@ -333,6 +333,26 @@ describe('new scan extraction safety', () => {
       expect(source.page(2)?.reviewRequired).toBe(true);expect(save).toHaveBeenCalledTimes(1);
     }finally{source.dispose();}
   });
+  it('keeps readable OCR lines when a sparse scan is classified as a graphic', async () => {
+    const source=createPdfTextSource({key:'sparse-scan',bytes:async()=>new ArrayBuffer(1),
+      engine:{open:async()=>({pageCount:1,textItems:async()=>[],needsOcr:async()=>true,renderPage:raster})},
+      ocr:{recognize:async()=>'',recognizeRegions:async()=>[
+        {role:'graphic',box:[0,0,100,200],paragraphs:['Words on a sparse scan.'],uncertain:[]}
+      ]}});
+    try {
+      await vi.waitFor(()=>expect(source.page(1)?.paragraphs).toEqual(['Words on a sparse scan.']));
+      expect(source.page(1)?.reviewRequired).toBe(true);
+    } finally {source.dispose();}
+  });
+  it('notifies download listeners after a one-page OCR book is finalized', async () => {
+    const completed=vi.fn();
+    const source=createPdfTextSource({key:'one-page-download',bytes:async()=>new ArrayBuffer(1),
+      engine:{open:async()=>({pageCount:1,textItems:async()=>[],needsOcr:async()=>true,renderPage:raster})},
+      ocr:{recognize:async()=>'Recognized words'},
+      onChange:()=>{if(source.status==='ready' && source.doc()?.scanned===false) completed();}});
+    try {await vi.waitFor(()=>expect(completed).toHaveBeenCalled());}
+    finally {source.dispose();}
+  });
   it('does not publish failed OCR pages and resumes successful pages',async()=>{
     let snapshot:ReturnType<typeof emptyDoc>|null=null;
     const remoteSave=vi.fn(async()=>{}); const finished:number[]=[];
@@ -344,5 +364,48 @@ describe('new scan extraction safety', () => {
     const cached=emptyDoc(1);cached.extractionRevision=3;cached.pages['1']={page:1,paragraphs:['Existing anchor']};
     const open=vi.fn();const save=vi.fn();const source=createPdfTextSource({key:'existing',bytes:async()=>new ArrayBuffer(1),engine:{open},store:{load:async()=>cached,save}});
     try{await vi.waitFor(()=>expect(source.status).toBe('ready'));expect(source.page(1)?.paragraphs).toEqual(['Existing anchor']);expect(open).not.toHaveBeenCalled();expect(save).not.toHaveBeenCalled();}finally{source.dispose();}
+  });
+});
+
+// Regression cases for the December scan-detection changes.
+describe('mixed PDF scheduling regressions', () => {
+  const raster = async (page: number) => ({page, width:100, height:200, bytes:new ArrayBuffer(8), mimeType:'image/png'});
+  it('uses OCR only on the affected page and retains native paragraph anchors', async () => {
+    const recognize = vi.fn(async (image: {page:number}) => `Recognized page ${image.page}`);
+    const source = createPdfTextSource({key:'mixed', initialPage:3, bytes:async()=>new ArrayBuffer(1), engine:{open:async()=>({pageCount:5, textItems:async p=>[line(`Native page ${p}`)], needsOcr:async p=>p===2, renderPage:raster})},ocr:{recognize}});
+    try {
+      await vi.waitFor(()=>expect(source.status).toBe('ready'));
+      expect(recognize.mock.calls.map(([image])=>image.page)).toEqual([2]);
+      expect(source.page(3)?.paragraphs).toEqual(['Native page 3']);
+    } finally {source.dispose();}
+  });
+  it('prioritizes a requested distant OCR page over the remaining queue', async () => {
+    const order:number[]=[];
+    let release!:()=>void;
+    const gate=new Promise<void>(resolve=>{release=resolve;});
+    const source=createPdfTextSource({key:'priority',initialPage:5,window:1,bytes:async()=>new ArrayBuffer(1),engine:{open:async()=>({pageCount:20,textItems:async()=>[],needsOcr:async()=>true,renderPage:raster})},ocr:{recognize:async image=>{order.push(image.page);if(image.page===5)await gate;return `Recognized page ${image.page}`;}}});
+    try {
+      await vi.waitFor(()=>expect(order).toEqual([5]));
+      void source.ensure(19);
+      release();
+      await vi.waitFor(()=>expect(source.page(19)).not.toBeNull());
+      expect(order.slice(0,2)).toEqual([5,19]);
+    } finally {release();source.dispose();}
+  });
+});
+
+describe('recognition control', () => {
+  it('pauses after the in-flight page and resumes from the next priority page', async () => {
+    const order:number[]=[];let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
+    const source=createPdfTextSource({key:'pause',initialPage:2,bytes:async()=>new ArrayBuffer(1),engine:{open:async()=>({pageCount:4,textItems:async()=>[],needsOcr:async()=>true,renderPage:async page=>({page,width:10,height:10,bytes:new ArrayBuffer(1),mimeType:'image/png'})})},ocr:{recognize:async image=>{order.push(image.page);if(image.page===2)await gate;return 'Recognized text';}}});
+    try {
+      await vi.waitFor(()=>expect(order).toEqual([2]));
+      source.pause?.();release();
+      await vi.waitFor(()=>expect(source.status).toBe('paused'));
+      expect(order).toEqual([2]);
+      await source.ensure(4);source.resume?.();
+      await vi.waitFor(()=>expect(source.status).toBe('ready'));
+      expect(order.slice(0,2)).toEqual([2,4]);
+    }finally{release();source.dispose();}
   });
 });
