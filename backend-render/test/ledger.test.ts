@@ -38,6 +38,13 @@ describe("ledger API", () => {
       },
     });
   });
+  it("accepts an explicit transfer and optional classification without changing the existing RPC gateway", async()=>{
+    const {service,rpc}=setup();
+    await service.create(owner,{...body,kind:"transfer",person:"Bank → wallet"});
+    expect(rpc.mock.calls[0][1].p_body.kind).toBe("transfer");
+    await service.create(owner,{...body,kind:"expense",classification:"Food & drinks"});
+    expect(rpc.mock.calls[1][1].p_body.classification).toBe("Food & drinks");
+  });
   it("rejects fractional, zero, negative and out-of-range paise before DB writes", () => {
     const { service, rpc } = setup();
     for (const amount_paise of [0, 1.1, -20, 1_000_000_000_001])

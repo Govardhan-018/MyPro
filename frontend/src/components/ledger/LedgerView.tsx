@@ -12,12 +12,10 @@ import {
   Sparkles,
   ArrowUpRight,
   Check,
-  ChevronLeft,
   ChevronRight,
   Eye,
   EyeOff,
   Plus,
-  Search,
   Wallet,
   X,
   Users,
@@ -27,7 +25,11 @@ import {
   type LedgerInput,
   type LedgerKind,
   type LedgerRow,
-  categories,
+  ledgerCategory,
+  ledgerTitle,
+  suggestedCategory,
+  transferHint,
+  LEDGER_CATEGORIES,
   confirmed,
   formatPaise,
   isIou,
@@ -35,7 +37,6 @@ import {
   istLocal,
   ledgerDay,
   ledgerMonth,
-  monthShift,
   monthly,
   outstanding,
   paiseDecimal,
@@ -46,6 +47,7 @@ import { usePreference } from "../../lib/preferences";
 import { useSheetTabs } from "../../lib/useSheetTabs";
 import "./ledger.css";
 import "./pocket.css";
+import { Daybook } from "./Daybook";
 import { useHabitSwipe } from "../habits/useHabitSwipe";
 import {
   appendKey,
@@ -115,7 +117,7 @@ function Amount({
     </span>
   );
 }
-type SheetState = { edit?: LedgerRow; iou?: LedgerRow; kind?: LedgerKind };
+type SheetState = { edit?: LedgerRow; iou?: LedgerRow; kind?: LedgerKind; occurredDay?: string };
 type PocketPage = "dashboard" | "history" | "receivable" | "payable";
 type Notice = { text: string; undo?: () => Promise<void> };
 type LedgerFocus = LedgerReminderRoute & { token: number };
@@ -136,8 +138,6 @@ const localRow = (body: LedgerInput, id: string, user_id: string): LedgerRow => 
   created_at: nowIso(),
   updated_at: nowIso(),
 });
-const labelPerson = (r: LedgerRow) =>
-  r.person === "Unspecified merchant" ? r.category || "Uncategorized" : r.person;
 function LedgerLoading() {
   return (
     <div className="pocket-dashboard pocket-loading" role="status" aria-live="polite">
@@ -176,10 +176,11 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
     [loading, setLoading] = useState(true),
     [error, setError] = useState("");
   const [page, setPage] = useState<PocketPage>("dashboard"),
-    [historyTab, setHistoryTab] = useState<"Activity" | "Reports">("Activity");
+    [historyTab, setHistoryTab] = useState<"Daybook" | "Activity" | "Reports">("Daybook");
   const [hidden, setHidden] = usePreference("ledgerHideAmounts"),
     [lastKind, setLastKind] = usePreference("ledgerQuickKind");
   const [quick, setQuick] = useState(false),
+    [quickInitial,setQuickInitial]=useState<QuickKind|null>(null),
     [sheet, setSheet] = useState<SheetState | null>(null),
     [detailId, setDetailId] = useState<string | null>(null),
     [deleteId, setDeleteId] = useState<string | null>(null);
@@ -307,7 +308,7 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
       await api.ledger.create({ ...body, id });
       applyCreate(id, body);
       setQuick(false);
-      setLastKind(body.kind as QuickKind);
+      if (isQuickKind(body.kind)) setLastKind(body.kind);
       notify("Entry saved", undoCreated(id));
     } finally {
       end();
@@ -394,7 +395,7 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
       }
     })();
   }, [focus, loading, busy, reload]);
-  const openHistory = (tab: "Activity" | "Reports") => {
+  const openHistory = (tab: "Daybook" | "Activity" | "Reports") => {
     setHistoryTab(tab);
     setPage("history");
   };
@@ -457,7 +458,7 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
         </div>
       )}
       {loading ? (
-        <LedgerLoading />
+        page === "dashboard" ? <LedgerLoading /> : <div className="daybook-loading" role="status"><div className="daybook-loading-grid" aria-hidden="true">{Array.from({length:35},(_,i)=><i key={i} style={{"--i":i%7} as React.CSSProperties}/>)}</div><span><CalendarDays size={18}/> Loading your daybook…</span></div>
       ) : (
         <>
           {page === "dashboard" && (
@@ -528,13 +529,13 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
                 </button>
               </div>
               <div className="pocket-action-bar">
-                <button onClick={() => openHistory("Activity")} className="pocket-history-link">
+                <button onClick={() => openHistory("Daybook")} className="pocket-history-link">
                   <Clock3 size={17} /> History <ChevronRight size={14} />
                 </button>
                 <button
                   className="pocket-add"
                   aria-label="Add entry"
-                  onClick={() => setQuick(true)}
+                  onClick={() => {setQuickInitial(null);setQuick(true)}}
                   disabled={busy || !!error}
                 >
                   <Plus size={31} />
@@ -543,13 +544,9 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
             </div>
           )}
           {page === "history" && (
-            <HistoryPanel
-              rows={rows}
-              hidden={hidden}
-              initialTab={historyTab}
-              onEdit={(r) => setSheet({ edit: r })}
-              onIncome={() => setSheet({ kind: "income" })}
-            />
+            <Daybook rows={rows} hidden={hidden} initialTab={historyTab} today={today}
+              onOpen={(r)=>setDetailId(r.id)} onIou={(r)=>setDetailId(r.id)}
+              onAdd={(kind,occurredDay)=>{if(kind==="expense"&&(!occurredDay||occurredDay===today)){setQuickInitial("expense");setQuick(true)}else setSheet({kind,occurredDay})}} />
           )}
           {(page === "receivable" || page === "payable") && (
             <IouTickets
@@ -599,8 +596,9 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
       {quick && (
         <QuickEntry
           rows={rows}
-          initial={isQuickKind(lastKind) ? lastKind : "expense"}
+          initial={quickInitial ?? (isQuickKind(lastKind) ? lastKind : "expense")}
           today={dateNow}
+          hidden={hidden}
           onClose={() => setQuick(false)}
           onSave={createQuick}
         />
@@ -626,11 +624,19 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
           }}
         />
       )}
+      {member && !isIou(member) && <PocketDialog title="Entry details" onClose={()=>setDetailId(null)}>
+        <div className="daybook-receipt"><span>{LEDGER_KINDS[member.kind]}</span><strong><Amount value={member.amount_paise} hidden={hidden}/></strong><span>{ledgerTitle(member)}</span></div>
+        <div className="daybook-receipt-info">{[["Category",ledgerCategory(member)],["Date & time",dayLabel(ledgerDay(member.occurred_at))+" · "+istLocal(member.occurred_at).slice(11)],["Status",confirmed(member)?"Confirmed":"Needs review"],["Note",member.note||"None"]].map(([label,value])=><div key={label}><span>{label}</span><b>{value}</b></div>)}</div>
+        {member.kind==="transfer"&&<p className="ledger-sheet-help">Excluded from income, spending and net.</p>}
+        {member.kind==="expense"&&transferHint(ledgerTitle(member))&&<p className="ledger-sheet-help">This looks like a wallet top-up. If it moved money between your own accounts, edit the entry and select Transfer to exclude it from spending.</p>}
+        <button className="pocket-save" onClick={()=>{setDetailId(null);setSheet({edit:member})}}><Pencil size={17}/> Edit entry</button>
+        <button className="daybook-receipt-delete" onClick={()=>{setDetailId(null);setDeleteId(member.id)}}><Trash2 size={16}/> Delete entry</button>
+      </PocketDialog>}
       {deleting && (
-        <PocketDialog title="Delete IOU?" onClose={() => setDeleteId(null)} busy={busy}>
+        <PocketDialog title="Delete entry?" onClose={() => setDeleteId(null)} busy={busy}>
           <div className="pocket-delete-confirm">
             <p>
-              Delete {deleting.person}’s entry? Linked repayments must be removed or unlinked first.
+              Delete {ledgerTitle(deleting)}? {isIou(deleting)?"Linked repayments must be removed first.":"Totals will be recalculated."}
             </p>
             <button
               className="ledger-save"
@@ -654,187 +660,11 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
         <EntrySheet
           key={sheet.edit?.id ?? sheet.kind ?? "edit"}
           state={sheet}
+          hidden={hidden}
           rows={rows}
           onClose={() => setSheet(null)}
           onSaved={advancedSaved}
         />
-      )}
-    </div>
-  );
-}
-function HistoryPanel({
-  rows,
-  hidden,
-  initialTab,
-  onEdit,
-  onIncome,
-}: {
-  rows: LedgerRow[];
-  hidden: boolean;
-  initialTab: "Activity" | "Reports";
-  onEdit: (r: LedgerRow) => void;
-  onIncome: () => void;
-}) {
-  const [month, setMonth] = useState(() => ledgerMonth(new Date())),
-    [tab, setTab] = useState(initialTab),
-    [query, setQuery] = useState(""),
-    [filter, setFilter] = useState("all"),
-    [scope, setScope] = useState("month");
-  const totals = monthly(rows, month);
-  const visible = rows.filter(
-    (r) =>
-      (scope === "all" || ledgerMonth(r.occurred_at) === month) &&
-      (filter === "all" ||
-        (filter === "ious" && isIou(r)) ||
-        (filter === "repayments" && isRepayment(r)) ||
-        (filter === "review" && r.status === "needs_review") ||
-        r.kind === filter) &&
-      [r.person, r.category, r.note, LEDGER_KINDS[r.kind], r.reference_id]
-        .join(" ")
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-  );
-  return (
-    <div className="pocket-history">
-      <section className="ledger-card ledger-net">
-        <div className="ledger-month">
-          <button
-            className="ledger-icon"
-            aria-label="Previous month"
-            onClick={() => setMonth(monthShift(month, -1))}
-          >
-            <ChevronLeft size={18} />
-          </button>
-          <span>{monthLabel(month)}</span>
-          <button
-            className="ledger-icon"
-            aria-label="Next month"
-            onClick={() => setMonth(monthShift(month, 1))}
-          >
-            <ChevronRight size={18} />
-          </button>
-        </div>
-        <div className="ledger-net-label">Monthly net</div>
-        <strong className="ledger-hero">
-          <Amount value={totals.net} hidden={hidden} animate />
-        </strong>
-        <div className="ledger-flow">
-          <div>
-            <span className="ledger-in">In</span>
-            <strong>
-              <Amount value={totals.income} hidden={hidden} />
-            </strong>
-          </div>
-          <div>
-            <span className="ledger-out">Out</span>
-            <strong>
-              <Amount value={totals.expense} hidden={hidden} />
-            </strong>
-          </div>
-        </div>
-      </section>
-      <nav className="ledger-tabs" data-tab={tab} aria-label="History sections">
-        {(["Activity", "Reports"] as const).map((t) => (
-          <button
-            key={t}
-            className={tab === t ? "active" : ""}
-            aria-current={tab === t ? "page" : undefined}
-            onClick={() => setTab(t)}
-          >
-            {t}
-          </button>
-        ))}
-      </nav>
-      {tab === "Reports" ? (
-        <Reports rows={rows} month={month} hidden={hidden} />
-      ) : (
-        <>
-          <div className="ledger-search">
-            <label>
-              <Search size={17} />
-              <input
-                aria-label="Search activity"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search history"
-              />
-            </label>
-            <select
-              aria-label="Filter entries"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            >
-              <option value="all">All</option>
-              <option value="income">Money in</option>
-              <option value="expense">Spent</option>
-              <option value="ious">IOUs</option>
-              <option value="repayments">Repayments</option>
-              <option value="review">Needs review</option>
-            </select>
-            <select
-              aria-label="Activity period"
-              value={scope}
-              onChange={(e) => setScope(e.target.value)}
-            >
-              <option value="month">Month</option>
-              <option value="all">All time</option>
-            </select>
-          </div>
-          <button className="pocket-income" onClick={onIncome}>
-            <ArrowDownLeft size={16} /> Record money in
-          </button>
-          <section className="ledger-card ledger-list">
-            {!visible.length ? (
-              <div className="ledger-empty">
-                <Wallet size={25} />
-                <h2>No matching entries</h2>
-              </div>
-            ) : (
-              visible.map((r, i) => (
-                <div key={r.id} className="ledger-activity-entry" style={{
-                  "--entry-delay": `${Math.min(i, 5) * 30}ms`,
-                } as React.CSSProperties}>
-                  {(!i || ledgerDay(visible[i - 1].occurred_at) !== ledgerDay(r.occurred_at)) && (
-                    <div className="ledger-date">{dayLabel(ledgerDay(r.occurred_at))}</div>
-                  )}
-                  <button className="ledger-row" onClick={() => onEdit(r)}>
-                    <span
-                      className={
-                        "ledger-row-icon " +
-                        (r.kind === "income" || r.kind === "repayment_in" || r.kind === "receivable"
-                          ? "ledger-in"
-                          : "ledger-out")
-                      }
-                    >
-                      {isIou(r) ? (
-                        <Users size={18} />
-                      ) : r.kind === "income" || r.kind === "repayment_in" ? (
-                        <ArrowDownLeft size={18} />
-                      ) : (
-                        <ArrowUpRight size={18} />
-                      )}
-                    </span>
-                    <span className="ledger-row-main">
-                      <strong>{labelPerson(r)}</strong>
-                      <small>
-                        {LEDGER_KINDS[r.kind]}
-                        {r.category ? " · " + r.category : ""} · {istLocal(r.occurred_at).slice(11)}
-                        {r.status === "needs_review" ? " · Needs review" : ""}
-                      </small>
-                      {r.note && <small>{r.note}</small>}
-                    </span>
-                    <span className="ledger-row-value">
-                      <Amount value={r.amount_paise} hidden={hidden} />
-                      {isIou(r) && confirmed(r) && (
-                        <small>{outstanding(r, rows) === 0n ? "Settled" : "Outstanding"}</small>
-                      )}
-                    </span>
-                  </button>
-                </div>
-              ))
-            )}
-          </section>
-        </>
       )}
     </div>
   );
@@ -925,18 +755,21 @@ function QuickEntry({
   rows,
   initial,
   today,
+  hidden,
   onClose,
   onSave,
 }: {
   rows: LedgerRow[];
   initial: QuickKind;
   today: Date;
+  hidden: boolean;
   onClose: () => void;
   onSave: (id: string, body: LedgerInput) => Promise<void>;
 }) {
   const [kind, setKind] = useState(initial),
     [amount, setAmount] = useState(""),
     [choice, setChoice] = useState(""),
+    [transfer, setTransfer] = useState(false),
     [due, setDue] = useState<string | null>(null),
     [pick, setPick] = useState(false),
     [err, setErr] = useState(""),
@@ -952,6 +785,7 @@ function QuickEntry({
     if (k !== kind) {
       setKind(k);
       setChoice("");
+      setTransfer(false);
       setDue(null);
       setPick(false);
       setErr("");
@@ -968,6 +802,7 @@ function QuickEntry({
         choice,
         due,
         occurred.current ?? (occurred.current = nowIso()),
+        rows, transfer,
       );
       locked.current = true;
       setBusy(true);
@@ -1019,11 +854,11 @@ function QuickEntry({
                 inert={!active} aria-hidden={!active}>
                   <div className="pocket-entry-amount" aria-label="Amount in rupees">
                     <span>₹</span>
-                    <output>{pretty}</output>
+                    <output>{hidden ? "••••" : pretty}</output>
                     <i />
                   </div>
                   <label className="pocket-field-label" htmlFor={`quick-choice-${panelKind}`}>
-                    {panelKind === "expense" ? "Category" : "Person"}
+                    {panelKind === "expense" ? "Item or category" : "Person"}
                   </label>
                   {choices.length > 0 && (
                     <div className="pocket-chips">
@@ -1033,7 +868,7 @@ function QuickEntry({
                           className={(active && choice === c) ? "chosen" : ""}
                           aria-pressed={(active && choice === c)}
                           key={c}
-                          onClick={() => setChoice(c)}
+                          onClick={() => {setChoice(c);setTransfer(false)}}
                         >
                           {(active && choice === c) && <Check size={13} />} {c}
                         </button>
@@ -1047,11 +882,12 @@ function QuickEntry({
                       ref={active ? input : undefined}
                       maxLength={panelKind === "expense" ? 100 : 200}
                       value={active ? choice : ""}
-                      onChange={(e) => setChoice(e.target.value)}
-                      placeholder={panelKind === "expense" ? "New category" : "Type a name"}
+                      onChange={(e) => {setChoice(e.target.value);setTransfer(false)}}
+                      placeholder={panelKind === "expense" ? "Type item name" : "Type a name"}
                       autoComplete="off"
                     />
                   </div>
+                  {active && panelKind === "expense" && choice.trim() && <div className="pocket-field-label">{transfer ? "Transfer · excluded from spending" : `Category · ${suggestedCategory(choice,rows)}`}{transferHint(choice)&&<button type="button" className="daybook-link" onClick={()=>setTransfer(v=>!v)}>{transfer?"Record as expense":"Use transfer instead"}</button>}</div>}
                   {panelKind !== "expense" && (
                     <div className="pocket-due">
                       <div className="pocket-field-label">
@@ -1400,6 +1236,7 @@ function IouDetail({
           <input
             className="pocket-payment-input"
             id="payment-amount"
+            type={hidden?"password":"text"}
             inputMode="decimal"
             autoFocus
             value={amount}
@@ -1460,145 +1297,16 @@ function IouDetail({
   );
 }
 
-function Reports({ rows, month, hidden }: { rows: LedgerRow[]; month: string; hidden: boolean }) {
-  const [kind, setKind] = useState<"income" | "expense">("expense");
-  const data = Array.from({ length: 6 }, (_, i) => {
-    const m = monthShift(month, i - 5);
-    return { month: m, ...monthly(rows, m) };
-  });
-  const peak = data.reduce(
-    (n, x) =>
-      x.income > n ? (x.income > x.expense ? x.income : x.expense) : x.expense > n ? x.expense : n,
-    1n,
-  );
-  const cats = categories(rows, month, kind),
-    total = cats.reduce((n, x) => n + x.amount, 0n);
-  let stop = 0;
-  const palette = [
-    "var(--ledger-c1)",
-    "var(--ledger-c2)",
-    "var(--ledger-c3)",
-    "var(--ledger-c4)",
-    "var(--ledger-c5)",
-  ];
-  const gradient = cats
-    .map((x, i) => {
-      const start = stop;
-      stop = i === cats.length - 1 ? 100 : stop + ratio(x.amount, total);
-      return palette[i % palette.length] + " " + start + "% " + stop + "%";
-    })
-    .join(", ");
-  return (
-    <div className="ledger-reports">
-      <section className="ledger-card ledger-report">
-        <h2>Monthly flow</h2>
-        <div className="ledger-legend">
-          <span className="ledger-in">
-            <i /> Money in
-          </span>
-          <span className="ledger-out">
-            <i /> Money out
-          </span>
-        </div>
-        {hidden ? (
-          <div className="ledger-empty">Amounts and chart hidden</div>
-        ) : (
-          <>
-            <div className="ledger-bars" key={month}>
-              {data.map((x) => (
-                <div className="ledger-bar-group" key={x.month}>
-                  <div
-                    className="ledger-bar-pair"
-                    aria-label={
-                      monthLabel(x.month) +
-                      ": In " +
-                      formatPaise(x.income) +
-                      ", Out " +
-                      formatPaise(x.expense)
-                    }
-                  >
-                    <div
-                      className="ledger-bar in"
-                      style={{ height: ratio(x.income, peak) + "%" }}
-                    />
-                    <div
-                      className="ledger-bar out"
-                      style={{ height: ratio(x.expense, peak) + "%" }}
-                    />
-                  </div>
-                  <small>{monthLabel(x.month).slice(0, 3)}</small>
-                </div>
-              ))}
-            </div>
-            <div className="ledger-chart-values">
-              {data.map((x) => (
-                <div key={x.month}>
-                  <span>{monthLabel(x.month).slice(0, 3)}</span>
-                  <small className="ledger-in">{formatPaise(x.income)}</small>
-                  <small className="ledger-out">{formatPaise(x.expense)}</small>
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-      </section>
-      <section className="ledger-card ledger-report">
-        <div className="ledger-report-head">
-          <h2>Categories</h2>
-          <select
-            aria-label="Category report"
-            value={kind}
-            onChange={(e) => setKind(e.target.value as typeof kind)}
-          >
-            <option value="expense">Spending</option>
-            <option value="income">Income</option>
-          </select>
-        </div>
-        {hidden ? (
-          <div className="ledger-empty">Amounts and breakdown hidden</div>
-        ) : !cats.length ? (
-          <div className="ledger-empty">
-            No {kind === "expense" ? "spending" : "income"} in {monthLabel(month)}.
-          </div>
-        ) : (
-          <>
-            <div
-              className="ledger-donut"
-              key={month + kind}
-              style={{ background: "conic-gradient(" + gradient + ")" }}
-            >
-              <div>
-                <small>Total</small>
-                <strong>{formatPaise(total)}</strong>
-              </div>
-            </div>
-            <div className="ledger-categories">
-              {cats.map((c, i) => (
-                <div key={c.label}>
-                  <i style={{ background: palette[i % palette.length] }} />
-                  <span>
-                    {c.label}
-                    <small>{ratio(c.amount, total).toFixed(1)}%</small>
-                  </span>
-                  <strong>{formatPaise(c.amount)}</strong>
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-      </section>
-    </div>
-  );
-}
-
 function EntrySheet({
   state,
   rows,
+  hidden,
   onClose,
   onSaved,
 }: {
   state: SheetState;
   rows: LedgerRow[];
+  hidden: boolean;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
@@ -1616,10 +1324,11 @@ function EntrySheet({
           : "repayment_out"
         : (state.kind ?? "expense")),
   );
-  const [person, setPerson] = useState(edit?.person ?? iou?.person ?? ""),
-    [category, setCategory] = useState(edit?.category ?? ""),
+  const [person, setPerson] = useState(edit ? ledgerTitle(edit) : iou?.person ?? ""),
+    [category, setCategory] = useState(edit ? ledgerCategory(edit) : ""),
+    [categoryEdited,setCategoryEdited]=useState(!!edit),
     [note, setNote] = useState(edit?.note ?? "");
-  const [date, setDate] = useState(edit ? istLocal(edit.occurred_at) : istLocal(new Date())),
+  const [date, setDate] = useState(edit ? istLocal(edit.occurred_at) : state.occurredDay ? state.occurredDay+"T"+istLocal(new Date()).slice(11) : istLocal(new Date())),
     [due, setDue] = useState(edit?.due_on ?? ""),
     [link, setLink] = useState(edit?.iou_id ?? iou?.id ?? "");
   const [reference, setReference] = useState(edit?.reference_id ?? ""),
@@ -1646,6 +1355,7 @@ function EntrySheet({
   const linked = options.find((r) => r.id === link);
   const changeKind = (k: LedgerKind) => {
     setKind(k);
+    if(k==="expense"){setCategory(suggestedCategory(person,rows));setCategoryEdited(false)}
     setLink("");
     setError("");
   };
@@ -1669,8 +1379,9 @@ function EntrySheet({
       const body: LedgerInput = {
         amount_paise: paise,
         kind,
-        person: repayment ? linked!.person : person.trim(),
-        category: category.trim(),
+        person: repayment ? linked!.person : edit && person.trim()===ledgerTitle(edit) ? edit.person : person.trim(),
+        category: edit?.category ?? (kind === "expense" ? person.trim() : category.trim()),
+        classification: kind === "expense" ? category.trim() || suggestedCategory(person,rows) : kind === "income" ? category.trim() || null : null,
         note: note.trim(),
         occurred_at:
           edit && date === istLocal(edit.occurred_at)
@@ -1742,6 +1453,7 @@ function EntrySheet({
             <span>₹</span>
             <input
               autoFocus
+              type={hidden?"password":"text"}
               inputMode="decimal"
               placeholder="0.00"
               value={amount}
@@ -1777,19 +1489,19 @@ function EntrySheet({
               {options.map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.person} · {r.due_on ? dayLabel(r.due_on) : "No due date"} ·{" "}
-                  {formatPaise(outstanding(r, rows))} remaining
+                  {hidden?"₹ ••••":formatPaise(outstanding(r, rows))} remaining
                 </option>
               ))}
             </select>
           </label>
         ) : (
           <label>
-            {principal ? "Person" : "Person or merchant"}
+            {principal ? "Person" : kind==="transfer"?"From → to / transfer description":"Item or merchant"}
             <input
               required
               maxLength={200}
               value={person}
-              onChange={(e) => setPerson(e.target.value)}
+              onChange={(e) => {setPerson(e.target.value);if(kind==="expense"&&!categoryEdited)setCategory(suggestedCategory(e.target.value,rows));}}
             />
           </label>
         )}
@@ -1816,27 +1528,23 @@ function EntrySheet({
             <input type="date" value={due} onChange={(e) => setDue(e.target.value)} />
           </label>
         )}
-        {!repayment && !principal && (
+        {kind==="transfer"&&<p className="ledger-sheet-help">Move money between your own accounts; this does not count as spending or income.</p>}
+        {!repayment && !principal && kind!=="transfer" && (
           <label>
             Category
             <input
               maxLength={100}
               list="ledger-category-list"
               value={category}
-              onChange={(e) => setCategory(e.target.value)}
+              onChange={(e) => {setCategory(e.target.value);setCategoryEdited(true)}}
               placeholder="e.g. Food, Salary"
             />
             <datalist id="ledger-category-list">
               {[
                 ...new Set([
-                  "Food",
-                  "Travel",
-                  "Groceries",
-                  "Shopping",
-                  "Bills",
+                  ...LEDGER_CATEGORIES,
                   "Salary",
-                  "Other",
-                  ...rows.map((r) => r.category).filter(Boolean),
+                  ...rows.map((r) => r.classification).filter((c): c is string=>!!c),
                 ]),
               ].map((c) => (
                 <option key={c} value={c} />
@@ -1878,7 +1586,7 @@ function EntrySheet({
           </p>
         )}
         <button className="ledger-save" disabled={busy} type="submit">
-          {busy ? "Saving…" : edit ? "Save changes" : "Save entry"}
+          {busy ? "Saving…" : edit ? "Save changes" : "Save entry"}{busy&&<span className="pocket-save-spinner" aria-hidden="true"/>}
         </button>
         {edit &&
           (deleting ? (

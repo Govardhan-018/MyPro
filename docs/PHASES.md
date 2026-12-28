@@ -1289,3 +1289,6 @@ RSS publisher-only downloads stored on device; separate audio and YouTube clocks
 
 - Replace the recovery lock with unrestricted corrections, independent episode title, backdated updates, recovery notes, explicit reopen and linked recurrences. Add recoverable deletion and durable trash, medication course metadata, searchable history, account-local dates and sheet/keyboard handling.
 - Migration 0044 creates and verifies a durable private backup before additive changes. Production migration/deployment and physical Android smoke check are pending; see [HEALTH_EPISODES.md](HEALTH_EPISODES.md).
+
+### Ledger Daybook (0046)
+- Implemented calendar-first history, filterable Activity, analytical Reports, Categories, receipt details and person-wise IOUs on the Ledger branch; home visuals retained. Additive transfer/classification migration with verified original-row snapshot. Production backup, migration and release remain gated; see [LEDGER.md](LEDGER.md).

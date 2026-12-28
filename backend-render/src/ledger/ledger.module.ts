@@ -21,11 +21,12 @@ import { SupabaseService } from "../common/supabase.service";
 const uuid = z.string().uuid();
 const entry = z
   .object({
-    kind: z.enum(["income", "expense", "receivable", "payable", "repayment_in", "repayment_out"]),
+    kind: z.enum(["income", "expense", "receivable", "payable", "repayment_in", "repayment_out", "transfer"]),
     amount_paise: z.number().int().min(1).max(1_000_000_000_000),
     occurred_at: z.string().datetime({ offset: true }),
     person: z.string().trim().min(1).max(200),
     category: z.string().trim().max(100).default(""),
+    classification: z.string().trim().min(1).max(100).nullable().optional(),
     note: z.string().trim().max(2000).default(""),
     due_on: z.string().date().nullable().default(null),
     iou_id: uuid.nullable().default(null),

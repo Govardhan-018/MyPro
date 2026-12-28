@@ -1,0 +1,839 @@
+/* Daybook is scoped to Ledger's inner routes. Use Pocket's existing mono/color pigments. */
+.daybook {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding-bottom: 16px;
+  --daybook-surface: var(--surface-2);
+  --daybook-ease: var(--motion-ease, cubic-bezier(0.22, 1, 0.36, 1));
+  font-family: var(--font-ui);
+}
+.daybook button {
+  min-width: 0;
+  cursor: pointer;
+  transition:
+    background-color 160ms,
+    color 160ms,
+    transform 100ms var(--daybook-ease);
+}
+.daybook button:active {
+  transform: scale(0.98);
+}
+.daybook button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.daybook-nav {
+  display: flex;
+  border-bottom: 1px solid var(--p-line);
+  gap: 0;
+  min-width: 0;
+}
+.daybook-nav button {
+  flex: 1;
+  position: relative;
+  min-height: 46px;
+  font-size: clamp(11px, 3.1vw, 14px);
+  color: var(--p-muted);
+  isolation: isolate;
+  padding: 0 2px;
+}
+.daybook-nav button[aria-pressed="true"] {
+  color: var(--p-text);
+  font-weight: 650;
+}
+.daybook-nav-active {
+  position: absolute;
+  inset: 4px 2px 5px;
+  z-index: -1;
+  background: color-mix(in srgb, var(--p-accent) 17%, transparent);
+  border-radius: 11px;
+}
+.daybook-nav-active:after {
+  content: "";
+  position: absolute;
+  bottom: -5px;
+  left: 18%;
+  right: 18%;
+  height: 2px;
+  background: var(--p-accent);
+  border-radius: 2px;
+}
+.daybook-month {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.daybook-month > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.daybook-month strong {
+  font-size: 17px;
+  letter-spacing: -0.4px;
+}
+.daybook-month button {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 13px;
+  background: var(--daybook-surface);
+  color: var(--p-text);
+  flex: none;
+}
+.daybook-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.daybook-totals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 13px 0;
+  border-block: 1px solid var(--p-line);
+}
+.daybook-totals div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.daybook-totals span,
+.daybook-muted,
+.daybook-sectionhead small,
+.daybook-entry-main small,
+.daybook-person small {
+  font-size: 12px;
+  color: var(--p-muted);
+  font-weight: 400;
+}
+.daybook-totals strong {
+  font-size: clamp(12px, 4.1vw, 19px);
+  line-height: 1.3;
+  letter-spacing: -0.55px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.daybook .income {
+  color: var(--p-get);
+}
+.daybook .expense {
+  color: var(--p-give);
+}
+.daybook-calendar,
+.daybook-analytics {
+  border: 1px solid var(--p-line);
+  background: var(--surface-1);
+  border-radius: 22px;
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.daybook-sectionhead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.daybook-sectionhead > div {
+  min-width: 0;
+}
+.daybook-sectionhead h2 {
+  font: 650 16px/1.3 var(--font-heading);
+  margin: 0;
+  letter-spacing: -0.3px;
+}
+.daybook-sectionhead > svg {
+  color: var(--p-muted);
+  flex: none;
+}
+.daybook-weekdays,
+.daybook-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+.daybook-weekdays span {
+  text-align: center;
+  font: 500 11px var(--font-mono);
+  color: var(--p-muted);
+  padding: 3px 0;
+}
+.daybook-calendar-grid button {
+  aspect-ratio: 1.08;
+  min-height: 38px;
+  position: relative;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  font: 500 13px var(--font-mono);
+  background: color-mix(in srgb, var(--p-accent) calc(var(--heat)*100%), var(--surface-2));
+  border: 1px solid transparent;
+}
+.daybook-calendar-grid button.today {
+  border-color: color-mix(in srgb, var(--p-accent) 47%, transparent);
+}
+.daybook-calendar-grid button[aria-pressed="true"] {
+  border-color: var(--p-accent);
+  box-shadow: inset 0 0 0 1px var(--p-accent);
+  color: var(--p-text);
+}
+.daybook-calendar-grid button[aria-pressed="true"]:after {
+  content: "";
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  top: 4px;
+  right: 4px;
+  border-radius: 50%;
+  background: var(--p-accent);
+}
+.daybook-income-dot,
+.daybook-income-label i {
+  background: var(--p-get);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.daybook-income-dot {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.daybook-calendar-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--p-muted);
+}
+.daybook-heat-legend {
+  display: flex;
+  gap: 3px;
+}
+.daybook-heat-legend i {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--surface-2);
+}
+.daybook-heat-legend i:nth-child(2) {
+  background: color-mix(in srgb, var(--p-accent) 25%, var(--surface-2));
+}
+.daybook-heat-legend i:nth-child(3) {
+  background: color-mix(in srgb, var(--p-accent) 48%, var(--surface-2));
+}
+.daybook-heat-legend i:nth-child(4) {
+  background: color-mix(in srgb, var(--p-accent) 78%, var(--surface-2));
+}
+.daybook-income-label {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.daybook-daygroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.daybook-dayheading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--p-muted);
+  padding: 0 0 8px;
+  flex-wrap: wrap;
+}
+.daybook-dayheading strong {
+  font: 500 12px var(--font-mono);
+  color: var(--p-text);
+}
+.daybook-entry,
+.daybook-category-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 64px;
+  padding: 8px 0;
+  text-align: left;
+  border-bottom: 1px solid color-mix(in srgb, var(--p-line) 75%, transparent);
+  width: 100%;
+}
+.daybook-entry-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--p-accent) 13%, transparent);
+  color: var(--p-accent);
+}
+.daybook-entry-icon.income {
+  background: color-mix(in srgb, var(--p-get) 17%, transparent);
+  color: var(--p-get);
+}
+.daybook-entry-icon.expense {
+  background: color-mix(in srgb, var(--p-give) 17%, transparent);
+  color: var(--p-give);
+}
+.daybook-entry-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.daybook-entry-main strong,
+.daybook-category-row strong {
+  font-size: 14px;
+  font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.daybook-category-row > strong {
+  flex: 1;
+}
+.daybook-money {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  max-width: 44%;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.daybook-entry > svg,
+.daybook-category-row > svg {
+  flex: none;
+  color: var(--p-muted);
+}
+.daybook-actions,
+.daybook-chips,
+.daybook-report-switch {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.daybook-actions button,
+.daybook-chips button,
+.daybook-report-switch button,
+.daybook-more {
+  min-height: 42px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--p-text);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1;
+}
+.daybook-actions button:first-child,
+.daybook-chips button[aria-pressed="true"],
+.daybook-report-switch button[aria-pressed="true"] {
+  background: var(--p-accent);
+  color: var(--p-ink);
+  font-weight: 650;
+}
+.daybook-report-switch button {
+  padding: 9px 6px;
+  white-space: nowrap;
+}
+.daybook-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 40px;
+  color: var(--p-accent);
+  font-size: 12px;
+  flex: none;
+}
+.daybook-controls {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.daybook-controls label {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  background: var(--surface-2);
+  border-radius: 13px;
+  padding: 0 10px;
+  color: var(--p-muted);
+}
+.daybook-controls input {
+  min-width: 0;
+  width: 100%;
+  height: 44px;
+  color: var(--p-text);
+  background: transparent;
+  outline: none;
+}
+.daybook-controls select,
+.daybook-date-fields input {
+  background: var(--surface-2);
+  border: 1px solid var(--p-line);
+  border-radius: 12px;
+  padding: 8px 7px;
+  min-height: 44px;
+  color: var(--p-text);
+  max-width: 44%;
+  font-size: 12px;
+}
+.daybook-range {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 15px;
+  background: var(--surface-1);
+}
+.daybook-date-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.daybook-date-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--p-muted);
+}
+.daybook-date-fields input {
+  max-width: 100%;
+  width: 100%;
+  min-width: 0;
+}
+.daybook-empty,
+.daybook-private {
+  min-height: 110px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  text-align: center;
+  padding: 20px;
+  color: var(--p-muted);
+  font-size: 13px;
+}
+.daybook-empty > span {
+  color: var(--p-accent);
+  display: grid;
+  place-items: center;
+  width: 43px;
+  height: 43px;
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--p-accent) 13%, transparent);
+}
+.daybook-empty strong {
+  color: var(--p-text);
+  font-weight: 600;
+}
+.daybook-private {
+  flex-direction: row;
+  min-height: 80px;
+}
+.daybook-ranked {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.daybook-ranked button {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  text-align: left;
+  min-height: 43px;
+}
+.daybook-ranked button > div:first-child {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.daybook-ranked button span {
+  color: var(--p-muted);
+  font-size: 12px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.daybook-track {
+  height: 8px;
+  border-radius: 8px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.daybook-track i {
+  display: block;
+  transform-origin: left;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--p-accent);
+}
+.daybook-chart-readout {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.daybook-chart-readout span {
+  font-size: 12px;
+  color: var(--p-muted);
+}
+.daybook-chart-readout strong {
+  font-size: 19px;
+  overflow-wrap: anywhere;
+}
+.daybook-pace svg {
+  width: 100%;
+  display: block;
+  margin: 10px 0 3px;
+  touch-action: pan-y;
+}
+.daybook-pace svg text {
+  fill: var(--p-muted);
+  font: 11px var(--font-mono);
+}
+.daybook-pace input {
+  width: 100%;
+  accent-color: var(--p-accent);
+  height: 28px;
+}
+.daybook-chart-legend {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--p-muted);
+}
+.daybook-chart-legend span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.daybook-chart-legend b {
+  color: var(--p-text);
+  font-weight: 500;
+}
+.daybook-chart-legend i {
+  height: 9px;
+  width: 9px;
+  border-radius: 3px;
+  background: var(--p-accent);
+}
+.daybook-chart-legend span:nth-child(2) i {
+  background: var(--p-muted);
+}
+.daybook-daily-chart {
+  display: flex;
+  gap: 2px;
+  align-items: end;
+  height: 116px;
+  border-bottom: 1px solid var(--p-line);
+  background: repeating-linear-gradient(
+    to top,
+    transparent 0,
+    transparent 37px,
+    var(--p-line) 38px,
+    transparent 39px
+  );
+}
+.daybook-daily-chart button {
+  display: flex;
+  align-items: stretch;
+  flex: 1;
+  height: 100%;
+  min-width: 0;
+}
+.daybook-daily-chart i {
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+  background: var(--p-accent);
+  transform-origin: bottom;
+}
+.daybook-chart-axis {
+  display: flex;
+  justify-content: space-between;
+  color: var(--p-muted);
+  font: 11px var(--font-mono);
+}
+.daybook-trend {
+  display: flex;
+  gap: 9px;
+  align-items: end;
+  justify-content: space-evenly;
+}
+.daybook-trend > div {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  color: var(--p-muted);
+  font-size: 10px;
+}
+.daybook-trend-pair {
+  display: flex;
+  gap: 3px;
+  align-items: stretch;
+  justify-content: center;
+  width: 100%;
+  height: 108px;
+  border-bottom: 1px solid var(--p-line);
+}
+.daybook-trend-pair i {
+  width: 25%;
+  max-width: 22px;
+  border-radius: 4px 4px 0 0;
+  background: var(--p-accent);
+  transform-origin: bottom;
+}
+.daybook-trend-pair i:nth-child(2) {
+  background: var(--p-get);
+}
+.daybook-trend-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 5px;
+  font-size: 12px;
+  border-top: 1px solid var(--p-line);
+  padding-top: 9px;
+}
+.daybook-trend-detail b {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.daybook-average {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  border-top: 1px solid var(--p-line);
+  padding-top: 12px;
+}
+.daybook-average > span {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.daybook-average small {
+  color: var(--p-muted);
+  font-size: 11px;
+}
+.daybook-average strong {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.daybook-person {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--p-line);
+  border-radius: 16px;
+  padding: 13px;
+  text-align: left;
+  background: var(--surface-1);
+}
+.daybook-person > div:first-child {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.daybook-person > div:nth-child(2) {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-width: 55%;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.daybook-person b {
+  font-weight: 600;
+}
+.daybook-person > svg {
+  flex: none;
+  color: var(--p-muted);
+}
+.daybook-receipt {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  padding: 16px;
+  border-radius: 22px;
+  background: linear-gradient(135deg, var(--p-hero), var(--p-hero-end));
+  color: var(--p-ink);
+}
+.daybook-receipt strong {
+  font-size: clamp(25px, 8vw, 38px);
+  line-height: 1.1;
+  letter-spacing: -1.1px;
+  overflow-wrap: anywhere;
+}
+.daybook-receipt > span:last-child {
+  border-top: 1px dashed #231a3a55;
+  padding-top: 10px;
+  font-size: 13px;
+}
+.daybook-receipt-info > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--p-line);
+  font-size: 13px;
+}
+.daybook-receipt-info > div span:first-child {
+  color: var(--p-muted);
+  flex: none;
+}
+.daybook-receipt-info > div b {
+  text-align: right;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.daybook-receipt-delete {
+  align-self: center;
+  color: var(--p-give);
+  padding: 12px;
+}
+.daybook-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 15px;
+  color: var(--p-muted);
+}
+.daybook-loading-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 5px;
+}
+.daybook-loading-grid i {
+  aspect-ratio: 1.1;
+  border-radius: 10px;
+  background: var(--surface-2);
+  position: relative;
+  overflow: hidden;
+}
+.daybook-loading-grid i:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--p-accent) 22%, transparent),
+    transparent
+  );
+  transform: translateX(-110%);
+  animation: daybook-load-scan 1.5s var(--daybook-ease) infinite;
+  animation-delay: calc(var(--i)*45ms);
+}
+@keyframes daybook-load-scan {
+  0% {
+    transform: translateX(-110%);
+  }
+  65%,
+  100% {
+    transform: translateX(110%);
+  }
+}
+.daybook-loading > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: center;
+  font-size: 13px;
+}
+@media (max-width: 360px) {
+  .daybook-calendar,
+  .daybook-analytics {
+    padding: 11px;
+  }
+  .daybook-calendar-grid {
+    gap: 3px;
+  }
+  .daybook-calendar-grid button {
+    min-height: 34px;
+  }
+  .daybook-entry {
+    gap: 7px;
+  }
+  .daybook-entry-icon {
+    width: 34px;
+    height: 34px;
+  }
+  .daybook-totals strong {
+    font-size: 13px;
+  }
+  .daybook-nav button {
+    font-size: 11px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .daybook button {
+    transition: none;
+  }
+  .daybook-loading-grid i:after {
+    animation: none;
+    transform: none;
+    opacity: 0.2;
+  }
+}
+.daybook-totals {
+  view-transition-name: pocket-ledger-hero;
+}
+@media (prefers-reduced-motion: reduce) {
+  .daybook-totals {
+    view-transition-name: none;
+  }
+}
+
+.daybook-calendar-grid button,
+.daybook-calendar-grid button[aria-pressed="true"] {
+  color: var(--day-ink, var(--p-text));
+}
+@media (max-width: 850px) {
+  .daybook {
+    padding-bottom: calc(var(--mobile-nav-height, 70px) + 18px + env(safe-area-inset-bottom, 0px));
+  }
+  .daybook button,
+  .daybook input,
+  .daybook select {
+    scroll-margin-bottom: calc(var(--mobile-nav-height, 70px) + 18px);
+  }
+  .view-scroll:has(.daybook) {
+    scroll-padding-bottom: calc(var(--mobile-nav-height, 70px) + 18px);
+  }
+}
