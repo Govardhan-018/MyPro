@@ -45,6 +45,13 @@ export type NotificationView = (typeof NOTIFICATION_VIEWS)[number];
 export function hashFromDeeplink(deeplink: string | null | undefined): string {
   if (!deeplink) return '';
   const seg = deeplink.replace(/^[#/]+/, '').split(/[?#]/)[0];
+  if (seg === 'calendar') {
+    const params = new URLSearchParams(deeplink.split('?')[1] ?? '');
+    const event = params.get('event'), at = params.get('at');
+    if (event && UUID_RE.test(event) && at && Number.isFinite(Date.parse(at))) {
+      return 'calendar?' + new URLSearchParams({event,at}).toString();
+    }
+  }
   if (seg === '' || seg === 'today' || seg === 'home') return '';
   return (NOTIFICATION_VIEWS as readonly string[]).includes(seg) ? seg : '';
 }

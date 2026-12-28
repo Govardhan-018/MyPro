@@ -3,6 +3,7 @@ import {
   Body, Controller, Delete, Get, Injectable, Module, Param, Patch, Post, Query, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { DateTime, IANAZone } from 'luxon';
 import { patchOf } from '../common/zod-patch';
 import { SupabaseService } from '../common/supabase.service';
 import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
@@ -15,15 +16,19 @@ const reminder = z.object({
 
 const createEvent = z.object({
   title: z.string().min(1).max(300),
-  description: z.string().max(5000).optional(),
+  description: z.string().max(5000).nullable().optional(),
   starts_at: z.string().datetime(),
-  ends_at: z.string().datetime().optional(),
+  ends_at: z.string().datetime().nullable().optional(),
   all_day: z.boolean().default(false),
-  location: z.string().max(300).optional(),
+  location: z.string().max(300).nullable().optional(),
   /** Appointment or nudge — one store for both (migration 0025). */
   kind: z.enum(['event', 'reminder']).optional(),
   category_id: z.string().uuid().optional(),
   reminders: z.array(reminder).max(10).optional(),
+  reminder_offset_minutes: z.number().int().min(0).max(2_147_483_647).nullable().optional(),
+  reminder_at: z.string().datetime({ offset: true }).nullable().optional(),
+  reminder_timezone: z.string().refine(IANAZone.isValidZone, 'Choose a valid timezone').optional(),
+  recurrence: z.enum(['once','daily','weekly','monthly']).optional(),
 });
 const patchEvent = patchOf(createEvent);
 
@@ -70,6 +75,33 @@ export function isEventEditable(
   return now < start + grace;
 }
 
+type CalendarSeriesRow = { id: string; starts_at: string; ends_at?: string | null; all_day?: boolean | null; recurrence?: string; reminder_timezone?: string | null; completed_at?: string | null; [key: string]: unknown };
+
+/** Series views are projections; the database stores one series and its alert. */
+export function expandCalendarSeries(row: CalendarSeriesRow, from?: string, to?: string): CalendarSeriesRow[] {
+  if (!row.recurrence || row.recurrence === 'once' || !from || !to) return [row];
+  const zone = row.all_day ? 'UTC' : row.reminder_timezone || 'Asia/Kolkata';
+  const base = DateTime.fromISO(row.starts_at, {zone});
+  const first = DateTime.fromISO(from, {zone});
+  const last = DateTime.fromISO(to, {zone});
+  if (!base.isValid || !first.isValid || !last.isValid) return [];
+  const duration = row.ends_at ? Date.parse(row.ends_at) - base.toMillis() : null;
+  let day = first.startOf('day') < base.startOf('day') ? base.startOf('day') : first.startOf('day');
+  const out: CalendarSeriesRow[] = [];
+  while (day <= last && out.length < 400) {
+    const at = day.set({ hour: base.hour, minute: base.minute, second: base.second, millisecond: base.millisecond });
+    if (at >= base && at >= first && at <= last && (row.recurrence === 'daily' ||
+        (row.recurrence === 'weekly' && day.weekday === base.weekday) ||
+        (row.recurrence === 'monthly' && day.day === base.day))) {
+      const start = at.toUTC().toISO()!;
+      out.push({...row, id: `${row.id}:${start}`, series_id: row.id, starts_at: start,
+        ends_at: duration === null ? null : new Date(at.toMillis()+duration).toISOString(), completed_at: null});
+    }
+    day = day.plus({days:1});
+  }
+  return out;
+}
+
 @Injectable()
 export class CalendarService {
   constructor(private readonly supabase: SupabaseService) {}
@@ -77,9 +109,21 @@ export class CalendarService {
   async list(user: AuthUser, from?: string, to?: string) {
     const db = this.supabase.forUser(user.token);
     let q = db.from('calendar_events').select(SELECT).order('starts_at');
-    if (from) q = q.gte('starts_at', from);
+    if (from) from = z.string().datetime({offset:true}).parse(from);
+    if (to) to = z.string().datetime({offset:true}).parse(to);
+    // Repeating series can begin before the requested month.
+    if (from) q = q.or(`starts_at.gte.${from},recurrence.neq.once`);
     if (to) q = q.lte('starts_at', to);
-    return many(await q);
+    const result = await q;
+    // Old deployments can still list legacy events while migration rolls out.
+    if (result.error && /recurrence/.test(result.error.message)) {
+      let legacy = db.from('calendar_events').select(SELECT).order('starts_at');
+      if (from) legacy = legacy.gte('starts_at', from);
+      if (to) legacy = legacy.lte('starts_at', to);
+      return many(await legacy);
+    }
+    const rows = many(result) as unknown as CalendarSeriesRow[];
+    return rows.flatMap(row => expandCalendarSeries(row, from, to));
   }
 
   async get(user: AuthUser, id: string) {
@@ -99,7 +143,7 @@ export class CalendarService {
       res = await insert(legacy);
     }
     const created = one(res) as { id: string };
-    await this.replaceReminders(user, created.id, reminders);
+    if (reminders) await this.replaceReminders(user, created.id, reminders);
     return this.get(user, created.id);
   }
 
@@ -112,8 +156,9 @@ export class CalendarService {
     const existing = (await this.get(user, id)) as {
       starts_at: string;
       all_day: boolean | null;
+      recurrence?: string;
     } | null;
-    if (existing && !isEventEditable(existing)) {
+    if (existing && existing.recurrence !== "daily" && existing.recurrence !== "weekly" && existing.recurrence !== "monthly" && !isEventEditable(existing)) {
       throw new BadRequestException(
         'This event has already started and can no longer be edited. You can mark it done or delete it.',
       );
@@ -182,7 +227,7 @@ export class CalendarService {
 
   private async replaceReminders(user: AuthUser, eventId: string, list?: z.infer<typeof reminder>[]) {
     const db = this.supabase.forUser(user.token);
-    await db.from('event_reminders').delete().eq('calendar_event_id', eventId);
+    none(await db.from('event_reminders').delete().eq('calendar_event_id', eventId));
     if (!list?.length) return;
     none(
       await db

@@ -188,6 +188,20 @@ export class PushService {
     try {
       let display: {title:string;body:string;data:Record<string,string>}|undefined;
       let showNativeAmount=false;
+      // A claimed calendar job may have been superseded or deleted.
+      const calendarCurrent = async () => {
+        if (p.kind !== 'calendar_reminder') return true;
+        const current = await db.from('calendar_events').select('reminder_revision').eq('user_id',j.user_id).eq('id',p.data?.calendar_event_id ?? '').maybeSingle();
+        if (current.error) throw new Error(current.error.message);
+        return current.data?.reminder_revision === p.data?.calendar_revision;
+      };
+      if (p.kind === 'calendar_reminder') {
+        try {
+          if (!await calendarCurrent()) return finish('suppressed','Calendar reminder changed or deleted');
+        } catch {
+          return j.attempts < 3 ? finish('scheduled','Could not verify calendar reminder',{next_attempt_at:new Date(Date.now()+60_000).toISOString()}) : finish('failed','Could not verify calendar reminder');
+        }
+      }
       // For habit nudges, a completion after enqueue makes them obsolete.
       if(p.kind==='habit_nudge'&&p.data?.habit_id&&p.data.date){
         const [h,l,profile]=await Promise.all([
@@ -250,6 +264,9 @@ export class PushService {
         outbound.data={...outbound.data,ledger_snooze_token:signLedgerSnooze(j.id,Date.parse(j.due_at)+24*3600_000,actionSecret),ledger_snooze_url:base.replace(/\/$/,'').replace(/\/api\/v1$/,'')+'/api/v1/internal/habit-action/ledger-snooze'};
       }
       const devices=await this.devicesFor(j.user_id);
+      // Recheck immediately before fan-out as well, since recording the
+      // notification/device lookup may have overlapped with a calendar edit.
+      if (p.kind === 'calendar_reminder' && !await calendarCurrent()) return finish('suppressed','Calendar reminder changed or deleted');
       if(!devices.length){
         if(!j.automatic&&j.attempts<3)return finish('scheduled','No enabled registered device; retrying',{next_attempt_at:new Date(Date.now()+120_000).toISOString()});
         return finish('failed','No enabled registered device; recorded in app only');

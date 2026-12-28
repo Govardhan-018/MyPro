@@ -80,6 +80,7 @@ function fakeDb(tables: Record<string, Row[]>) {
   const rpc = async (name:string,p:Row) => {
     const schedules = tables.assistant_schedules??[];
     const runs = tables.schedule_runs??(tables.schedule_runs=[]);
+    if(name==='refresh_calendar_reminders')return {data:null,error:null};
     if(name==='claim_schedule_run_v2'){
       const s=schedules.find(r=>r.id===p.p_id && r.enabled && r.revision===p.p_revision && r.next_run_at===p.p_due);
       if(!s || runs.some(r=>r.schedule_id===s.id&&r.status==='running')) return {data:null,error:null};

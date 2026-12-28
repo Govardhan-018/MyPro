@@ -75,6 +75,13 @@ describe('notificationHash (tap → the right place)', () => {
 });
 
 describe('hashFromDeeplink (server push paths → router hash)', () => {
+  it('keeps a valid calendar event and occurrence timestamp from a server push', () => {
+    const hash=hashFromDeeplink('/calendar?event=00000000-0000-4000-8000-000000000001&at=2026-12-29T12:00:00Z');
+    expect(hash).toContain('calendar?event=00000000-0000-4000-8000-000000000001');
+    expect(new URLSearchParams(hash.split('?')[1]).get('at')).toBe('2026-12-29T12:00:00Z');
+    expect(hashFromDeeplink('/calendar?event=not-a-uuid&at=bad')).toBe('calendar');
+  });
+
   it('maps a known path, stripping the leading slash', () => {
     expect(hashFromDeeplink('/assistant')).toBe('assistant');
     expect(hashFromDeeplink('calendar')).toBe('calendar');

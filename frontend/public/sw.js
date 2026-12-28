@@ -257,7 +257,7 @@ self.addEventListener('notificationclick', (event) => {
           return;
         }
       }
-      await self.clients.openWindow((ledgerAction || deeplink.startsWith("/habits?")) ? `/#${deeplink.slice(1)}` : deeplink);
+      await self.clients.openWindow((ledgerAction || (deeplink.startsWith("/habits?") || deeplink.startsWith("/calendar?"))) ? `/#${deeplink.slice(1)}` : deeplink);
     })(),
   );
 });

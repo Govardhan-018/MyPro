@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from './api';
 import { isApiConfigured } from './env';
 import { requestShellRearm } from './shell';
+import { choiceError, eventAnchor, type ReminderChoice, type CalendarRecurrence } from './calendarReminder';
 
 /** One store, two kinds: an appointment, or a nudge at a moment (0025). */
 export type CalKind = 'event' | 'reminder';
@@ -28,6 +29,9 @@ export interface CalEvent {
   note?: string;
   /** The chosen "Remind before", in minutes; null/undefined = the default. */
   leadMinutes?: number | null;
+  reminderChoice?: ReminderChoice;
+  recurrence?: CalendarRecurrence;
+  seriesId?: string;
   /** Where the row lives. Defaults to 'calendar'. */
   source?: 'calendar' | 'schedule';
   /** The Schedules row id, for `source: 'schedule'`. */
@@ -76,7 +80,12 @@ export function leadLabel(minutes: number, allDay = false): string {
  * anchored to 09:00 local on its date (render's `calendarReminderMoments`
  * does the same for the phone's clock — change one, change both).
  */
-export function remindAt(ev: Pick<CalEvent, 'startsAt' | 'allDay' | 'leadMinutes' | 'kind'>): Date | null {
+export function remindAt(ev: Pick<CalEvent, 'startsAt' | 'allDay' | 'leadMinutes' | 'kind' | 'reminderChoice'>): Date | null {
+  if (ev.reminderChoice?.mode === 'exact') return new Date(ev.reminderChoice.at);
+  if (ev.reminderChoice?.mode === 'offset') {
+    const anchor = ev.allDay ? eventAnchor(ev.startsAt.slice(0,10), '09:00', true)?.getTime() : Date.parse(ev.startsAt);
+    return anchor != null && Number.isFinite(anchor) ? new Date(anchor - ev.reminderChoice.minutes * 60_000) : null;
+  }
   const lead = effectiveLead(ev);
   if (ev.allDay) {
     const [y, m, d] = ev.startsAt.slice(0, 10).split('-').map(Number);
@@ -116,7 +125,7 @@ export function eventActionState(ev: CalEvent, now: number = Date.now()): EventA
   const windowMs = ev.allDay ? DONE_WINDOW_ALL_DAY_MS : DONE_WINDOW_MS;
   const editable = now < start + (ev.allDay ? DONE_WINDOW_ALL_DAY_MS : 0);
   const started = now >= start;
-  const canComplete = started && now <= start + windowMs;
+  const canComplete = !ev.seriesId && started && now <= start + windowMs;
   return {
     editable,
     canComplete,
@@ -163,6 +172,9 @@ export interface NewEventInput {
   note?: string;
   /** "Remind before", minutes. Undefined leaves the server's default. */
   leadMinutes?: number;
+  reminderChoice?: ReminderChoice;
+  recurrence?: CalendarRecurrence;
+  preserveSeriesAnchor?: boolean;
 }
 
 const TONES = ['lavender', 'mint', 'blue', 'peach', 'cyan', 'coral'];
@@ -234,7 +246,11 @@ export function rowToEvent(row: Record<string, unknown>): CalEvent {
     completedAt: str(row.completed_at),
     kind,
     note: str(row.description),
-    leadMinutes: lead,
+    leadMinutes: typeof row.reminder_offset_minutes === 'number' ? row.reminder_offset_minutes : lead,
+    reminderChoice: typeof row.reminder_at === 'string' ? { mode: 'exact', at: row.reminder_at } :
+      typeof row.reminder_offset_minutes === 'number' ? { mode: 'offset', minutes: row.reminder_offset_minutes } : undefined,
+    recurrence: row.recurrence === 'daily' || row.recurrence === 'weekly' || row.recurrence === 'monthly' ? row.recurrence : undefined,
+    seriesId: str(row.series_id),
     source: 'calendar',
   };
 }
@@ -279,7 +295,7 @@ export function eventBody(input: NewEventInput): Record<string, unknown> {
   }
   const starts_at = combine(input.date, input.startTime, input.allDay);
   if (!starts_at) throw new Error(`Pick a date for the ${noun}.`);
-  const ends_at = input.allDay || kind === 'reminder' ? undefined : combine(input.date, input.endTime);
+  const ends_at = input.allDay || kind === 'reminder' || !input.endTime ? undefined : combine(input.date, input.endTime);
   if (ends_at && new Date(ends_at) <= new Date(starts_at)) {
     throw new Error('The end time has to be after the start time.');
   }
@@ -293,7 +309,18 @@ export function eventBody(input: NewEventInput): Record<string, unknown> {
     description: kind === 'reminder' ? input.note?.trim() : undefined,
     kind,
   });
-  if (lead != null && Number.isFinite(lead) && lead >= 0) {
+  if (input.reminderChoice) {
+    const choice = input.reminderChoice;
+    // The sheet validates past times; the transactional database trigger
+    // rechecks against its own clock on changes to the reminder or start.
+    const problem = choiceError(choice, eventAnchor(input.date, input.startTime ?? '', input.allDay), -Infinity);
+    if (problem) throw new Error(problem);
+    body.reminder_offset_minutes = choice.mode === 'offset' ? choice.minutes : null;
+    body.reminder_at = choice.mode === 'exact' ? choice.at : null;
+    body.reminder_timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (input.recurrence) body.recurrence = input.recurrence;
+    if (input.recurrence && input.recurrence !== 'once' && choice.mode === 'exact') throw new Error('Choose a relative reminder for repeating events.');
+  } else if (lead != null && Number.isFinite(lead) && lead >= 0) {
     // An all-day item only moves by whole days (render collapses the rest).
     const minutes = input.allDay ? Math.floor(lead / 1440) * 1440 : Math.round(lead);
     body.reminders = [{ minutes_before: minutes, channel: 'push' }];
@@ -417,6 +444,8 @@ export function useCalendar(focus: Date): CalendarState {
             kind: input.kind ?? 'event',
             note: input.note,
             leadMinutes: input.leadMinutes ?? null,
+            reminderChoice: input.reminderChoice,
+            recurrence: input.recurrence,
           },
         ].sort(byStart),
       );
@@ -425,6 +454,7 @@ export function useCalendar(focus: Date): CalendarState {
     const row = await api.calendar.createEvent(body);
     setEvents((cur) => [...cur, rowToEvent(row as Record<string, unknown>)].sort(byStart));
     // Its reminders (1h before, at start) belong on the phone's clock now.
+    if (input.recurrence && input.recurrence !== 'once') setReloadToken(n => n + 1);
     requestShellRearm();
   };
 
@@ -449,6 +479,8 @@ export function useCalendar(focus: Date): CalendarState {
                   kind: input.kind ?? ev.kind,
                   note: input.note,
                   leadMinutes: input.leadMinutes ?? ev.leadMinutes,
+                  reminderChoice: input.reminderChoice ?? ev.reminderChoice,
+                  recurrence: input.recurrence ?? ev.recurrence,
                 }
               : ev,
           )
@@ -456,16 +488,20 @@ export function useCalendar(focus: Date): CalendarState {
       );
       return;
     }
-    const row = await api.calendar.updateEvent(id, body);
+    const series = events.find(ev => ev.id === id)?.seriesId;
+    if (series && input.preserveSeriesAnchor) { delete body.starts_at; delete body.ends_at; }
+    const row = await api.calendar.updateEvent(series ?? id, body);
     setEvents((cur) =>
-      cur.map((ev) => (ev.id === id ? rowToEvent(row as Record<string, unknown>) : ev)).sort(byStart),
+      [...cur.filter(ev => ev.id !== id && (!series || ev.seriesId !== series)), rowToEvent(row as Record<string, unknown>)].sort(byStart),
     );
+    if (series || (input.recurrence && input.recurrence !== 'once')) setReloadToken(n => n + 1);
     requestShellRearm();
   };
 
   const deleteEvent = async (id: string) => {
-    if (configured) await api.calendar.deleteEvent(id);
-    setEvents((cur) => cur.filter((ev) => ev.id !== id));
+    const series = events.find(ev => ev.id === id)?.seriesId;
+    if (configured) await api.calendar.deleteEvent(series ?? id);
+    setEvents((cur) => cur.filter((ev) => ev.id !== id && (!series || ev.seriesId !== series)));
     // A deleted event's reminders must not fire.
     if (configured) requestShellRearm();
   };
