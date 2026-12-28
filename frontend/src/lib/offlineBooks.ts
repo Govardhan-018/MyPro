@@ -73,29 +73,32 @@ function ensureLoaded(): Promise<void> {
 
 /* ---- download ---- */
 
-async function fromCloud(itemId: string): Promise<PdfTextDoc | null> {
-  if (!isApiConfigured) return null;
-  try {
-    const doc = await createPdfTextRemote(api.pdfText, itemId).load();
-    return doc && isPdfTextDoc(doc) && isComplete(doc) && (!doc.ocr || doc.scanned !== undefined) ? doc : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Extract every page from the PDF on this device, reporting progress. */
-function extractHere(item: LibraryItem, key: string, onPercent: (p: number) => void): Promise<PdfTextDoc> {
+function extractHere(item: LibraryItem, key: string, onProgress: (p: number, step: string) => void): Promise<PdfTextDoc> {
   return new Promise<PdfTextDoc>((resolve, reject) => {
     let settled = false;
+    let timer: ReturnType<typeof setTimeout>;
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       source.dispose();
       fn();
     };
     const check = () => {
+      if (settled) return;
+      clearTimeout(timer);
       const doc = source.doc();
-      if (source.pageCount) onPercent(Math.round((source.extracted / source.pageCount) * 100));
+      const count = source.pageCount;
+      const step = source.status === "ocr"
+        ? `Recognizing scan · ${source.extracted}/${count}`
+        : count ? `Preparing pages · ${source.extracted}/${count}` : "Checking PDF and cloud copy";
+      onProgress(count ? Math.round((source.extracted / count) * 100) : 0, step);
+      // OCR can legitimately take minutes, but a single stuck operation or
+      // extraction lock must not leave the download permanently in flight.
+      timer = setTimeout(() => finish(() => reject(new Error(
+        "No download progress. Reopen the book or retry the download.",
+      ))), source.status === "ocr" ? 150_000 : 45_000);
       if (doc && isComplete(doc) && (!doc.ocr || doc.scanned !== undefined) && source.status==='ready') return finish(() => resolve(doc));
       if (source.status === "unavailable") {
         return finish(() =>
@@ -148,16 +151,13 @@ async function runDownload(item: LibraryItem): Promise<OfflineBookRecord> {
   let doc = await loadExtractedText<PdfTextDoc>(key);
   if (!(doc && isPdfTextDoc(doc) && isComplete(doc) && (!doc.ocr || doc.scanned !== undefined))) {
     doc = null;
-    if (item.id) {
-      set({ phase: "downloading", percent: 5, step: "Downloading" });
-      doc = await fromCloud(item.id);
-      if (doc) await saveExtractedText(key, doc);
-    }
+    // The shared source checks both the device and the cloud under the
+    // extraction lock. Do not perform a second potentially stalled lookup.
   }
   if (!doc) {
     set({ phase: "downloading", percent: 5, step: "Preparing pages" });
-    doc = await extractHere(item, key, (percent) =>
-      set({ phase: "downloading", percent: Math.max(5, Math.min(99, percent)), step: "Preparing pages" }),
+    doc = await extractHere(item, key, (percent, step) =>
+      set({ phase: "downloading", percent: Math.max(5, Math.min(99, percent)), step }),
     );
     await saveExtractedText(key, doc);
   }
