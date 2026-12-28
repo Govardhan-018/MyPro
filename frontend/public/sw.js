@@ -68,6 +68,8 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
+  // Audio and authenticated relay responses must never enter the shell cache.
+  if (request.headers.has('Range') || request.destination === 'audio' || /\/podcast-(audio|source)(?:\/|$)/.test(url.pathname)) return;
   const sameOrigin = url.origin === self.location.origin;
   const isFont = url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
   if (!sameOrigin && !isFont) return;

@@ -48,7 +48,8 @@ async function bootstrap() {
       return cb(null, false);
     },
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Authorization', 'Content-Type'],
+    allowedHeaders: ['Authorization', 'Content-Type', 'Range'],
+    exposedHeaders: ['Content-Range', 'Accept-Ranges'],
     credentials: false, // we use Bearer tokens, not cookies → no CSRF surface
     maxAge: 600,
   });

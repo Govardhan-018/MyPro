@@ -8,7 +8,8 @@ import { modalBlocked } from '../../lib/useTabSwipe';
 import type { LibraryItem } from '../../types/library';
 const player=vi.hoisted(()=>({currentTime:42,duration:100,playing:false,ready:true,ended:false,error:null,containerRef:vi.fn(),seekTo:vi.fn(),skip:vi.fn(),play:vi.fn(),pause:vi.fn(),toggle:vi.fn(),setRate:vi.fn(),setVolume:vi.fn()}));
 vi.mock('../../lib/useYouTubePlayer',()=>({useYouTubePlayer:()=>player}));
-vi.mock('../../lib/useLocalAudio',()=>({useLocalAudio:()=>player}));
+const localPlayer=vi.hoisted(()=>({currentTime:0,duration:7129,playing:false,ready:true,ended:false,error:null as string|null,seekTo:vi.fn(),skip:vi.fn(),play:vi.fn(),pause:vi.fn(),toggle:vi.fn(),setRate:vi.fn(),setVolume:vi.fn()}));
+vi.mock('../../lib/useLocalAudio',()=>({useLocalAudio:()=>localPlayer}));
 const downloadFixture=vi.hoisted(()=>({
   stored:false,
   source:{feed:'https://publisher.example/rss',guid:'sample-rss',title:'Fixture episode',audioUrl:'https://publisher.example/audio.mp3',bytes:100,duration:100},
@@ -42,7 +43,7 @@ describe('podcast player and notes',()=>{
     Object.getOwnPropertyDescriptor(node.tagName==='INPUT'?HTMLInputElement.prototype:HTMLTextAreaElement.prototype,'value')!.set!.call(node,text);
     node.dispatchEvent(new Event('input',{bubbles:true}));
   });
-  beforeEach(async()=>{vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);vi.useFakeTimers();vi.setSystemTime(new Date('2026-12-24T12:00:00Z'));localStorage.clear();vi.clearAllMocks();downloadFixture.stored=false;player.currentTime=42;player.ended=false;host=document.createElement('div');document.body.append(host);root=createRoot(host);await render();});
+  beforeEach(async()=>{vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);vi.useFakeTimers();vi.setSystemTime(new Date('2026-12-24T12:00:00Z'));localStorage.clear();vi.clearAllMocks();downloadFixture.stored=false;localPlayer.error=null;localPlayer.currentTime=0;player.currentTime=42;player.ended=false;host=document.createElement('div');document.body.append(host);root=createRoot(host);await render();});
   afterEach(async()=>{await act(async()=>root.unmount());host.remove();vi.useRealTimers();vi.restoreAllMocks();vi.unstubAllGlobals();});
   it('preserves iframe mount across tabs; stamps note at first character, then supports jump, undo and search',async()=>{
     const iframeMount=q('.yt-player-mount');
@@ -208,4 +209,18 @@ describe('podcast player and notes',()=>{
     expect(q('.artwork-container .artwork-placeholder')).toBeTruthy();
     expect(host.querySelector('.artwork-container img')).toBeNull();
   });
+  it('prefers saved publisher RSS on the main Play button and falls back visibly on media failure',async()=>{
+    await act(async()=>root.unmount());root=createRoot(host);
+    localStorage.setItem('mypro.podcast.guest.'+encodeURIComponent(item.id)+'.rss',JSON.stringify(downloadFixture.source));
+    await render();
+    expect(q('.podcast-source-line').textContent).toContain('Streaming · RSS audio');
+    await click(q('.master-play-btn'));
+    expect(localPlayer.toggle).toHaveBeenCalled();expect(player.toggle).not.toHaveBeenCalled();
+    localPlayer.error='RSS media error 2: publisher connection failed.';
+    await render();
+    expect(q('.player-error').textContent).toContain('Switching to YouTube');
+    expect(q('.podcast-source-line').textContent).toContain('YouTube');
+    expect(player.play).toHaveBeenCalled();
+  });
+
 });

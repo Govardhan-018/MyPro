@@ -20,7 +20,7 @@ async function apiRequest(itemId: string, endpoint: string, signal: AbortSignal)
 export async function discoverPodcastSource(itemId: string, signal: AbortSignal): Promise<PodcastSource> {
   const response=await apiRequest(itemId,'podcast-source',signal);
   if(response.status===404)throw new PodcastDiscoveryError('No unique RSS audio found. This episode remains stream-only.',true);
-  if(!response.ok)throw new PodcastDiscoveryError('Publisher discovery unavailable. Retry or enter the official RSS feed.');
+  if(!response.ok)throw new PodcastDiscoveryError(await responseReason(response,'Publisher discovery unavailable'));
   const source=await response.json() as PodcastSource;
   if(typeof source.guid!=='string'||!source.guid||source.guid.length>1000||typeof source.title!=='string'||
     typeof source.feed!=='string'||typeof source.audioUrl!=='string'||
@@ -30,31 +30,34 @@ export async function discoverPodcastSource(itemId: string, signal: AbortSignal)
   return source;
 }
 
+async function responseReason(response:Response, label:string) {
+  let detail='';
+  try { const body=await response.json(); if(typeof body.message==='string') detail=body.message.slice(0,300); } catch { /* non-JSON gateway error */ }
+  return `${label} (HTTP ${response.status})${detail ? ': '+detail : '.'}`;
+}
+
 /** Browser-first. Where CORS/redirects prevent direct downloads, the existing
  * authenticated API re-verifies the publisher and streams with no persistence. */
 export function podcastDownloadTransport(itemId?:string):DownloadTransport {
   return async(source,signal)=>{
     try {
-      const r=await fetch(publicHttps(source.audioUrl),{signal,credentials:'omit',mode:'cors',redirect:'error'});
-      if(r.ok&&r.body&&r.type!=='opaque'){
-        publicHttps(r.url||source.audioUrl);
-        const length=Number(r.headers.get('content-length'));
-        if(!r.headers.get('content-type')?.toLowerCase().startsWith('audio/')||
-            (source.bytes!==null&&length>0&&length!==source.bytes)){
+      const r=await fetch(publicHttps(source.audioUrl),{signal,credentials:'omit',mode:'cors',redirect:'follow'});
+      if(r.status===200&&r.body&&r.type!=='opaque'){
+        try{publicHttps(r.url||source.audioUrl);}catch(e){await r.body.cancel();throw e;}
+        if(!r.headers.get('content-type')?.toLowerCase().startsWith('audio/')){
           await r.body.cancel();throw new Error('Publisher audio changed.');
         }
         return r;
       }
       await r.body?.cancel();
-      if([401,403,404,451].includes(r.status))throw new Error('Publisher audio is not publicly available.');
+      if([401,403,404,451].includes(r.status))throw new Error(`Publisher audio is not publicly available (HTTP ${r.status}).`);
     }catch(e){
       if(signal.aborted)throw e;
-      if(e instanceof Error&&['Publisher audio is not publicly available.','Publisher audio changed.'].includes(e.message))throw e;
+      if(e instanceof Error&&(/Publisher audio is not publicly available|Publisher audio changed|Use a public HTTPS/.test(e.message)))throw e;
     }
     if(!itemId)throw new Error('Publisher blocks browser downloads. This episode remains stream-only.');
     const response=await apiRequest(itemId,'podcast-audio?guid='+encodeURIComponent(source.guid),signal);
-    if(response.status===403||response.status===404)throw new Error('No verified relay source for this episode. Use a direct public RSS download or stream.');
-    if(!response.ok)throw new Error('Publisher audio unavailable. Retry the download.');
+    if(!response.ok)throw new Error(await responseReason(response,'Publisher audio relay failed'));
     return response;
   };
 }

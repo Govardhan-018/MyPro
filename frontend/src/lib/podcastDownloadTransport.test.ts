@@ -34,11 +34,21 @@ describe('discovery and browser-first transfer without new environment variables
     expect(fetch.mock.calls[1][0]).toBe('https://api.example/api/v1/library/item-id/podcast-audio?guid=episode-guid');
     expect(fetch.mock.calls[1][1].headers.Authorization).toBe('Bearer test-token');
   });
-  it('does not use the relay to work around explicit access denial or changed files',async()=>{
-    for(const response of [new Response('',{status:403}),new Response('abcd',{headers:{'content-type':'audio/mpeg','content-length':'4'}})]){
+  it('does not use the relay to work around explicit access denial or non-audio files',async()=>{
+    for(const response of [new Response('',{status:403}),new Response('abcd',{headers:{'content-type':'text/html','content-length':'4'}})]){
       const fetch=vi.fn().mockResolvedValueOnce(response);vi.stubGlobal('fetch',fetch);
       await expect(podcastDownloadTransport('item-id')(source,signal())).rejects.toThrow();
       expect(fetch).toHaveBeenCalledTimes(1);
     }
   });
+  it('follows public publisher redirects without credentials',async()=>{
+    const fetch=vi.fn().mockResolvedValue(mp3());vi.stubGlobal('fetch',fetch);
+    await podcastDownloadTransport('item-id')(source,signal());
+    expect(fetch.mock.calls[0][1]).toMatchObject({redirect:'follow',credentials:'omit'});
+  });
+  it('preserves relay status and publisher diagnostic',async()=>{
+    vi.stubGlobal('fetch',vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(new Response(JSON.stringify({message:'Could not retrieve publisher audio: Publisher returned HTTP 403.'}),{status:502})));
+    await expect(podcastDownloadTransport('item-id')(source,signal())).rejects.toThrow('HTTP 502): Could not retrieve publisher audio: Publisher returned HTTP 403.');
+  });
+
 });

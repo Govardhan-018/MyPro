@@ -82,4 +82,27 @@ describe('device-only podcast files',()=>{
    vi.stubGlobal('localStorage',{getItem:()=>JSON.stringify({user:{id:'other'}})});
    expect(await openPodcastAudio(key)).toBeNull();
  });
+ it('retries an interrupted transfer and only exposes complete offline audio',async()=>{
+   const key=downloadKey('retry');
+   await startPodcastDownload(key,source,async()=>audio('ab'));
+   expect(await openPodcastAudio(key)).toBeNull();
+   await startPodcastDownload(key,source,async()=>audio('abc'));
+   expect(await (await openPodcastAudio(key))?.blob.text()).toBe('abc');
+ });
+ it('stores a 114 MB episode in bounded chunks and reads the complete offline file',async()=>{
+   const size=114076942, chunk=new Uint8Array(1024*1024);let sent=0;
+   vi.stubGlobal('navigator',{storage:{persist:async()=>true,estimate:async()=>({quota:512*1024*1024,usage:0})}});
+   const key=downloadKey('large');
+   const stream=new ReadableStream<Uint8Array>({pull(c){if(sent===size){c.close();return;}const n=Math.min(size-sent,chunk.length);c.enqueue(chunk.subarray(0,n));sent+=n;}});
+   await startPodcastDownload(key,{...source,bytes:size},async()=>new Response(stream,{headers:{'content-type':'audio/mpeg','content-length':String(size)}}));
+   expect((await openPodcastAudio(key))?.blob.size).toBe(size);
+   expect(fake.stores.get('chunks')?.size).toBe(Math.ceil(size/chunk.length));
+ });
+
+ it('does not publish a partial HTTP response as a complete episode',async()=>{
+   const key=downloadKey('partial-http');
+   await startPodcastDownload(key,source,async()=>new Response('a',{status:206,headers:{'content-type':'audio/mpeg','content-length':'1','content-range':'bytes 0-0/3'}}));
+   expect(await openPodcastAudio(key)).toBeNull();
+ });
+
 });

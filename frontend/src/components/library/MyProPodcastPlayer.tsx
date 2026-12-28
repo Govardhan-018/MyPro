@@ -85,11 +85,11 @@ function EpisodeArtwork({ src, title, compact = false }: { src: string; title: s
 /** The Notes tab and collapsed bar share the same visual order and transport.
  * Only the collapsed bar has expand and close actions. */
 function PodcastMiniPlayer({
-  title, artwork, detail, progress, ready, playing, finished, onPlay,
+  title, artwork, detail, progress, ready, canPlay, playing, finished, onPlay,
   onBack, onForward, onExpand, onClose, elementRef,
 }: {
   title: string; artwork: string; detail: string; progress: number;
-  ready: boolean; playing: boolean; finished: boolean;
+  ready: boolean; canPlay: boolean; playing: boolean; finished: boolean;
   onPlay: () => void; onBack: () => void; onForward: () => void;
   onExpand?: () => void; onClose?: () => void; elementRef?: Ref<HTMLDivElement>;
 }) {
@@ -99,7 +99,7 @@ function PodcastMiniPlayer({
     <div className={`podcast-transport-mini ${onExpand ? "podcast-mini-bar" : "notes-mini-player"}`} ref={elementRef} aria-label="Episode playback">
       {onExpand ? <button type="button" className="mini-episode" onClick={onExpand} aria-label="Open podcast player">{episode}</button> : <div className="mini-episode">{episode}</div>}
       <button type="button" className="mini-skip" aria-label="Back 15 seconds" disabled={!ready} onClick={onBack}><RotateCcw size={18}/><span>15s</span></button>
-      <button type="button" className="mini-play" aria-label={finished ? "Replay" : playing ? "Pause" : "Play"} disabled={!ready} onClick={onPlay}>
+      <button type="button" className="mini-play" aria-label={finished ? "Replay" : playing ? "Pause" : "Play"} disabled={!canPlay} onClick={onPlay}>
         {finished ? <RotateCcw size={19}/> : playing ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}
       </button>
       <button type="button" className="mini-skip" aria-label="Forward 15 seconds" disabled={!ready} onClick={onForward}><RotateCw size={18}/><span>15s</span></button>
@@ -210,7 +210,11 @@ export function MyProPodcastPlayer({
   useEffect(()=>()=>discoveryAbort.current?.abort(),[]);
   const [offlineUrl,setOfflineUrl]=useState<string|null>(null);
   const [preferLocal,setPreferLocal]=useState(true);
-  const [streamRss,setStreamRss]=useState(false);
+  const [streamRss,setStreamRss]=useState(true);
+  const [pendingPlay,setPendingPlay]=useState(false);
+  const playbackRequested=useRef(false);
+  const [discoveringForPlay,setDiscoveringForPlay]=useState(false);
+  const [fallbackReason,setFallbackReason]=useState<string|null>(null);
   const [sleepDeadline,setSleepDeadline]=useState<number|null>(null);
   const [sleepAtEnd,setSleepAtEnd]=useState(false);
   const [sleepMenu,setSleepMenu]=useState(false);
@@ -218,7 +222,8 @@ export function MyProPodcastPlayer({
   const verifiedSource=download.stored?.source??rssSource;
   const localIdentity=verifiedSource?.guid;
   const rssPositionKey=notesKey+'.position.rss.'+encodeURIComponent(localIdentity??'');
-  const rssUrl=preferLocal?(offlineUrl??(streamRss?verifiedSource?.audioUrl??null:null)):null;
+  const openingOffline=Boolean(preferLocal && download.stored && !offlineUrl);
+  const rssUrl=preferLocal?(download.stored?offlineUrl:(streamRss?verifiedSource?.audioUrl??null:null)):null;
   const usingRss=Boolean(rssUrl);
   const sourceKind=usingRss?'rss' as const:'youtube' as const;
   const sourceId=usingRss?localIdentity:videoId??undefined;
@@ -255,7 +260,7 @@ export function MyProPodcastPlayer({
     if(discoveryAbort.current){discoveryAbort.current.abort();return;}
     if(download.state.phase==='downloading'){cancelPodcastDownload(download.key);return;}
     if(download.stored){setSourceOpen(v=>!v);return;}
-    const found=rssSource??await findRss();
+    const found=download.state.phase==='error'&&canSync ? await findRss() : rssSource??await findRss();
     if(!found)return;
     setSourceError(null);setStorageMessage(null);setPreferLocal(true);
     await startPodcastDownload(download.key,found,podcastDownloadTransport(itemId)).catch(e=>setSourceError(e instanceof Error?e.message:'Download failed.'));
@@ -299,9 +304,33 @@ export function MyProPodcastPlayer({
     : playback.currentTime;
   const finished = playback.ended || (!isPlaying && totalDuration>0 && currentTime>=totalDuration-0.5);
   const togglePlayback=()=>{
+    if(openingOffline)return;
+    playbackRequested.current=true;
+    if (!usingRss && !fallbackReason && !verifiedSource && canSync && !noPublisherMatch && !resolving) {
+      setDiscoveringForPlay(true);
+      setPendingPlay(true);
+      void findRss().then(found=>{
+        if(found){setPreferLocal(true);setStreamRss(true);}
+        else {setFallbackReason('No playable RSS source found. Using YouTube.');setPlayMode('embedded');}
+      }).finally(()=>setDiscoveringForPlay(false));
+      return;
+    }
     if(finished){playback.seekTo(0);playback.play();}
+    else if(!playback.ready&&!usingRss){setPendingPlay(true);}
     else playback.toggle();
   };
+  // A discovered source or fallback may need to initialise asynchronously.
+  useEffect(()=>{
+    if(!pendingPlay || resolving || discoveringForPlay)return;
+    if(playback.error){setPendingPlay(false);return;}
+    if(playback.ready){setPendingPlay(false);playback.play();}
+  },[pendingPlay,resolving,discoveringForPlay,usingRss,playback.ready,playback.error,playback.play]);
+  useEffect(()=>{
+    if(!usingRss || offlineUrl || !videoId || !localPlayback.error || localPlayback.error.startsWith('Tap play again'))return;
+    localPlayback.pause();
+    setFallbackReason(`${localPlayback.error} Switching to YouTube.`);
+    setPreferLocal(false);setStreamRss(false);setPlayMode('embedded');setPendingPlay(playbackRequested.current);
+  },[usingRss,offlineUrl,videoId,localPlayback.error,localPlayback.pause]);
   const seekWithUndo=(seconds:number)=>{
     setUndoSeek(Math.round(currentTime));
     playback.seekTo(seconds);
@@ -506,7 +535,7 @@ export function MyProPodcastPlayer({
   const handleSaveMetadata = () => {
     if(extractVideoId(youtubeUrl)!==extractVideoId(podcast.youtubeUrl||"")){
       if(download.stored||download.state.phase==='downloading'){setSourceError('Remove or cancel this download before changing its YouTube episode.');return;}
-      setRssSource(null);writeEpisodeValue(notesKey+'.rss',null);
+      setRssSource(null);setFallbackReason(null);setStreamRss(true);setPreferLocal(true);writeEpisodeValue(notesKey+'.rss',null);
     }
     const updated: LibraryItem = {
       ...podcast,
@@ -636,7 +665,7 @@ export function MyProPodcastPlayer({
         <PodcastMiniPlayer
           title={episodeTitle || podcast.title} artwork={artworkUrl || podcast.image || ""}
           detail={`${usingRss ? "RSS audio" : hasMedia ? "YouTube" : "No source"} · ${formatTime(currentTime)}`}
-          progress={progressPercent} ready={hasMedia && playerReady} playing={isPlaying} finished={finished}
+          progress={progressPercent} ready={hasMedia && playerReady} canPlay={hasMedia && !resolving && !pendingPlay && !openingOffline} playing={isPlaying} finished={finished}
           onPlay={togglePlayback} onBack={handleSkipBackward} onForward={handleSkipForward}
           onExpand={expand} onClose={onClose} elementRef={miniRef}
         />
@@ -809,8 +838,9 @@ export function MyProPodcastPlayer({
                 ref={youtubePlayback.containerRef}
                 aria-hidden={playMode !== "embedded" || usingRss}
               />
-              {usingRss && nativePodcastAvailable && !playerReady && !playback.error && <p role="status">Preparing audio for Android playback…</p>}
-              {playback.error && (playMode !== "embedded" || usingRss) && (
+              {(pendingPlay||resolving||openingOffline||usingRss&&!playerReady) && !playback.error && <p role="status">Preparing podcast audio…</p>}
+              {fallbackReason && !usingRss && <p className="player-error" role="status">{fallbackReason}</p>}
+              {playback.error && (
                 <p className="player-error" role="alert">
                   {playback.error}
                 </p>
@@ -842,8 +872,8 @@ export function MyProPodcastPlayer({
                 {creator && creator !== podcastName && <span className="podcast-creator-name">{creator}</span>}
                 <div className="podcast-source-line">
                   {usingRss?<span className="offline-ready"><CheckCircle2 size={14}/> {offlineUrl?"Downloaded · RSS audio":"Streaming · RSS audio"}</span>:hasMedia?<span><Wifi size={14}/> YouTube · {noPublisherMatch?'Stream only':verifiedSource?'RSS available':'Streaming'}</span>:<span><Info size={14}/> No audio source</span>}
-                  {download.stored&&<button type="button" onClick={()=>{playback.pause();setPreferLocal(v=>!v);setUndoSeek(null);}}>{usingRss?'Switch to YouTube':'Play downloaded audio'}</button>}
-                  {!download.stored&&verifiedSource&&<button type="button" onClick={()=>{playback.pause();setPreferLocal(true);setStreamRss(v=>!v);}}>{usingRss?'Switch to YouTube':'Play RSS audio'}</button>}
+                  {download.stored&&<button type="button" onClick={()=>{playback.pause();setPreferLocal(!usingRss);setStreamRss(!usingRss);playbackRequested.current=!usingRss;setPendingPlay(!usingRss);setFallbackReason(usingRss?'YouTube selected.':null);setUndoSeek(null);}}>{usingRss?'Switch to YouTube':'Play downloaded audio'}</button>}
+                  {!download.stored&&verifiedSource&&<button type="button" onClick={()=>{playback.pause();setPreferLocal(!usingRss);setStreamRss(!usingRss);playbackRequested.current=!usingRss;setPendingPlay(!usingRss);setFallbackReason(usingRss?'YouTube selected.':null);}}>{usingRss?'Switch to YouTube':'Play RSS audio'}</button>}
                   {!usingRss&&hasMedia&&<span>Lock-screen playback is available with RSS audio, not YouTube.</span>}
                 </div>
               </div>
@@ -906,7 +936,7 @@ export function MyProPodcastPlayer({
                 type="button"
                 className="master-play-btn"
                 onClick={togglePlayback}
-                disabled={!hasMedia||!playerReady}
+                disabled={!hasMedia||resolving||pendingPlay||openingOffline}
                 aria-label={finished?"Replay":isPlaying?"Pause":"Play"}
                 title={finished?"Replay":isPlaying?"Pause":"Play inside MyPro"}
               >
@@ -1001,7 +1031,7 @@ export function MyProPodcastPlayer({
             <PodcastMiniPlayer
               title={episodeTitle || podcast.title} artwork={artworkUrl || podcast.image || ""}
               detail={`${usingRss ? "RSS audio" : hasMedia ? "YouTube" : "No source"} · ${formatTime(currentTime)}`}
-              progress={progressPercent} ready={hasMedia && playerReady} playing={isPlaying} finished={finished}
+              progress={progressPercent} ready={hasMedia && playerReady} canPlay={hasMedia && !resolving && !pendingPlay && !openingOffline} playing={isPlaying} finished={finished}
               onPlay={togglePlayback} onBack={handleSkipBackward} onForward={handleSkipForward}
             />
             <div className="podcast-notes-section">

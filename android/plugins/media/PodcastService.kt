@@ -100,9 +100,9 @@ class PodcastService : Service() {
           if(requestedPlay)play() else publish(true)
         }
         m.setOnCompletionListener{ended=true;requestedPlay=false;abandonFocus();publish(true)}
-        m.setOnErrorListener{_,_,_->failure("Audio could not be played.");true}
+        m.setOnErrorListener{_,what,extra->failure("Android MediaPlayer error $what/$extra: publisher audio could not be played.");true}
         m.prepareAsync()
-      }catch(e:Exception){failure("Audio could not be opened.")}
+      }catch(e:Exception){failure("Android audio could not be opened (${e.javaClass.simpleName}).")}
     }else if(id==null || id==activeId){
       when(action){
         "play"->play()

@@ -52,7 +52,7 @@ export function parsePodcastFeed(xml: string, feed: string): PodcastSource[] {
   });
 }
 export async function resolvePodcastRss(feed: string,title: string, signal?:AbortSignal): Promise<PodcastSource> {
-  const response = await fetch(publicHttps(feed),{mode:'cors',credentials:'omit',redirect:'error',signal});
+  const response = await fetch(publicHttps(feed),{mode:'cors',credentials:'omit',redirect:'follow',signal});
   if (!response.ok) throw new Error('Cannot read this RSS feed.');
   publicHttps(response.url || feed);
   const xml = await response.text();

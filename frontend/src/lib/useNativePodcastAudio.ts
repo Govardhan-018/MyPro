@@ -11,9 +11,11 @@ let sequence=0;
  * acknowledged chunks; never resolve or forward a YouTube URL to native. */
 export function useNativePodcastAudio(url:string|null,startAt:number,rate:number,meta:Meta){
   const [state,setState]=useState(initial);
+  const activeUrl=useRef<string|null>(null);
   const id=useRef('');const ref=useRef({url,startAt,rate,meta});ref.current={url,startAt,rate,meta};
   const current=useRef(state);current.current=state;
   const started=useRef(false);const busy=useRef(false);const wanted=useRef(false);const position=useRef(startAt);const volume=useRef(1);
+  const prepareTimer=useRef<number|undefined>(undefined);
   const pending=useRef(new Map<string,{resolve:()=>void;reject:(e:Error)=>void}>());
   const command=useCallback((action:string,args:Record<string,unknown>={},owner=id.current)=>new Promise<void>((resolve,reject)=>{
     const request='media-'+(++sequence);
@@ -30,7 +32,8 @@ export function useNativePodcastAudio(url:string|null,startAt:number,rate:number
         if(d.ok)p?.resolve();else p?.reject(new Error(d.error??'Android playback failed.'));
       }
       if(d.type==='podcast-state'&&d.id===id.current){
-        setState(s=>({...s,ready:d.stopped||d.error?Boolean(ref.current.url):d.ready??s.ready,playing:d.playing??s.playing,ended:d.ended??s.ended,currentTime:d.stopped?s.currentTime:d.currentTime??s.currentTime,duration:d.stopped?s.duration:(d.duration||s.duration),error:d.error??null}));
+        if(d.ready||d.error||d.stopped)window.clearTimeout(prepareTimer.current);
+        setState(s=>({...s,ready:d.stopped||d.error?Boolean(ref.current.url):d.ready??s.ready,playing:d.playing??s.playing,ended:d.ended??s.ended,currentTime:d.stopped?s.currentTime:d.currentTime??s.currentTime,duration:d.stopped?s.duration:(d.duration||s.duration),error:d.error??(d.stopped||!d.ready?s.error:null)}));
         if(d.error || d.stopped){started.current=false;position.current=current.current.currentTime;}
       }
     };
@@ -38,10 +41,11 @@ export function useNativePodcastAudio(url:string|null,startAt:number,rate:number
     return()=>{window.removeEventListener('mypro-shell',handler);pending.current.forEach(p=>p.reject(new Error('Player closed.')));pending.current.clear();};
   },[]);
   useEffect(()=>{
+    activeUrl.current=url;
     const owner='podcast-'+Date.now()+'-'+(++sequence);
     id.current=owner;started.current=false;busy.current=false;wanted.current=false;position.current=startAt;
     setState({...initial,ready:Boolean(url),currentTime:startAt,duration:meta.duration});
-    return()=>{wanted.current=false;if(url&&nativePodcastAvailable)window.ReactNativeWebView?.postMessage(JSON.stringify({type:'podcast-command',action:'stop',id:owner,args:{},request:'cleanup'}));};
+    return()=>{window.clearTimeout(prepareTimer.current);wanted.current=false;if(url&&nativePodcastAvailable)window.ReactNativeWebView?.postMessage(JSON.stringify({type:'podcast-command',action:'stop',id:owner,args:{},request:'cleanup'}));};
   },[url,command]);
   const play=useCallback(async()=>{
     if(!ref.current.url||busy.current)return;
@@ -62,10 +66,11 @@ export function useNativePodcastAudio(url:string|null,startAt:number,rate:number
         source='download';
       }
       if(id.current!==owner||!wanted.current)return;
+      prepareTimer.current=window.setTimeout(()=>{if(id.current===owner)setState(s=>({...s,ready:true,error:'Android audio preparation timed out.'}));},30000);
       await command('play-source',{source,title:value.meta.title,artist:value.meta.artist,artwork:value.meta.artwork??'',position:position.current,rate:value.rate,volume:volume.current},owner);
-      started.current=true;
+      if(id.current===owner)started.current=true;
 
-    }catch(e){if(id.current===owner)setState(s=>({...s,ready:true,error:e instanceof Error?e.message:'Could not start Android playback.'}));}
+    }catch(e){window.clearTimeout(prepareTimer.current);if(id.current===owner)setState(s=>({...s,ready:true,error:e instanceof Error?e.message:'Could not start Android playback.'}));}
     finally{if(id.current===owner)busy.current=false;}
   },[command]);
   const send=useCallback((action:string,value?:number)=>{if(started.current)void command(action,value===undefined?{}:{value}).catch(e=>setState(s=>({...s,error:e.message})));},[command]);
@@ -75,5 +80,5 @@ export function useNativePodcastAudio(url:string|null,startAt:number,rate:number
   const skip=useCallback((delta:number)=>seekTo(current.current.currentTime+delta),[seekTo]);
   const setRate=useCallback((value:number)=>send('rate',value),[send]);
   const setVolume=useCallback((value:number,muted:boolean)=>{volume.current=muted?0:value/100;send('volume',volume.current);},[send]);
-  return {...state,play:()=>void play(),pause,toggle,seekTo,skip,setRate,setVolume};
+  return {...state,ready:activeUrl.current===url&&state.ready,error:activeUrl.current===url?state.error:null,play:()=>void play(),pause,toggle,seekTo,skip,setRate,setVolume};
 }

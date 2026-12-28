@@ -38,17 +38,17 @@ export function isPublicAddress(raw: string): boolean {
 }
 
 export type PublicResponse = { url: URL; response: IncomingMessage };
-export type PublicRequest = (url: string, signal: AbortSignal, accept: string, allowedHosts?: readonly string[]) => Promise<PublicResponse>;
+export type PublicRequest = (url: string, signal: AbortSignal, accept: string, allowedHosts?: readonly string[], range?: string) => Promise<PublicResponse>;
 
 type Address = {address: string; family: number};
 type Resolve = (host: string) => Promise<Address[]>;
-type Connect = (url: URL, selected: Address, signal: AbortSignal, accept: string) => Promise<IncomingMessage>;
-function pinnedRequest(url: URL, selected: Address, signal: AbortSignal, accept: string): Promise<IncomingMessage> {
+type Connect = (url: URL, selected: Address, signal: AbortSignal, accept: string, range?: string) => Promise<IncomingMessage>;
+function pinnedRequest(url: URL, selected: Address, signal: AbortSignal, accept: string, range?: string): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
     const req = request(url, {
       method: 'GET', signal, agent: false, family: selected.family,
       lookup: (_hostname, _options, cb) => cb(null, selected.address, selected.family),
-      headers: { Accept: accept, 'Accept-Encoding': 'identity', 'User-Agent': 'MyPro-Podcast/1.0' },
+      headers: { Accept: accept, 'Accept-Encoding': 'identity', 'User-Agent': 'MyPro-Podcast/1.0', ...(range ? { Range: range } : {}) },
       maxHeaderSize: 16 * 1024, timeout: 15_000,
     }, resolve);
     req.on('timeout', () => req.destroy(new Error('Publisher request timed out')));
@@ -60,9 +60,9 @@ function pinnedRequest(url: URL, selected: Address, signal: AbortSignal, accept:
 /** Manual redirects are validated and independently DNS-pinned on every hop.
  * The directory request additionally limits redirects to its own hostname. */
 export function createPublicRequest(resolve: Resolve = host => lookup(host, { all: true, verbatim: true }), connect: Connect = pinnedRequest): PublicRequest {
- return async (raw, signal, accept, allowedHosts) => {
+ return async (raw, signal, accept, allowedHosts, range) => {
   let url = publicPublisherUrl(raw);
-  for (let hop = 0; hop < 5; hop++) {
+  for (let hop = 0; hop < 12; hop++) {
     if (allowedHosts && !allowedHosts.includes(url.hostname)) throw new Error('Unexpected directory host');
     if (accept === 'audio/*' && /(^|\.)(apple\.com|mzstatic\.com)$/.test(url.hostname)) throw new Error('Directory previews are not publisher audio');
     signal.throwIfAborted();
@@ -72,7 +72,7 @@ export function createPublicRequest(resolve: Resolve = host => lookup(host, { al
     // Connecting to the checked address, not looking up the hostname again,
     // prevents DNS rebinding. TLS still verifies the original hostname.
     const selected = addresses.find(a => a.family === 4) ?? addresses[0];
-    const response = await connect(url, selected, signal, accept);
+    const response = await (range ? connect(url, selected, signal, accept, range) : connect(url, selected, signal, accept));
     if ([301, 302, 303, 307, 308].includes(response.statusCode ?? 0)) {
       const location = response.headers.location;
       response.destroy();

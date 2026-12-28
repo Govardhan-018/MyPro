@@ -72,6 +72,7 @@ export function useYouTubePlayer({
     setError(null);
     if (!videoId || !nodeRef.current) return;
 
+    const timer = window.setTimeout(() => { if (!cancelled) setError("YouTube player did not become ready (timeout)."); }, 20000);
     void loadYouTubeApi()
       .then((api) => {
         if (cancelled || !nodeRef.current) return;
@@ -91,6 +92,8 @@ export function useYouTubePlayer({
           events: {
             onReady: ({ target }) => {
               if (cancelled) return;
+              window.clearTimeout(timer);
+              setError(null);
               playerRef.current = target;
               target.setPlaybackRate(rateRef.current);
               setDuration(Math.floor(target.getDuration()) || 0);
@@ -99,6 +102,7 @@ export function useYouTubePlayer({
             onStateChange: ({ data }) => {
               if (cancelled) return;
               setPlaying(data === api.PlayerState.PLAYING);
+              if(data===api.PlayerState.PLAYING)setError(null);
               if (data === api.PlayerState.ENDED) {
                 setEnded(true);
                 const end=playerRef.current?.getDuration();
@@ -112,8 +116,10 @@ export function useYouTubePlayer({
                 if (total) setDuration(total);
               }
             },
-            onError: () => {
-              if (!cancelled) setError("This episode can’t be played here — the owner blocked embedding.");
+            onAutoplayBlocked: () => { if(!cancelled)setError("YouTube blocked automatic playback. Tap Play again or use the embedded player."); },
+            onError: ({data}) => {
+              window.clearTimeout(timer);
+              if (!cancelled) { setPlaying(false); setError(`YouTube player error ${data}: ${data===101||data===150?"embedding is disabled by the publisher":data===100?"video unavailable":data===153?"player identity or referrer missing":"playback unavailable"}.`); }
             },
           },
         });
@@ -126,6 +132,7 @@ export function useYouTubePlayer({
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
       try {
         playerRef.current?.destroy();
       } catch {

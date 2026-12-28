@@ -87,10 +87,36 @@ describe('DNS-pinned bounded public relay',()=>{
     expect(Buffer.concat(buffers).toString()).toBe('abc');expect(result.length).toBe(3);
     expect(get).toHaveBeenCalledWith(source.audioUrl,expect.any(AbortSignal),'audio/*');
   });
-  it('rejects non-audio, blocked, compressed, unknown or changed lengths',async()=>{
-    for(const [headers,status] of [[{'content-type':'text/html','content-length':'3'},200],[{'content-type':'audio/mpeg','content-length':'4'},200],[{'content-type':'audio/mpeg'},200],[{'content-type':'audio/mpeg','content-length':'3','content-encoding':'gzip'},200],[{'content-type':'audio/mpeg','content-length':'3'},403]] as const){
+  it('rejects non-audio, blocked, compressed or unknown lengths',async()=>{
+    for(const [headers,status] of [[{'content-type':'text/html','content-length':'3'},200],[{'content-type':'audio/mpeg'},200],[{'content-type':'audio/mpeg','content-length':'3','content-encoding':'gzip'},200],[{'content-type':'audio/mpeg','content-length':'3'},403]] as const){
       const get=vi.fn<PublicRequest>().mockResolvedValue(reply('abc',source.audioUrl,headers,status));
       await expect(fetchPublisherAudio(source,new AbortController().signal,get)).rejects.toThrow();
     }
   });
+  it('accepts authoritative HTTP length for dynamic publisher audio, still bounds the transfer',async()=>{
+    const get=vi.fn<PublicRequest>().mockResolvedValue(reply('abcd',source.audioUrl,{'content-type':'audio/mpeg','content-length':'4'}));
+    expect((await fetchPublisherAudio(source,new AbortController().signal,get)).length).toBe(4);
+  });
+  it('forwards and validates a seek Range at every redirect',async()=>{
+    const range='bytes=100000000-100001023';
+    const connect=vi.fn().mockResolvedValueOnce(reply('',source.audioUrl,{location:'https://cdn.publisher.example/final.mp3'},302).response)
+      .mockResolvedValueOnce(reply('x'.repeat(1024),source.audioUrl,{'content-type':'audio/mpeg','content-length':'1024','content-range':'bytes 100000000-100001023/114076942'},206).response);
+    const get=createPublicRequest(async()=>[{address:'8.8.8.8',family:4}],connect);
+    const r=await fetchPublisherAudio({...source,bytes:114076942},new AbortController().signal,get,range);
+    expect(r.status).toBe(206);expect(r.length).toBe(1024);expect(r.contentRange).toBe('bytes 100000000-100001023/114076942');
+    expect(connect.mock.calls.every(c=>c[4]===range)).toBe(true);
+    const bad=vi.fn<PublicRequest>().mockResolvedValue(reply('abc',source.audioUrl,{'content-type':'audio/mpeg','content-length':'3','content-range':'bytes 0-2/114076942'},206));
+    await expect(fetchPublisherAudio(source,new AbortController().signal,bad,range)).rejects.toThrow('invalid byte range');
+  });
+  it('reports the actual upstream status rather than the generic publisher error',async()=>{
+    const get=vi.fn<PublicRequest>().mockResolvedValue(reply('',source.audioUrl,{},403));
+    await expect(fetchPublisherAudio(source,new AbortController().signal,get)).rejects.toThrow('HTTP 403');
+  });
+  it('matches FO605 Gio and not the same-number Bhavesh item in the real feed metadata',()=>{
+    const actual={...identity,title:'Train Your Brain to Win: Focus & Confidence | Gio Valiante | FO605',channel:'Raj Shamani',creator:'Raj Shamani',duration:7140};
+    const gio={...source,title:'The Psychology of Winning: Fear, Obsession & Mental Toughness | Gio Valiante | FO605 Raj Shamani',guid:'a38a37c8-bf65-4b44-9c8d-0c99c0289aac',duration:7129,bytes:114076942};
+    expect(matchesEpisode(actual,gio)).toBe(true);
+    expect(matchesEpisode(actual,{...gio,title:'How Credit Scores Shape Your Financial Future | Bhavesh Jain | FO605 Raj Shamani',duration:3548})).toBe(false);
+  });
+
 });

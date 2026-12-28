@@ -105,6 +105,7 @@ interface YouTubeApi {
         onReady?: (event: { target: YouTubePlayer }) => void;
         onStateChange?: (event: { data: number }) => void;
         onError?: (event: { data: number }) => void;
+        onAutoplayBlocked?: () => void;
       };
     },
   ) => YouTubePlayer;
@@ -134,8 +135,11 @@ export function loadYouTubeApi(): Promise<YouTubeApi> {
     const script = document.createElement("script");
     script.src = IFRAME_API;
     script.async = true;
-    script.onerror = () => reject(new Error("Could not reach YouTube"));
+    const timeout = window.setTimeout(() => {script.remove(); reject(new Error("YouTube API timed out"));},15000);
+    const callback=window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady=()=>{clearTimeout(timeout);callback?.();};
+    script.onerror = () => {clearTimeout(timeout);script.remove();reject(new Error("Could not reach YouTube"));};
     document.head.appendChild(script);
-  });
+  }).catch(error=>{apiPromise=null;throw error;});
   return apiPromise;
 }
