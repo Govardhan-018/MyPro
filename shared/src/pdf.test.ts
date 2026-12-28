@@ -293,3 +293,39 @@ describe("conservative extraction revision 3", () => {
     } finally { source.dispose(); }
   });
 });
+
+describe('new scan extraction safety', () => {
+  const raster = async (page:number) => ({page,width:100,height:200,bytes:new ArrayBuffer(8),mimeType:'image/png'});
+  it('forces OCR even though the scan has a nonempty text layer, and keeps regions separate', async () => {
+    const textItems=vi.fn(async()=>[line('Corrupt hidden layer')]);
+    const recognize=vi.fn(async()=> 'fallback');
+    const regions=vi.fn(async()=>[
+      {role:'body' as const,box:[10,10,90,180] as [number,number,number,number],paragraphs:['Body paragraph.'],uncertain:[]},
+      {role:'margin' as const,box:[0,10,9,90] as [number,number,number,number],paragraphs:['Margin paragraph.'],uncertain:[{text:'word'}]},
+      {role:'footer' as const,box:[0,180,100,200] as [number,number,number,number],paragraphs:['LAW 3 24'],uncertain:[]},
+    ]);
+    const save=vi.fn(async()=>{});
+    const source=createPdfTextSource({key:'new-scan',initialPage:2,bytes:async()=>new ArrayBuffer(1),engine:{open:async()=>({pageCount:3,textItems,needsOcr:async()=>true,renderPage:raster})},ocr:{recognize,recognizeRegions:regions},remote:{load:async()=>null,save}});
+    try {
+      await vi.waitFor(()=>expect(source.status).toBe('ready'));
+      expect(textItems).not.toHaveBeenCalled();expect(recognize).not.toHaveBeenCalled();
+      expect(regions.mock.calls.length).toBe(3);
+      expect(source.page(2)?.paragraphs).toEqual(['Body paragraph.','Margin paragraph.']);
+      expect(source.page(2)?.blocks?.[1].region).toBe('margin');
+      expect(source.page(2)?.printedPageNumber).toBe('24');
+      expect(source.page(2)?.reviewRequired).toBe(true);expect(save).toHaveBeenCalledTimes(1);
+    }finally{source.dispose();}
+  });
+  it('does not publish failed OCR pages and resumes successful pages',async()=>{
+    let snapshot:ReturnType<typeof emptyDoc>|null=null;
+    const remoteSave=vi.fn(async()=>{}); const finished:number[]=[];
+    const make=(fail:boolean)=>createPdfTextSource({key:'resume',bytes:async()=>new ArrayBuffer(1),engine:{open:async()=>({pageCount:3,textItems:async()=>[],needsOcr:async()=>true,renderPage:raster})},ocr:{recognize:async(image)=>{finished.push(image.page);if(fail&&image.page===2)throw new Error('failed');return 'Recognized paragraph';}},store:{load:async()=>snapshot,save:async(_key,doc)=>{snapshot=structuredClone(doc);}},remote:{load:async()=>null,save:remoteSave}});
+    const first=make(true);try{await vi.waitFor(()=>expect(first.status).toBe('error'));expect(first.page(2)).toBeNull();expect(remoteSave).not.toHaveBeenCalled();}finally{first.dispose();}
+    finished.length=0;const resumed=make(false);try{await vi.waitFor(()=>expect(resumed.status).toBe('ready'));expect(finished).toEqual([2]);expect(remoteSave).toHaveBeenCalledTimes(1);}finally{resumed.dispose();}
+  });
+  it('leaves an already complete old book untouched',async()=>{
+    const cached=emptyDoc(1);cached.extractionRevision=3;cached.pages['1']={page:1,paragraphs:['Existing anchor']};
+    const open=vi.fn();const save=vi.fn();const source=createPdfTextSource({key:'existing',bytes:async()=>new ArrayBuffer(1),engine:{open},store:{load:async()=>cached,save}});
+    try{await vi.waitFor(()=>expect(source.status).toBe('ready'));expect(source.page(1)?.paragraphs).toEqual(['Existing anchor']);expect(open).not.toHaveBeenCalled();expect(save).not.toHaveBeenCalled();}finally{source.dispose();}
+  });
+});
