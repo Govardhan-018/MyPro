@@ -24,15 +24,18 @@ import { api } from "./api";
 import { isApiConfigured } from "./env";
 import { pdfEngine } from "./pdfEngine";
 import { createPdfOcr } from "./pdfOcr";
+import { withPdfExtractionLock } from "./pdfExtractionLock";
 import {
   getPdfBlobByAnyKey,
   loadExtractedText,
   saveExtractedText,
+  saveOcrPage,
 } from "../utils/pdfStorage";
 
 const store: PdfTextStore = {
   load: (key) => loadExtractedText<PdfTextDoc>(key),
   save: (key, doc) => saveExtractedText(key, doc),
+  savePage:saveOcrPage,
 };
 
 /** What the reader renders from. `null` until the first open resolves. */
@@ -120,14 +123,9 @@ export function usePdfText(
       fileName: fileNameRef.current,
       initialPage: initialPage.current,
       engine: pdfEngine,
-      /**
-       * Text recognition for a PDF with no text layer (Phase 10.4).
-       *
-       * Constructed per book but inert until needed: the shared core only
-       * reaches for it after a full text pass has found nothing anywhere,
-       * and nothing is loaded until then — Tesseract's WebAssembly arrives
-       * on first use, not with the bundle.
-       */
+      exclusive:withPdfExtractionLock,
+      // OCR is lazy, but the engine now checks embedded text-layer quality
+      // before trusting it. Full-page scans are processed independently.
       ocr: createPdfOcr(),
       store,
       remote: itemId && isApiConfigured ? createPdfTextRemote(api.pdfText, itemId, async (input, init) => {
