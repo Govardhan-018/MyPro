@@ -14,7 +14,7 @@ import com.facebook.react.uimanager.ViewManager
 import java.io.File
 
 class PodcastPackage : ReactPackage {
-  override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> = listOf(PodcastModule(context))
+  override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> = listOf(PodcastModule(context), NotificationLabModule(context))
   override fun createViewManagers(context: ReactApplicationContext): List<ViewManager<*, *>> = emptyList()
 }
 
