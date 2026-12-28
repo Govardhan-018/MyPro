@@ -57,6 +57,23 @@ describe('opening a book and locating its current chapter', () => {
     } finally { source.dispose(); }
   });
 
+  it('finishes local extraction even while a cloud upload is stalled', async () => {
+    const save = vi.fn(() => new Promise<void>(() => {}));
+    const source = createPdfTextSource({
+      key: 'local-first-completion',
+      bytes: async () => new ArrayBuffer(1),
+      engine: { open: async () => ({ pageCount: 5, textItems: async () => [line('Readable text.')] }) },
+      remote: { load: async () => null, save },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(save).toHaveBeenCalled();
+        expect(source.extracted).toBe(5);
+        expect(source.status).toBe('ready');
+      });
+    } finally { source.dispose(); }
+  });
+
   it('reports a forced PDF engine failure', async () => {
     const source = createPdfTextSource({ key: 'broken', bytes: async () => new ArrayBuffer(1), engine: { open: async () => { throw new Error('Corrupt PDF'); } } });
     try {

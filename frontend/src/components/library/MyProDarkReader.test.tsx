@@ -78,6 +78,28 @@ describe('Reader opening and Contents', () => {
     expect(host.querySelector('.toc-item[aria-current="location"]')?.textContent).toContain('Chapter two');
   });
 
+  it('opens the original-page controls during OCR without waiting for recognized text', async () => {
+    pdf.source = { ...source('ocr'), originalPage: async () => null };
+    await render();
+    await frame(); await frame();
+    expect(rendered).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[data-sheet-page="12"] .reader-original-link')).not.toBeNull();
+    expect(host.textContent).toContain('Open Original page');
+    expect(failed).not.toHaveBeenCalled();
+  });
+
+  it('opens an extracted blank cover before the rest of the book finishes', async () => {
+    pdf.source = {
+      ...source('extracting'),
+      page: (page) => ({ page, paragraphs: [], blocks: [], empty: true }),
+      originalPage: async () => null,
+    };
+    await render();
+    await frame(); await frame();
+    expect(rendered).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[data-sheet-page="12"] .reader-original-link')).not.toBeNull();
+  });
+
   it('tracks continuous scroll, debounces position saves, and flushes the latest page when closing', async () => {
     pdf.source = source('ready', true);
     await render(); await frame(); await frame();

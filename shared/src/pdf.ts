@@ -660,6 +660,20 @@ export interface PdfTextSource {
 
 const yieldToUi = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
+// Storage/worker calls can remain pending indefinitely in mobile WebViews.
+// A deadline is only a recovery path; late results never replace current state.
+class PdfOperationTimeout extends Error {}
+async function withPdfDeadline<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new PdfOperationTimeout(message)), ms);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Open a PDF's text. Resolution order: local cache → cloud JSON → extract
  * from the bytes on this device. Once extraction completes, the JSON is
@@ -698,11 +712,12 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
       /* the cache is a convenience; reading must not fail because of it */
     }
     if (isComplete(snapshot) && (!snapshot.ocr || snapshot.scanned !== undefined)) {
-      try {
-        await options.remote?.save(snapshot);
-      } catch {
+      // The local write is the offline-download commit point. A slow cloud
+      // upload must not hold the extraction lock or prevent a completed book
+      // from opening/downloading.
+      void Promise.resolve().then(() => options.remote?.save(snapshot)).catch(() => {
         /* offline or not signed in — the next completed read retries */
-      }
+      });
     }
   };
 
@@ -714,13 +729,14 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
       // Never expose a hidden OCR layer as trusted prose. Sampled scans are
       // handled before opening; a later unexpected raster page also switches
       // the unfinished document to full-page OCR.
-      if (doc.extractionRevision === PDF_EXTRACTION_REVISION && canOcr() && await handle.needsOcr?.(page)) {
+      if (doc.extractionRevision === PDF_EXTRACTION_REVISION && canOcr() && handle.needsOcr &&
+        await withPdfDeadline(handle.needsOcr(page), 25_000, 'PDF text-layer inspection timed out.')) {
         doc.forceOcr = true;
         doc.ocr = true;
         dirty = true;
         return;
       }
-      const blocks = groupBlocks(await handle.textItems(page));
+      const blocks = groupBlocks(await withPdfDeadline(handle.textItems(page), 30_000, 'The PDF page took too long to extract.'));
       if (disposed || !doc) return;
 
       // Never discard repeated words based on string equality alone. A repeated
@@ -824,12 +840,12 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
 
         try {
           // Render close to 216 DPI; only one page is held at a time.
-          const image = await render(page, 3);
+          const image = await withPdfDeadline(render(page, 3), 45_000, 'The PDF page took too long to render. Reopen the book to retry.');
           if (disposed || !doc) return;
           if (!image) throw new Error('Page could not be rendered');
 
-          const regions = await ocr.recognizeRegions?.(image);
-          const blocks: PdfBlock[] = regions ? regions.filter(r => r.role === 'body' || r.role === 'index' || r.role === 'margin').flatMap(r => r.paragraphs.map(text => ({ kind: 'paragraph' as const, text, region:r.role }))) : ocrParagraphs(await ocr.recognize(image)).map(text=>({kind:'paragraph',text}));
+          const regions = ocr.recognizeRegions ? await withPdfDeadline(ocr.recognizeRegions(image), 120_000, 'Text recognition stopped responding. Reopen the book to resume.') : undefined;
+          const blocks: PdfBlock[] = regions ? regions.filter(r => r.role === 'body' || r.role === 'index' || r.role === 'margin').flatMap(r => r.paragraphs.map(text => ({ kind: 'paragraph' as const, text, region:r.role }))) : ocrParagraphs(await withPdfDeadline(ocr.recognize(image), 120_000, 'Text recognition stopped responding. Reopen the book to resume.')).map(text=>({kind:'paragraph',text}));
           const paragraphs = paragraphsOf(blocks);
           if (disposed || !doc) return;
           // Footer page number is metadata, not body prose. Only an isolated
@@ -851,8 +867,13 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
           if (paragraphs.length) recognised += 1;
           dirty = true;
           notify();
-        } catch {
+        } catch (err) {
           if (disposed || !doc) return;
+          if (err instanceof PdfOperationTimeout) {
+            error = err.message;
+            setStatus('error');
+            return;
+          }
           // Failed pages are NOT completed or cached as successful blanks.
           delete doc.pages[String(page)];
           dirty = true;
@@ -878,19 +899,26 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
       setStatus(recognised > 0 ? 'ready' : 'scanned');
     } finally {
       // The worker holds a few tens of megabytes; let it go.
-      try {
-        await options.ocr?.dispose?.();
-      } catch {
-        /* nothing useful to do if teardown fails */
-      }
+      // A worker whose startup never resolved must not keep the per-book
+      // extraction lock forever after cancellation or a timed-out page.
+      void Promise.resolve().then(() => options.ocr?.dispose?.()).catch(() => {});
     }
   };
 
   const openFromEngine = async (): Promise<boolean> => {
     if (!options.engine || !options.bytes) return false;
-    const bytes = await options.bytes();
+    const bytes = await withPdfDeadline(options.bytes(), 45_000, 'The PDF file could not be loaded in time. Retry opening it.');
     if (!bytes || disposed) return false;
-    const opened = await options.engine.open(bytes);
+    const pendingOpen = options.engine.open(bytes);
+    let opened: PdfHandle;
+    try {
+      opened = await withPdfDeadline(pendingOpen, 30_000, 'The PDF reader stopped responding. Retry opening it.');
+    } catch (err) {
+      // If the worker eventually finishes opening after the deadline, close
+      // its abandoned handle rather than leaving it in memory.
+      void pendingOpen.then((late) => late.close?.()).catch(() => {});
+      throw err;
+    }
     if (disposed) {
       await opened.close?.();
       return false;
@@ -904,13 +932,19 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
     // or a cover image is not accidentally published as native text.
     if (doc.extractionRevision === PDF_EXTRACTION_REVISION && canOcr() && opened.needsOcr && !doc.forceOcr) {
       const sample = [...new Set([first, Math.min(2, handle.pageCount), Math.ceil(handle.pageCount / 2), handle.pageCount])];
-      for (const p of sample) if (await opened.needsOcr(p)) { doc.forceOcr = true; doc.ocr = true; break; }
+      for (const p of sample) {
+        if (disposed) return false;
+        if (await withPdfDeadline(opened.needsOcr(p), 25_000, 'PDF text-layer inspection timed out. Retry opening it.')) {
+          doc.forceOcr = true; doc.ocr = true; break;
+        }
+      }
     }
     if (!doc.forceOcr) await extract(first, true);
     if (disposed) return false;
+    if (doc.forceOcr) setStatus('ocr');
     if (opened.info) {
       try {
-        doc.info = await opened.info();
+        doc.info = await withPdfDeadline(opened.info(), 8_000, 'PDF metadata unavailable.');
       } catch {
         /* a PDF without an info dictionary is normal */
       }
@@ -918,7 +952,7 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
     if (disposed) return false;
     if (opened.outline) {
       try {
-        doc.toc = outlineToToc(await opened.outline());
+        doc.toc = outlineToToc(await withPdfDeadline(opened.outline(), 8_000, 'PDF outline unavailable.'));
       } catch {
         doc.toc = [];
       }
@@ -935,7 +969,9 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
   const boot = async () => {
     if (disposed) return;
     try {
-      const cached = (await options.store?.load(options.key)) ?? null;
+      const cached = options.store
+        ? await withPdfDeadline(options.store.load(options.key), 15_000, 'Device book storage stopped responding. Retry opening it.')
+        : null;
       if (disposed) return;
       if (cached && isPdfTextDoc(cached) && isComplete(cached) && !(cached.ocr && cached.scanned === undefined)) {
         doc = cached;
@@ -948,7 +984,9 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
       let remote: PdfTextDoc | null = null;
       if (!cached) {
         try {
-          remote = (await options.remote?.load()) ?? null;
+          remote = options.remote
+            ? await withPdfDeadline(options.remote.load(), 25_000, 'Cloud book lookup timed out.')
+            : null;
         } catch {
           remote = null;
         }
