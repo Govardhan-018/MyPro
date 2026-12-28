@@ -2501,8 +2501,8 @@ function OfflineRowBadge({ item }: { item: LibraryItem }) {
   }
   if (state.phase === "downloading") {
     return (
-      <span className="offline-badge pending" role="status">
-        <Download size={11} /> {state.percent}%
+      <span className="offline-badge pending" role="status" title={state.step} aria-label={`${state.step} · ${state.percent}%`}>
+        <Download size={11} /> {state.step.startsWith("Recognizing scan") ? "Reading scan" : "Downloading"} {state.percent}%
       </span>
     );
   }
@@ -3857,6 +3857,16 @@ function AppShell({
       current?.phase === "opening" ? { ...current, progress } : current,
     );
   }, []);
+
+  // A failed storage request or PDF worker must never leave the opening
+  // overlay spinning forever. Real download progress renews the window.
+  useEffect(() => {
+    if (bookOpening?.phase !== "opening") return;
+    const timer = window.setTimeout(() => {
+      readerFailed("Opening is taking longer than expected. Retry, or go back and open the book again.");
+    }, 35_000);
+    return () => window.clearTimeout(timer);
+  }, [bookOpening?.phase, bookOpening?.progress?.loaded, readerAttempt, readerFailed]);
 
   useEffect(() => {
     if (!bookOpening) return;
