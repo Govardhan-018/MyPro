@@ -1,7 +1,7 @@
 import { Body, Controller, Post, BadRequestException, UnauthorizedException, ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { SupabaseService } from '../common/supabase.service';
 import { PushService, type NotificationJob } from './push.service';
-import { verifyHabitAction, verifyReceipt } from './habit-action';
+import { verifyHabitAction, verifyReceipt, verifyLedgerSnooze } from './habit-action';
 import { localDate, normalizeTime } from '../habits/habit-engine';
 @Controller('internal/habit-action')
 export class HabitActionController {
@@ -15,6 +15,17 @@ export class HabitActionController {
     const r=await this.db.admin.from('notification_deliveries').update({received_at:new Date().toISOString()}).eq('job_id',ids.job).eq('device_id',ids.device).is('received_at',null);
     if(r.error)throw new ServiceUnavailableException();
     return {status:'received'};
+  }
+  @Post('ledger-snooze')
+  async ledgerSnooze(@Body() body:{token?:string}){
+    const secret=process.env.NOTIFICATION_ACTION_SECRET;
+    if(!secret||secret.length<32||typeof body?.token!=='string'||body.token.length>200)throw new UnauthorizedException();
+    const id=verifyLedgerSnooze(body.token,secret);
+    if(!id)throw new UnauthorizedException('Action expired or invalid');
+    const r=await this.db.admin.rpc('ledger_background_snooze',{p_job:id});
+    if(r.error)throw new ServiceUnavailableException('Could not snooze the payment reminder');
+    if(r.data?.status!=='snoozed')throw new ConflictException('Payment reminder is no longer current');
+    return r.data;
   }
   @Post()
   async action(@Body() body: {token?:string;action?:string}) {
