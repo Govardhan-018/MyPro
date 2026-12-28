@@ -66,6 +66,7 @@ export {
   type PdfEngine,
   type PdfHandle,
   type PdfOcr,
+  type PdfOcrRegion,
   type PdfPageImage,
   type PdfOutlineNode,
   type PdfBlock,
