@@ -18,8 +18,8 @@ const podcast:LibraryItem = {
   image:'https://i.ytimg.com/vi/AAAAAAAAAAA/hqdefault.jpg',youtubeUrl:'https://youtu.be/AAAAAAAAAAA',durationSeconds:100,
 };
 
-function silentWav(){
-  const rate=8000, samples=rate*100, bytes=samples*2;
+function silentWav(seconds=100){
+  const rate=8000, samples=rate*seconds, bytes=samples*2;
   const data=new ArrayBuffer(44+bytes), v=new DataView(data);
   const tag=(offset:number,value:string)=>Array.from(value).forEach((c,i)=>v.setUint8(offset+i,c.charCodeAt(0)));
   tag(0,'RIFF');v.setUint32(4,36+bytes,true);tag(8,'WAVE');tag(12,'fmt ');
@@ -31,10 +31,12 @@ function silentWav(){
 
 async function run(){
   installFonts();
-  const audio=silentWav();
+  const seconds=new URLSearchParams(location.search).get('large')==='1'?7200:100;
+  const audio=silentWav(seconds);
+  podcast.durationSeconds=seconds;
   await startPodcastDownload(downloadKey(podcast.id!),{
     feed:'https://publisher.example/feed.xml',guid:'visual-fixture',title:podcast.title,
-    audioUrl:'https://publisher.example/fixture.wav',bytes:audio.byteLength,duration:100,
+    audioUrl:'https://publisher.example/fixture.wav',bytes:audio.byteLength,duration:seconds,
   },async()=>new Response(audio,{headers:{'Content-Type':'audio/wav','Content-Length':String(audio.byteLength)}}));
   const colorMode=new URLSearchParams(location.search).get('color')!=='0';
   createRoot(document.getElementById('root')!).render(

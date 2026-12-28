@@ -209,6 +209,9 @@ export function MyProPodcastPlayer({
   const discoveryAbort=useRef<AbortController|null>(null);
   useEffect(()=>()=>discoveryAbort.current?.abort(),[]);
   const [offlineUrl,setOfflineUrl]=useState<string|null>(null);
+  const [offlineOpenError,setOfflineOpenError]=useState<string|null>(null);
+  const [offlineOpenAttempt,setOfflineOpenAttempt]=useState(0);
+  const [nativeOfflineFallback,setNativeOfflineFallback]=useState(false);
   const [preferLocal,setPreferLocal]=useState(true);
   const [streamRss,setStreamRss]=useState(true);
   const [pendingPlay,setPendingPlay]=useState(false);
@@ -222,20 +225,26 @@ export function MyProPodcastPlayer({
   const verifiedSource=download.stored?.source??rssSource;
   const localIdentity=verifiedSource?.guid;
   const rssPositionKey=notesKey+'.position.rss.'+encodeURIComponent(localIdentity??'');
-  const openingOffline=Boolean(preferLocal && download.stored && !offlineUrl);
+  const selectedOffline=Boolean(preferLocal&&download.stored);
+  const openingOffline=Boolean(selectedOffline && !offlineUrl && !offlineOpenError);
   const rssUrl=preferLocal?(download.stored?offlineUrl:(streamRss?verifiedSource?.audioUrl??null:null)):null;
   const usingRss=Boolean(rssUrl);
+  const useNativeAudio=usingRss&&nativePodcastAvailable&&(!offlineUrl||nativeOfflineFallback);
   const sourceKind=usingRss?'rss' as const:'youtube' as const;
   const sourceId=usingRss?localIdentity:videoId??undefined;
   useEffect(()=>{
+    setOfflineOpenError(null);setNativeOfflineFallback(false);
     if(!download.stored){setOfflineUrl(null);return;}
     let active=true;let objectUrl:string|undefined;
+    const timer=window.setTimeout(()=>{if(active&&!objectUrl){active=false;setOfflineOpenError('Reading the saved audio timed out. Retry opening it.');}},20000);
     void openPodcastAudio(download.key).then(result=>{
-      if(!active||!result)return;
+      if(!active)return;
+      if(!result)throw new Error('Saved audio could not be found.');
       objectUrl=URL.createObjectURL(result.blob);setOfflineUrl(objectUrl);
-    }).catch(e=>{if(active)setSourceError(e instanceof Error?e.message:'Could not read offline audio.');});
-    return()=>{active=false;if(objectUrl)URL.revokeObjectURL(objectUrl);setOfflineUrl(null);};
-  },[download.key,download.stored?.file]);
+    }).catch(e=>{if(active)setOfflineOpenError(e instanceof Error?e.message:'Could not read offline audio.');})
+      .finally(()=>window.clearTimeout(timer));
+    return()=>{active=false;window.clearTimeout(timer);if(objectUrl)URL.revokeObjectURL(objectUrl);setOfflineUrl(null);};
+  },[download.key,download.stored?.file,offlineOpenAttempt]);
   // Search saved episode metadata automatically. A manually supplied official
   // feed is resolved directly (server-side when signed in), never through the directory.
   const findRss=async(mode:'preferred'|'manual'|'auto'='preferred')=>{
@@ -292,21 +301,23 @@ export function MyProPodcastPlayer({
    * gone and everything below reads the hook directly.
    */
   const youtubePlayback = useYouTubePlayer({
-    videoId: usingRss ? null : videoId,
+    videoId: usingRss || (preferLocal&&download.stored) ? null : videoId,
     startAt: podcast.currentTimeSeconds || 0,
     rate: playbackSpeed,
   });
-  // Both hooks stay mounted; only the selected source owns transport and media session.
-  const browserAudio=useLocalAudio(usingRss&&!nativePodcastAvailable?rssUrl:null,readEpisodeValue(rssPositionKey,0),playbackSpeed);
-  const nativeAudio=useNativePodcastAudio(usingRss&&nativePodcastAvailable?rssUrl:null,readEpisodeValue(rssPositionKey,0),playbackSpeed,{title:episodeTitle||podcast.title,artist:creator||podcastName,artwork:podcast.image,duration:verifiedSource?.duration??0});
-  const localPlayback=nativePodcastAvailable?nativeAudio:browserAudio;
-  const playback=usingRss?localPlayback:youtubePlayback;
+  // A completed download is already a seekable local Blob. Playing it directly
+  // avoids copying a 100+ MB file across the WebView/native bridge on every play.
+  // Native still owns online RSS and is an explicit fallback for local decoding.
+  const browserAudio=useLocalAudio(usingRss&&!useNativeAudio?rssUrl:null,readEpisodeValue(rssPositionKey,0),playbackSpeed);
+  const nativeAudio=useNativePodcastAudio(useNativeAudio?rssUrl:null,readEpisodeValue(rssPositionKey,0),playbackSpeed,{title:episodeTitle||podcast.title,artist:creator||podcastName,artwork:podcast.image,duration:verifiedSource?.duration??0});
+  const localPlayback=useNativeAudio?nativeAudio:browserAudio;
+  const playback=usingRss||selectedOffline?localPlayback:youtubePlayback;
   const isPlaying = playback.playing;
-  const hasMedia=usingRss||Boolean(videoId);
+  const hasMedia=usingRss||selectedOffline||Boolean(videoId);
 
 
   // YouTube knows the real length; the stored one is a guess until it loads.
-  const totalDuration = playback.duration || (usingRss?verifiedSource?.duration:podcast.durationSeconds) || 0;
+  const totalDuration = playback.duration || (usingRss||preferLocal&&download.stored?verifiedSource?.duration:podcast.durationSeconds) || 0;
   // A stored position past the real length (the link changed, or the duration
   // was only ever an estimate) would read as "100% listened" with the scrubber
   // stuck at the end, so it is clamped for display.
@@ -317,7 +328,8 @@ export function MyProPodcastPlayer({
   const togglePlayback=()=>{
     if(openingOffline)return;
     playbackRequested.current=true;
-    if (!usingRss && !fallbackReason && !verifiedSource && (canSync||Boolean(feed.trim())) && !noPublisherMatch && !resolving) {
+    if(preferLocal&&download.stored&&offlineOpenError){setOfflineOpenError(null);setOfflineOpenAttempt(v=>v+1);setPendingPlay(true);return;}
+    if (!usingRss && !selectedOffline && !fallbackReason && !verifiedSource && (canSync||Boolean(feed.trim())) && !noPublisherMatch && !resolving) {
       setDiscoveringForPlay(true);
       setPendingPlay(true);
       void findRss().then(found=>{
@@ -332,10 +344,11 @@ export function MyProPodcastPlayer({
   };
   // A discovered source or fallback may need to initialise asynchronously.
   useEffect(()=>{
-    if(!pendingPlay || resolving || discoveringForPlay)return;
+    if(!pendingPlay || resolving || discoveringForPlay || openingOffline)return;
+    if(preferLocal&&download.stored&&offlineOpenError){setPendingPlay(false);return;}
     if(playback.error){setPendingPlay(false);return;}
     if(playback.ready){setPendingPlay(false);playback.play();}
-  },[pendingPlay,resolving,discoveringForPlay,usingRss,playback.ready,playback.error,playback.play]);
+  },[pendingPlay,resolving,discoveringForPlay,usingRss,openingOffline,offlineOpenError,preferLocal,download.stored,playback.ready,playback.error,playback.play]);
   useEffect(()=>{
     if(!usingRss || offlineUrl || !videoId || !localPlayback.error || localPlayback.error.startsWith('Tap play again'))return;
     localPlayback.pause();
@@ -363,7 +376,8 @@ export function MyProPodcastPlayer({
   // Depend on the callbacks, not on `playback`: that object changes identity
   // every time the position ticks, which re-applied the rate and re-ran
   // `unMute()` twice a second for the whole episode.
-  const { setRate: setPlayerRate, setVolume: setPlayerVolume, ready: playerReady } = playback;
+  const { setRate: setPlayerRate, setVolume: setPlayerVolume, ready: transportReady } = playback;
+  const playerReady=transportReady&&(!selectedOffline||usingRss);
   useEffect(() => {
     if (playerReady) setPlayerRate(playbackSpeed);
   }, [playbackSpeed, playerReady, setPlayerRate]);
@@ -454,7 +468,7 @@ export function MyProPodcastPlayer({
   // Hand playback to the OS media controls (lock screen, notification shade,
   // headset keys) while an episode is open — the Spotify-style control surface.
   useMediaSession({
-    active: isOpen && usingRss && !nativePodcastAvailable,
+    active: isOpen && usingRss && !useNativeAudio,
     title: episodeTitle || podcast.title || "Podcast",
     artist: creator || podcastName,
     album: podcastName,
@@ -851,9 +865,11 @@ export function MyProPodcastPlayer({
               />
               {(pendingPlay||resolving||openingOffline||usingRss&&!playerReady) && !playback.error && <p role="status">Preparing podcast audio…</p>}
               {fallbackReason && !usingRss && <p className="player-error" role="status">{fallbackReason}</p>}
+              {preferLocal&&offlineOpenError&&<p className="player-error" role="alert">{offlineOpenError} <button type="button" onClick={()=>{setOfflineOpenAttempt(n=>n+1);setOfflineOpenError(null);}}>Retry opening</button></p>}
               {playback.error && (
                 <p className="player-error" role="alert">
                   {playback.error}
+                  {offlineUrl&&nativePodcastAvailable&&<button type="button" onClick={()=>{playback.pause();setNativeOfflineFallback(!useNativeAudio);setPendingPlay(true);}}>{useNativeAudio?"Try direct saved audio":"Try Android audio player"}</button>}
                 </p>
               )}
               {/* Without a link there is nothing to play, and the transport
@@ -882,10 +898,10 @@ export function MyProPodcastPlayer({
                 </h3>
                 {creator && creator !== podcastName && <span className="podcast-creator-name">{creator}</span>}
                 <div className="podcast-source-line">
-                  {usingRss?<span className="offline-ready"><CheckCircle2 size={14}/> {offlineUrl?"Downloaded · RSS audio":"Streaming · RSS audio"}</span>:hasMedia?<span><Wifi size={14}/> YouTube · {noPublisherMatch?'Stream only':verifiedSource?'RSS available':'Streaming'}</span>:<span><Info size={14}/> No audio source</span>}
-                  {download.stored&&<button type="button" onClick={()=>{playback.pause();setPreferLocal(!usingRss);setStreamRss(!usingRss);playbackRequested.current=!usingRss;setPendingPlay(!usingRss);setFallbackReason(usingRss?'YouTube selected.':null);setUndoSeek(null);}}>{usingRss?'Switch to YouTube':'Play downloaded audio'}</button>}
+                  {usingRss?<span className="offline-ready"><CheckCircle2 size={14}/> {offlineUrl?"Downloaded · RSS audio":"Streaming · RSS audio"}</span>:selectedOffline?<span className="offline-ready"><CheckCircle2 size={14}/> Downloaded · {offlineOpenError?"Cannot open audio":"Opening audio"}</span>:hasMedia?<span><Wifi size={14}/> YouTube · {noPublisherMatch?'Stream only':verifiedSource?'RSS available':'Streaming'}</span>:<span><Info size={14}/> No audio source</span>}
+                  {download.stored&&<button type="button" onClick={()=>{playback.pause();setNativeOfflineFallback(false);setPreferLocal(!selectedOffline);setStreamRss(!selectedOffline);playbackRequested.current=!selectedOffline;setPendingPlay(!selectedOffline);setFallbackReason(selectedOffline?'YouTube selected.':null);setUndoSeek(null);}}>{selectedOffline?'Switch to YouTube':'Play downloaded audio'}</button>}
                   {!download.stored&&verifiedSource&&<button type="button" onClick={()=>{playback.pause();setPreferLocal(!usingRss);setStreamRss(!usingRss);playbackRequested.current=!usingRss;setPendingPlay(!usingRss);setFallbackReason(usingRss?'YouTube selected.':null);}}>{usingRss?'Switch to YouTube':'Play RSS audio'}</button>}
-                  {!usingRss&&hasMedia&&<span>Lock-screen playback is available with RSS audio, not YouTube.</span>}
+                  {!usingRss&&!selectedOffline&&hasMedia&&<span>Lock-screen playback is available with RSS audio, not YouTube.</span>}
                 </div>
               </div>
             </div>
