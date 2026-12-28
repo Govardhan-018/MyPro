@@ -105,4 +105,10 @@ describe('device-only podcast files',()=>{
    expect(await openPodcastAudio(key)).toBeNull();
  });
 
+ it('stores refreshed verified source metadata with downloaded audio',async()=>{
+   const key=downloadKey('refreshed');const refreshed={...source,audioUrl:'https://publisher.example/new.mp3',approval:'new-proof'};
+   await startPodcastDownload(key,source,async(_source,_signal,update)=>{update?.(refreshed);return audio('abc');});
+   expect((await openPodcastAudio(key))?.source).toEqual(refreshed);
+ });
+
 });

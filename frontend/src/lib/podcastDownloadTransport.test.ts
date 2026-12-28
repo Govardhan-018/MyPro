@@ -51,4 +51,31 @@ describe('discovery and browser-first transfer without new environment variables
     await expect(podcastDownloadTransport('item-id')(source,signal())).rejects.toThrow('HTTP 502): Could not retrieve publisher audio: Publisher returned HTTP 403.');
   });
 
+  it('reuses the signed approval during retry and never performs discovery for a transient relay error',async()=>{
+    const updated=vi.fn();
+    const failure=()=>new Response(JSON.stringify({message:'Publisher request timed out'}),{status:502,headers:{'X-Podcast-Approval':'signed-proof'}});
+    const fetch=vi.fn().mockRejectedValueOnce(new TypeError('CORS')).mockResolvedValueOnce(failure()).mockRejectedValueOnce(new TypeError('CORS')).mockResolvedValueOnce(mp3());
+    vi.stubGlobal('fetch',fetch);
+    await expect(podcastDownloadTransport('item-id',updated)(source,signal())).rejects.toThrow('Publisher request timed out');
+    const saved=updated.mock.calls[0][0];expect(saved.approval).toBe('signed-proof');
+    expect(await (await podcastDownloadTransport('item-id')(saved,signal())).text()).toBe('abc');
+    expect(fetch.mock.calls[3][1].headers['X-Podcast-Approval']).toBe('signed-proof');
+    expect(fetch.mock.calls.filter(c=>String(c[0]).includes('podcast-source'))).toHaveLength(0);
+    expect(fetch.mock.calls[2][1].headers).toBeUndefined();
+  });
+  it('refreshes only on explicit stale enclosure and retries once with refreshed metadata',async()=>{
+    const fresh={...source,audioUrl:'https://cdn.publisher.example/new.mp3',approval:'fresh-proof'};
+    const fetch=vi.fn().mockRejectedValueOnce(new TypeError('CORS')).mockResolvedValueOnce(new Response(JSON.stringify({code:'PODCAST_SOURCE_STALE',message:'Publisher returned HTTP 410'}),{status:409})).mockResolvedValueOnce(new Response(JSON.stringify(fresh))).mockResolvedValueOnce(mp3());
+    vi.stubGlobal('fetch',fetch);const updated=vi.fn(),transfer=vi.fn();
+    expect(await (await podcastDownloadTransport('item-id',updated)({...source,approval:'old-proof'},signal(),transfer)).text()).toBe('abc');
+    expect(fetch.mock.calls[2][0]).toContain('podcast-source');expect(fetch.mock.calls[2][1].headers['X-Podcast-Approval']).toBeUndefined();
+    expect(fetch.mock.calls[3][1].headers['X-Podcast-Approval']).toBe('fresh-proof');expect(updated).toHaveBeenLastCalledWith(fresh);expect(transfer).toHaveBeenLastCalledWith(fresh);
+  });
+  it('does not fresh-search when a relay returns the discovery rate limit',async()=>{
+    const fetch=vi.fn().mockRejectedValueOnce(new TypeError('CORS')).mockResolvedValueOnce(new Response(JSON.stringify({message:'Too many new podcast searches'}),{status:429}));
+    vi.stubGlobal('fetch',fetch);
+    await expect(podcastDownloadTransport('item-id')({...source,approval:'signed-proof'},signal())).rejects.toThrow('HTTP 429');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
 });

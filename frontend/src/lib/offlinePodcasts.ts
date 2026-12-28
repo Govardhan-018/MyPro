@@ -56,7 +56,7 @@ async function sweepPartials(owner:string){
 }
 export function downloadOwner(){try{return JSON.parse(localStorage.getItem('mypro.session')??'null')?.user?.id??'guest';}catch{return 'guest';}}
 export function downloadKey(item:string,owner=downloadOwner()){return JSON.stringify([owner,item]);}
-export interface DownloadTransport { (source:PodcastSource,signal:AbortSignal):Promise<Response> }
+export interface DownloadTransport { (source:PodcastSource,signal:AbortSignal,onSource?:(source:PodcastSource)=>void):Promise<Response> }
 const direct:DownloadTransport=(source,signal)=>fetch(publicHttps(source.audioUrl),{signal,mode:'cors',credentials:'omit',redirect:'follow'});
 export async function startPodcastDownload(key:string,source:PodcastSource,transport:DownloadTransport=direct){
   // Android Chromium and modern browsers coordinate concurrent tabs with Web
@@ -83,7 +83,7 @@ async function runPodcastDownload(key:string,source:PodcastSource,transport:Down
     if(old){if(old.source.guid===source.guid&&old.source.audioUrl===source.audioUrl){putState(key,{phase:'ready',bytes:old.bytes,total:old.bytes});return;}throw new Error('Remove the previous audio download before changing sources.');}
     if(total&&total>MAX_BYTES)throw new Error('Episode exceeds the 512 MB download limit.');
     try{await navigator.storage?.persist?.();const estimate=await navigator.storage?.estimate?.();if(total&&estimate?.quota&&estimate.usage!==undefined&&estimate.quota-estimate.usage<total+CHUNK)throw new Error('Not enough device storage.');}catch(e){if(e instanceof Error&&e.message==='Not enough device storage.')throw e;}
-    const response=await transport(source,ctrl.signal);
+    const response=await transport(source,ctrl.signal,updated=>{source=updated;});
     if(response.status!==200||response.type==='opaque'||!response.body)throw new Error(`Publisher audio download failed (HTTP ${response.status}).`);
     // The authenticated relay performs its own publisher/redirect verification.
     if(transport===direct){try{publicHttps(response.url ||source.audioUrl);}catch(e){await response.body.cancel();throw e;}}

@@ -260,10 +260,10 @@ export function MyProPodcastPlayer({
     if(discoveryAbort.current){discoveryAbort.current.abort();return;}
     if(download.state.phase==='downloading'){cancelPodcastDownload(download.key);return;}
     if(download.stored){setSourceOpen(v=>!v);return;}
-    const found=download.state.phase==='error'&&canSync ? await findRss() : rssSource??await findRss();
+    const found=rssSource??await findRss();
     if(!found)return;
     setSourceError(null);setStorageMessage(null);setPreferLocal(true);
-    await startPodcastDownload(download.key,found,podcastDownloadTransport(itemId)).catch(e=>setSourceError(e instanceof Error?e.message:'Download failed.'));
+    await startPodcastDownload(download.key,found,podcastDownloadTransport(itemId,updated=>{writeEpisodeValue(notesKey+'.rss',updated);setRssSource(updated);})).catch(e=>setSourceError(e instanceof Error?e.message:'Download failed.'));
   };
   const removeDownload=async()=>{
     if(!window.confirm('Remove the downloaded audio from this device? Your notes and playback position will be kept.'))return;

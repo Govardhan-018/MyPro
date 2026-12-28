@@ -1,4 +1,4 @@
-import { BadGatewayException, Controller, ForbiddenException, Get, Headers, Logger, NotFoundException, Param, Query, Res, ServiceUnavailableException, UseGuards, BadRequestException } from '@nestjs/common';
+import { BadGatewayException, Controller, ForbiddenException, Get, Headers, Logger, NotFoundException, Param, Query, Res, ServiceUnavailableException, UseGuards, BadRequestException, ConflictException, HttpException } from '@nestjs/common';
 import type { Response as ExpressResponse } from 'express';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -6,13 +6,17 @@ import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
 import { SupabaseService } from '../common/supabase.service';
 import { one } from '../common/crud';
 import { discoverPublisherSource, type PodcastIdentity, type PublisherSource } from './podcast-discovery';
+import { env } from '../config/env';
+import { issuePodcastApproval, podcastIdentityKey, readPodcastApproval } from './podcast-approval';
 import { MAX_AUDIO_BYTES, openPublic, type PublicRequest } from './podcast-public-http';
 
 const active = new Set<string>();
-const discoveries = new Set<string>();
+const discoveries = new Map<string, Promise<PublisherSource>>();
+const discoveryOwners = new Set<string>();
 const cache = new Map<string, { identity: string; source: PublisherSource; expires: number }>();
 const budget = new Map<string, { count: number; expires: number }>();
-const CACHE_TTL = 15 * 60_000;
+const staleRefreshes = new Map<string,{expires:number}>();
+const CACHE_TTL = 24 * 60 * 60_000;
 function prune<T extends {expires: number}>(map: Map<string,T>, max: number) {
   for (const [key, entry] of map) if (entry.expires <= Date.now()) map.delete(key);
   while (map.size >= max) map.delete(map.keys().next().value!);
@@ -30,6 +34,9 @@ export function youtubeIdentity(raw: string): string | null {
 
 /** Reconnect only to the public enclosure found in a verified publisher RSS.
  * Every redirect is validated and DNS-pinned; no URL from the client is used. */
+export class PublisherAudioHttpError extends Error {
+  constructor(public readonly status:number, host:string) { super(`Publisher returned HTTP ${status} (${host}).`); }
+}
 export async function fetchPublisherAudio(source: PublisherSource, signal: AbortSignal, get: PublicRequest = openPublic, range?: string) {
   const result = await (range ? get(source.audioUrl, signal, 'audio/*', undefined, range) : get(source.audioUrl, signal, 'audio/*'));
   const { response } = result;
@@ -37,7 +44,7 @@ export async function fetchPublisherAudio(source: PublisherSource, signal: Abort
   const length = Number(response.headers['content-length']);
   const status = response.statusCode ?? 0;
   const fail = (reason: string): never => { response.destroy(); throw new Error(reason); };
-  if (status !== 200 && status !== 206) fail(`Publisher returned HTTP ${status} (${result.url.hostname}).`);
+  if (status !== 200 && status !== 206) { response.destroy(); throw new PublisherAudioHttpError(status,result.url.hostname); }
   if (!contentType?.startsWith('audio/')) fail(`Publisher returned ${contentType || 'no content type'}, not audio.`);
   if (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity') fail('Publisher returned compressed audio transport.');
   if (!Number.isSafeInteger(length) || length <= 0 || length > MAX_AUDIO_BYTES) fail('Publisher audio length is missing, invalid, or exceeds 512 MB.');
@@ -71,48 +78,63 @@ export class PodcastAudioController {
     return { videoId, title: details?.episode_title || row.title, channel: details?.channel || '', creator: row.creator || '', duration: details?.duration_seconds || 0 };
   }
 
-  private async resolve(user: AuthUser, id: string): Promise<PublisherSource> {
-    const identity = await this.identity(user, id);
-    const hash = JSON.stringify(identity);
+  private async resolve(user: AuthUser, id: string, identity: PodcastIdentity, approval?:string): Promise<PublisherSource> {
+    const hash = podcastIdentityKey(identity);
     const key = user.id + ':' + id;
     const previous = cache.get(key);
     if (previous?.identity === hash && previous.expires > Date.now()) return previous.source;
-    if (discoveries.has(user.id) || discoveries.size >= 4) throw new ServiceUnavailableException('Podcast discovery is busy. Try again shortly.');
+    const verified=readPodcastApproval(env().INTERNAL_SERVICE_TOKEN,approval,user.id,id,hash);
+    if(verified){prune(cache,100);cache.set(key,{identity:hash,source:verified,expires:Date.now()+CACHE_TTL});return verified;}
+    const discoveryKey=key+':'+hash;
+    const running=discoveries.get(discoveryKey);
+    if(running)return running;
+    if (discoveryOwners.has(user.id) || discoveries.size >= 4) throw new ServiceUnavailableException('Podcast discovery is busy. Try again shortly.');
     prune(budget, 512);
     const counter = budget.get(user.id) ?? { count: 0, expires: Date.now() + 60_000 };
-    if (counter.count >= 4) throw new ServiceUnavailableException('Too many podcast searches. Try again in a minute.');
+    if (counter.count >= 4) throw new HttpException('Too many new podcast searches. Try again in a minute.',429);
     counter.count++; budget.set(user.id, counter);
-    discoveries.add(user.id);
-    try {
-      const source = await discoverPublisherSource(identity, AbortSignal.timeout(35_000));
-      prune(cache, 100); cache.set(key, { identity: hash, source, expires: Date.now() + CACHE_TTL });
-      return source;
-    } catch (e) {
-      if (e instanceof Error && /^(No |Episode metadata is incomplete)/.test(e.message))
-        throw new NotFoundException('No unique publisher RSS audio found. This episode remains stream-only.');
-      const reason = e instanceof Error ? e.message : 'Unknown discovery error';
-      this.logger.warn(`Podcast discovery failed: ${reason}`);
-      throw new BadGatewayException(`Publisher discovery unavailable: ${reason}`);
-    } finally { discoveries.delete(user.id); }
+    discoveryOwners.add(user.id);
+    const search=(async()=>{
+      try {
+        const source = await discoverPublisherSource(identity, AbortSignal.timeout(35_000));
+        prune(cache, 100); cache.set(key, { identity: hash, source, expires: Date.now() + CACHE_TTL });
+        return source;
+      } catch (e) {
+        if (e instanceof Error && /^(No |Episode metadata is incomplete)/.test(e.message))
+          throw new NotFoundException('No unique publisher RSS audio found. This episode remains stream-only.');
+        const reason = e instanceof Error ? e.message : 'Unknown discovery error';
+        this.logger.warn(`Podcast discovery failed: ${reason}`);
+        throw new BadGatewayException(`Publisher discovery unavailable: ${reason}`);
+      } finally { discoveries.delete(discoveryKey);discoveryOwners.delete(user.id); }
+    })();
+    discoveries.set(discoveryKey,search);
+    return search;
   }
 
   @Get(':id/podcast-source')
-  async source(@CurrentUser() user: AuthUser, @Param('id') id: string, @Res({ passthrough: true }) res: ExpressResponse) {
+  async source(@CurrentUser() user: AuthUser, @Param('id') id: string, @Res({ passthrough: true }) res: ExpressResponse, @Headers('x-podcast-approval') approval?:string) {
     res.setHeader('Cache-Control', 'private, no-store');
-    return this.resolve(user, id);
+    const identity=await this.identity(user,id);
+    const source=await this.resolve(user,id,identity,approval);
+    return {...source,approval:issuePodcastApproval(env().INTERNAL_SERVICE_TOKEN,user.id,id,podcastIdentityKey(identity),source)};
   }
 
   @Get(':id/podcast-audio')
-  async audio(@CurrentUser() user: AuthUser, @Param('id') id: string, @Query('guid') guid: string, @Res() res: ExpressResponse, @Headers('range') range?: string) {
+  async audio(@CurrentUser() user: AuthUser, @Param('id') id: string, @Query('guid') guid: string, @Res() res: ExpressResponse, @Headers('range') range?: string, @Headers('x-podcast-approval') approval?:string) {
     if (typeof guid !== 'string' || !guid || guid.length > 1000) throw new ForbiddenException('Audio source not approved.');
     if (range && (!/^bytes=\d{1,12}-\d{0,12}$/.test(range) || Number(range.split('-')[0].slice(6)) >= MAX_AUDIO_BYTES || (range.split('-')[1] && Number(range.split('-')[1]) < Number(range.split('-')[0].slice(6))))) throw new BadRequestException('Only a single forward byte range is supported.');
     if (active.has(user.id) || active.size >= 3) throw new ServiceUnavailableException('One download at a time. Try again shortly.');
     active.add(user.id);
     const abort = new AbortController(), timer = setTimeout(() => abort.abort(), 20 * 60 * 1000);
     const closed = () => abort.abort(); res.once('close', closed);
+    let attempted:PublisherSource|undefined;
     try {
-      const approved = await this.resolve(user, id);
+      const identity=await this.identity(user,id);
+      const approved = await this.resolve(user, id,identity,approval);
+      attempted=approved;
       if (guid !== approved.guid) throw new ForbiddenException('Source does not match your verified episode.');
+      const receipt=issuePodcastApproval(env().INTERNAL_SERVICE_TOKEN,user.id,id,podcastIdentityKey(identity),approved);
+      if(receipt)res.setHeader('X-Podcast-Approval',receipt);
       abort.signal.throwIfAborted();
       const source = await fetchPublisherAudio(approved, abort.signal, openPublic, range);
       res.status(source.status);
@@ -130,10 +152,16 @@ export class PodcastAudioController {
       // database, object storage or a whole-file server cache.
       await pipeline(source.response, limit, res, { signal: abort.signal });
     } catch (e) {
-      // Rediscover on the next retry rather than reusing an expired enclosure.
-      cache.delete(user.id + ':' + id);
+      // A transfer failure is not a failed episode match. Keep the verified
+      // source through timeout, connection loss, cancel, or concurrent play.
+      // Only a publisher's explicit missing/gone response warrants rediscovery.
+      const staleKey=user.id+':'+id+':'+(attempted?.guid??'')+':'+(attempted?.audioUrl??'');
+      prune(staleRefreshes,100);
+      const stale=e instanceof PublisherAudioHttpError && (e.status===404||e.status===410) && !staleRefreshes.has(staleKey);
+      if(stale){staleRefreshes.set(staleKey,{expires:Date.now()+60_000});cache.delete(user.id+':'+id);}
       if (!res.headersSent && !res.destroyed) {
-        if (e instanceof ForbiddenException || e instanceof NotFoundException || e instanceof ServiceUnavailableException) throw e;
+        if (e instanceof HttpException) throw e;
+        if(stale)throw new ConflictException({message:(e as Error).message,code:'PODCAST_SOURCE_STALE'});
         const reason = e instanceof Error ? e.message : 'Unknown publisher error';
         this.logger.warn(`Podcast audio relay failed: ${reason}`);
         throw new BadGatewayException(`Could not retrieve publisher audio: ${reason}`);

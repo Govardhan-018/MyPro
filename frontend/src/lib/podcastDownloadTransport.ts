@@ -5,13 +5,13 @@ import type { DownloadTransport } from './offlinePodcasts';
 export class PodcastDiscoveryError extends Error {
   constructor(message: string, public readonly noMatch = false) { super(message); }
 }
-async function apiRequest(itemId: string, endpoint: string, signal: AbortSignal): Promise<Response> {
+async function apiRequest(itemId: string, endpoint: string, signal: AbortSignal, approval?:string): Promise<Response> {
   const root=String(import.meta.env.VITE_API_URL??'').replace(/\/$/,'');
   if(!root)throw new Error('My Pro API is unavailable. Enter the official RSS feed for a direct download.');
   const token=await client.auth.getAccessToken();
   if(!token)throw new Error('Sign in before finding or downloading publisher audio.');
   return fetch(root+'/library/'+encodeURIComponent(itemId)+'/'+endpoint,{
-    headers:{Authorization:'Bearer '+token},signal,credentials:'omit',cache:'no-store',redirect:'error',
+    headers:{Authorization:'Bearer '+token,...(approval ? {'X-Podcast-Approval':approval}: {})},signal,credentials:'omit',cache:'no-store',redirect:'error',
   });
 }
 
@@ -26,6 +26,7 @@ export async function discoverPodcastSource(itemId: string, signal: AbortSignal)
     typeof source.feed!=='string'||typeof source.audioUrl!=='string'||
     !(source.bytes===null||Number.isSafeInteger(source.bytes)&&source.bytes>0&&source.bytes<=512*1024*1024)||
     !Number.isFinite(source.duration)||source.duration<0)throw new PodcastDiscoveryError('Invalid publisher source.');
+  if(source.approval!==undefined&&(typeof source.approval!=='string'||source.approval.length>6000))throw new PodcastDiscoveryError('Invalid publisher approval.');
   publicHttps(source.feed);publicHttps(source.audioUrl);
   return source;
 }
@@ -38,8 +39,8 @@ async function responseReason(response:Response, label:string) {
 
 /** Browser-first. Where CORS/redirects prevent direct downloads, the existing
  * authenticated API re-verifies the publisher and streams with no persistence. */
-export function podcastDownloadTransport(itemId?:string):DownloadTransport {
-  return async(source,signal)=>{
+export function podcastDownloadTransport(itemId?:string,onSource?:(source:PodcastSource)=>void):DownloadTransport {
+  return async(source,signal,onTransferSource)=>{
     try {
       const r=await fetch(publicHttps(source.audioUrl),{signal,credentials:'omit',mode:'cors',redirect:'follow'});
       if(r.status===200&&r.body&&r.type!=='opaque'){
@@ -50,13 +51,32 @@ export function podcastDownloadTransport(itemId?:string):DownloadTransport {
         return r;
       }
       await r.body?.cancel();
-      if([401,403,404,451].includes(r.status))throw new Error(`Publisher audio is not publicly available (HTTP ${r.status}).`);
+      if([401,403,451].includes(r.status))throw new Error(`Publisher audio is not publicly available (HTTP ${r.status}).`);
     }catch(e){
       if(signal.aborted)throw e;
       if(e instanceof Error&&(/Publisher audio is not publicly available|Publisher audio changed|Use a public HTTPS/.test(e.message)))throw e;
     }
     if(!itemId)throw new Error('Publisher blocks browser downloads. This episode remains stream-only.');
-    const response=await apiRequest(itemId,'podcast-audio?guid='+encodeURIComponent(source.guid),signal);
+    const update=(updated:PodcastSource)=>{source=updated;onSource?.(updated);onTransferSource?.(updated);};
+    const relay=async()=>{
+      const response=await apiRequest(itemId,'podcast-audio?guid='+encodeURIComponent(source.guid),signal,source.approval);
+      const approval=response.headers.get('x-podcast-approval');
+      if(response.status!==409&&approval&&approval.length<=6000&&approval!==source.approval)update({...source,approval});
+      return response;
+    };
+    let response=await relay();
+    // Only an explicit missing/gone enclosure merits a new search. Never
+    // rediscover on a transient transfer failure, cancel, 403, or rate limit.
+    if(response.status===409){
+      const body=await response.clone().json().catch(()=>null);
+      if(body?.code==='PODCAST_SOURCE_STALE'){
+        await response.body?.cancel();
+        update({...source,approval:undefined});
+        const fresh=await discoverPodcastSource(itemId,signal);
+        update(fresh);
+        response=await relay(); // at most one refresh per download attempt
+      }
+    }
     if(!response.ok)throw new Error(await responseReason(response,'Publisher audio relay failed'));
     return response;
   };

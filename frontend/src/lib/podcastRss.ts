@@ -6,6 +6,8 @@ export interface PodcastSource {
   audioUrl: string;
   bytes: number | null;
   duration: number;
+  /** Optional server-signed proof for the authenticated relay; no secrets. */
+  approval?: string;
 }
 export function publicHttps(raw: string): URL {
   const u = new URL(raw);
