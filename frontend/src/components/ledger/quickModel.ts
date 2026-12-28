@@ -1,5 +1,6 @@
 import {
   confirmed,
+  suggestedCategory,
   ledgerDay,
   ledgerMonth,
   monthShift,
@@ -64,15 +65,18 @@ export function quickPayload(
   choice: string,
   due: string | null,
   occurred_at: string,
+  rows: LedgerRow[] = [],
+  transfer = false,
 ): LedgerInput {
   const value = choice.trim();
   if (kind !== "expense" && !value) throw new Error("Choose or type a person.");
   return {
-    kind,
+    kind: kind === "expense" && transfer ? "transfer" : kind,
     amount_paise: parsePaise(amount.endsWith(".") ? amount.slice(0, -1) : amount),
     occurred_at,
     person: kind === "expense" ? "Unspecified merchant" : value,
     category: kind === "expense" ? value : "",
+    classification: kind === "expense" && !transfer ? suggestedCategory(value, rows) : null,
     note: "",
     due_on: kind === "expense" ? null : due,
     iou_id: null,

@@ -320,6 +320,21 @@ try {
     assert.equal((await action(next,"done")).status,"obsolete");
     await write("delete",P);await write("delete",X);
   });
+  await check("Daybook backup preserves original rows and owner isolation; transfer and classification are explicit",async()=>{
+    const legacy=id(91), transfer=id(92); await as(A);
+    await write("create",legacy,entry("expense",12345,{category:"Coffee",person:"Unspecified merchant"}));
+    await admin();const before=await val("select to_jsonb(e) from ledger_entries e where id=$1",[legacy]);
+    await run(file("0047_ledger_daybook.sql"));
+    assert.deepEqual(await val("select payload from mypro_ledger_backup.daybook_snapshot where id=$1",[legacy]),before);
+    assert.deepEqual(await val("select to_jsonb(e)-'classification' from ledger_entries e where id=$1",[legacy]),before);
+    await as(A);await assert.rejects(()=>val("select count(*) from mypro_ledger_backup.daybook_snapshot"),/permission denied/);
+    await write("edit",legacy,entry("expense",12345,{category:"Coffee",person:"Unspecified merchant",classification:"Food & drinks"}));
+    assert.equal(await val("select classification from ledger_entries where id=$1",[legacy]),"Food & drinks");
+    await write("create",transfer,entry("transfer",50000,{person:"Bank to wallet"}));
+    assert.equal(await val("select kind from ledger_entries where id=$1",[transfer]),"transfer");
+    await as(B);assert.equal(await val("select count(*)::int from ledger_entries where id=$1",[transfer]),0);
+    await as(A);await write("delete",transfer);await write("delete",legacy);
+  });
   console.log(`${passed} PostgreSQL checks passed.`);
 } finally {
   await db.close();

@@ -1295,3 +1295,6 @@ RSS publisher-only downloads stored on device; separate audio and YouTube clocks
 - Wording is factual and concise; the IOU's stored validation body remains unchanged. Account privacy suppresses amounts before the push payload is created.
 - Background scheduler snooze reuses the existing Expo alarm store. Ledger snooze is signed and idempotent; apply migration 0046 and then enable `NOTIFICATION_LEDGER_SNOOZE_ENABLED=true` on the agent. Review/settlement remains in Ledger.
 - Release gates: migration verification, APK build, real phone (closed app & locked screen), and push/receipt/duplicate regression checks. No deployment or main merge yet.
+
+### Ledger Daybook (0047)
+- Implemented calendar-first history, filterable Activity, analytical Reports, Categories, receipt details and person-wise IOUs on the Ledger branch; home visuals retained. Additive transfer/classification migration with verified original-row snapshot. Production backup, migration and release remain gated; see [LEDGER.md](LEDGER.md).

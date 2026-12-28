@@ -77,7 +77,7 @@ describe("ledger integer arithmetic", () => {
       net: 8000n,
     });
     expect(categories(rows, "2026-12", "expense")).toEqual([
-      { label: "Food", amount: 3000n },
+      { label: "Food & drinks", amount: 3000n },
     ]);
   });
   it("uses IST month boundaries and year rollover", () => {
