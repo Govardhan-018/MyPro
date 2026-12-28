@@ -150,6 +150,7 @@ interface DbHabit {
   reminder_enabled: boolean;
   reminder_time: string | null;
   last_notified_date: string | null;
+  next_run_at?: string | null;
   archived: boolean;
   sort_order: number;
   created_at: string;
@@ -170,6 +171,7 @@ export interface HabitView {
   reminder_enabled: boolean;
   reminder_time: string | null;
   last_notified_date: string | null;
+  next_run_at?: string | null;
   archived: boolean;
   sort_order: number;
   created_at: string;
@@ -195,6 +197,7 @@ function toView(row: DbHabit, logs: string[]): HabitView {
     reminder_enabled: row.reminder_enabled,
     reminder_time: normalizeTime(row.reminder_time),
     last_notified_date: row.last_notified_date,
+    next_run_at:row.next_run_at,
     archived: row.archived,
     sort_order: row.sort_order,
     created_at: row.created_at,
@@ -521,13 +524,13 @@ export class HabitsService {
   async snooze(user: AuthUser, id: string, body: unknown) {
     const {date}=parse(z.object({date:z.string()}),body);
     const {habit,today,timezone}=await this.get(user,id);
-    const due=new Date(Date.now()+3600_000);
+    const due=new Date(Date.now()+600_000);
     const summary=summarizeHabit(habit,habit.logs,today);
     if(date!==today || localDate(due,timezone)!==today || !habit.reminder_enabled || habit.archived || summary.doneToday || !summary.dueToday)
       throw new BadRequestException('This habit no longer needs a reminder today.');
     const key=`habit:${id}:${date}:snooze`;
     const db=this.supabase.admin;
-    const r=await db.from('notification_jobs').upsert({user_id:user.id,occurrence_key:key,category:'habit_nudge',automatic:false,due_at:due.toISOString(),next_attempt_at:due.toISOString(),payload:{kind:'habit_nudge',title:habit.title,body:'Still due today.',deeplink:`/habits?habit=${id}`,data:{habit_id:id,date},fanOut:true}},{onConflict:'user_id,occurrence_key',ignoreDuplicates:true});
+    const r=await db.from('notification_jobs').upsert({user_id:user.id,occurrence_key:key,category:'habit_nudge',automatic:false,due_at:due.toISOString(),next_attempt_at:due.toISOString(),payload:{kind:'habit_nudge',title:habit.title,body:'Still due today.',deeplink:`/habits?habit=${id}`,data:{habit_id:id,date,reminder_time:habit.reminder_time??""},fanOut:true}},{onConflict:'user_id,occurrence_key',ignoreDuplicates:true});
     if(r.error)throw new BadRequestException(r.error.message);
     const saved=one<{due_at:string}>(await db.from('notification_jobs').select('due_at').eq('user_id',user.id).eq('occurrence_key',key).single());
     return {at:saved.due_at};

@@ -24,7 +24,7 @@ export const WEB_URL = stripSlash(process.env.EXPO_PUBLIC_WEB_URL);
 export const isWebConfigured = Boolean(WEB_URL);
 
 /** The marker this build announces itself with. Bump on a breaking shell change. */
-export const SHELL_VERSION = '1.1';
+export const SHELL_VERSION = '1.2';
 
 /**
  * Injected before the page's own scripts run, so `window.__MYPRO_SHELL__` is

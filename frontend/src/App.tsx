@@ -2616,17 +2616,21 @@ function SettingsView({
   const [deliveryNote,setDeliveryNote]=useState("");
   const [testingDelivery,setTestingDelivery]=useState(false);
   const [notifyPrefs,setNotifyPrefs]=useState<Awaited<ReturnType<typeof api.assistant.notificationSettings>>|null>(null);
+  const [notifyDebug,setNotifyDebug]=useState<Awaited<ReturnType<typeof api.assistant.notificationDebug>>|null>(null);
+  const [workerStatus,setWorkerStatus]=useState('Not checked');
+  const refreshDebug=()=>{api.assistant.notificationDebug().then(setNotifyDebug).catch(e=>setDeliveryNote(String(e)));if(!inShell&&'serviceWorker' in navigator) void navigator.serviceWorker.getRegistration('/').then(r=>setWorkerStatus(r?.active?.state??'Not active'));};
   const [notifyJobs,setNotifyJobs]=useState<Awaited<ReturnType<typeof api.assistant.notificationJobs>>>([]);
   useEffect(()=>{
     if(open!=="notifications"||!userEmail)return;
     let active=true;
+    refreshDebug();
     api.assistant.notificationSettings().then(p=>{if(active)setNotifyPrefs(p);}).catch(e=>{if(active)setDeliveryNote(String(e));});
     api.assistant.notificationJobs().then(j=>{if(active)setNotifyJobs(j);}).catch(()=>{});
     return ()=>{active=false;};
   },[open,userEmail]);
-  async function testServerDelivery(){
+  async function testServerDelivery(delay:0|2=0){
     setTestingDelivery(true);setDeliveryNote("");
-    try{const r=await api.assistant.testNotification();setDeliveryNote(r.status+": "+r.reason);setNotifyJobs(await api.assistant.notificationJobs());}
+    try{const r=await api.assistant.testNotification(delay);refreshDebug();setDeliveryNote(r.status+": "+r.reason);setNotifyJobs(await api.assistant.notificationJobs());}
     catch(e){setDeliveryNote(e instanceof Error?e.message:"Could not reach notification service");}
     finally{setTestingDelivery(false);}
   }
@@ -2854,8 +2858,19 @@ function SettingsView({
           )}
 
           <button className="secondary-button" disabled={testingDelivery} onClick={()=>void testServerDelivery()}>
-            {testingDelivery?"Testing delivery…":"Send test notification"}
+            {testingDelivery?"Testing delivery…":"Send now"}
           </button>
+          <button className="secondary-button" disabled={testingDelivery} onClick={()=>void testServerDelivery(2)}>Send in 2 minutes</button>
+          <button className="secondary-button" onClick={()=>{refreshDebug();void api.assistant.notificationJobs().then(setNotifyJobs).catch(e=>setDeliveryNote(String(e)));}}>Refresh diagnostics</button>
+          <div className="settings-hint">
+            <strong>Notification diagnostics</strong>
+            <p>Runtime: {inShell?'Android WebView / native FCM':window.matchMedia('(display-mode: standalone)').matches?'Installed PWA':'Browser'}</p>
+            {!inShell&&<p>Permission: {typeof Notification==='undefined'?'Unsupported':Notification.permission} · Service worker: {workerStatus} · Subscription: {push.status}</p>}
+            {notifyDebug&&<><p>Server Web Push: {notifyDebug.web_push_configured?'Configured':'Missing keys'} · Background action endpoint: {notifyDebug.action_configured?'Configured':'Missing configuration'}</p>
+            <p>Last scheduler run: {notifyDebug.clock?new Date(notifyDebug.clock.started_at).toLocaleString()+' · '+notifyDebug.clock.status:'No run recorded'} {notifyDebug.clock?.reason}</p>
+            <p>Registered devices: {notifyDebug.devices.map(d=>d.channel_type+' '+(d.platform??'')).join(', ')||'None'}</p>
+            {notifyDebug.deliveries.slice(0,12).map((d,i)=><p key={d.job_id+d.device_id+i}>{new Date(d.updated_at).toLocaleString()} · {d.status} · {d.reason} · {d.received_at?"Device acknowledged "+new Date(d.received_at).toLocaleString():"No device acknowledgement"}</p>)}</>}
+          </div>
           {deliveryNote&&<p role="status" className="settings-hint">{deliveryNote}</p>}
           {notifyPrefs&&<div className="settings-panel">
             <label><input type="checkbox" checked={notifyPrefs.automatic_enabled} onChange={e=>setNotifyPrefs({...notifyPrefs,automatic_enabled:e.target.checked})}/> AI-initiated notifications</label>

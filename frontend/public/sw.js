@@ -133,7 +133,7 @@ self.addEventListener('fetch', (event) => {
  * Android shade renders these as tappable buttons; `resume` carries a
  * dedicated deeplink so "Resume" lands on the exact book/episode. */
 const KIND_ACTIONS = {
-  habit_nudge: [{action:"done",title:"Mark done"},{action:"snooze",title:"Snooze 1h"}],
+  habit_nudge: [{action:"done",title:"Mark done"},{action:"snooze",title:"Snooze 10 min"}],
   ledger_nudge: [{action:'done',title:'Mark done'},{action:'snooze',title:'Snooze 10 min'}],
   reading: [{ action: 'resume', title: 'Resume' }],
   podcast: [{ action: 'resume', title: 'Resume' }],
@@ -169,7 +169,7 @@ self.addEventListener('push', (event) => {
        * reminder replaces the first rather than stacking; distinct ids stay
        * distinct. `renotify` lets an updated one re-alert. */
       tag: payload.id ? `mypro-${payload.id}` : kind ? `mypro-${kind}` : 'mypro',
-      renotify: true,
+      renotify: false,
       timestamp: payload.timestamp || Date.now(),
       actions,
       data: {
@@ -177,8 +177,12 @@ self.addEventListener('push', (event) => {
         /* Where "Resume" should land (falls back to the plain deeplink). */
         resumeDeeplink: payload.resumeDeeplink || payload.deeplink || '/',
         id: payload.id || null,
-        kind, habit_id: payload.habit_id, date: payload.date,
+        kind, habit_id: payload.habit_id, date: payload.date, action_token:payload.action_token, action_url:payload.action_url,
       },
+    }).then(async()=>{
+      if(payload.receipt_token&&payload.receipt_url){
+        try{await fetch(payload.receipt_url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:payload.receipt_token})});}catch{}
+      }
     }),
   );
 });
@@ -195,6 +199,14 @@ self.addEventListener('notificationclick', (event) => {
 
   event.waitUntil(
     (async () => {
+      if(habitAction && data.action_token && data.action_url) {
+        try {
+          const response=await fetch(data.action_url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:data.action_token,action:event.action})});
+          if(response.ok)return;
+        }catch {}
+        await self.registration.showNotification('MyPro · Action not saved',{body:'Open MyPro and try again when connected.',icon:'/mypro-logo-light.png',badge:'/notification-badge.png',data:{deeplink:data.deeplink}});
+        return;
+      }
       const clientList = await self.clients.matchAll({
         type: 'window',
         includeUncontrolled: true,

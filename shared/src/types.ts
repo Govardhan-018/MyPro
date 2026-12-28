@@ -436,6 +436,7 @@ export interface HabitRow {
   /** `HH:mm`, in the user's own timezone. */
   reminder_time: string | null;
   last_notified_date: string | null;
+  next_run_at?: string | null;
   archived: boolean;
   sort_order: number;
   created_at: string;

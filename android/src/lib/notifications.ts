@@ -28,7 +28,7 @@ import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import {
   habitDoneHash,
-  planHabitAlarms, localDate, summarizeHabit, type HabitListResponse,
+  type HabitListResponse,
   ledgerReminderHash,
   notificationCategoryFor,
   notificationChannelFor,
@@ -163,8 +163,8 @@ const CATEGORIES: Record<NotificationCategory, Notifications.NotificationAction[
     {identifier:NOTIFICATION_ACTIONS.snooze,buttonTitle:"Snooze 10 min",options:{opensAppToForeground:true}},
   ],
   habit: [
-    { identifier: NOTIFICATION_ACTIONS.done, buttonTitle: 'Mark done', options: { opensAppToForeground: true } },
-    { identifier: NOTIFICATION_ACTIONS.snooze, buttonTitle: 'Snooze 1h', options: { opensAppToForeground: true } },
+    { identifier: NOTIFICATION_ACTIONS.done, buttonTitle: 'Mark done', options: { opensAppToForeground: false } },
+    { identifier: NOTIFICATION_ACTIONS.snooze, buttonTitle: 'Snooze 10 min', options: { opensAppToForeground: false } },
   ],
 };
 
@@ -203,24 +203,9 @@ export async function handleNotificationAction(
   const { content } = request;
   const habit = content.data?.kind === 'habit_nudge';
   if (habit) {
-    const id = content.data?.habit_id, date = content.data?.date;
-    if (typeof id !== 'string' || typeof date !== 'string') return false;
-    try {
-      const res = await client.api.habits.get(id);
-      const summary = summarizeHabit(res.habit,res.habit.logs,res.today);
-      if (res.today !== date || !res.habit.reminder_enabled || res.habit.archived || summary.doneToday || !summary.dueToday ||
-          localDate(new Date(Date.now()+3600000),res.timezone)!==date) return false;
-      const key = `habit:${id}:${date}:snooze`;
-      const snoozeStamp = 'mypro:habit-snooze:'+id;
-      if (await AsyncStorage.getItem(snoozeStamp)===date) return true;
-      await Notifications.scheduleNotificationAsync({identifier:key,content:{
-        title:content.title??'Habit',body:content.body??'Due today.',categoryIdentifier:'habit',
-        sound:'default',data:{...content.data,owner:HABIT_SNOOZE}
-      },trigger:{type:Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,seconds:3600,channelId:'reminders'}});
-      await AsyncStorage.setItem(snoozeStamp,date);
-      await Notifications.dismissNotificationAsync(request.identifier);
-      return true;
-    } catch { return false; }
+    const id=content.data?.habit_id,date=content.data?.date;
+    if(typeof id!=='string'||typeof date!=='string')return false;
+    try {await client.api.habits.snooze(id,date);await Notifications.dismissNotificationAsync(request.identifier);return true;}catch{return false;}
   }
   await Notifications.dismissNotificationAsync(request.identifier).catch(() => undefined);
   try {
@@ -518,7 +503,7 @@ let armedOccurrenceIds:string[]=[];
  */
 export async function registerForPush(armedAt?: Date): Promise<{ ok: boolean; reason?: string }> {
   if (!Device.isDevice) return { ok: false, reason: 'Push needs a real device, not an emulator.' };
-  if (!(await ensurePermission())) return { ok: false, reason: 'Notifications are not allowed.' };
+  if (!(await Notifications.getPermissionsAsync()).granted) return { ok: false, reason: 'Notifications are not allowed.' };
   if (!(await client.auth.getSession())) return { ok: false, reason: 'Not signed in.' };
   await ensureChannel();
 
@@ -526,7 +511,7 @@ export async function registerForPush(armedAt?: Date): Promise<{ ok: boolean; re
   if (!projectId) {
     return {
       ok: false,
-      reason: 'Push is not configured in this build — reminders still arrive; instant alerts do not.',
+      reason: 'Push is not configured in this build — server habit reminders cannot arrive.',
     };
   }
 
@@ -539,6 +524,7 @@ export async function registerForPush(armedAt?: Date): Promise<{ ok: boolean; re
       ...(armedAt ? { armed_at: armedAt.toISOString(), armed_occurrences:[...armedOccurrenceIds,...habitArmedIds].slice(0,500) } : {armed_occurrences:[]}),
     });
     pushToken = token;
+    await AsyncStorage.setItem('mypro:push-token',token);
     return { ok: true };
   } catch (err) {
     pushToken = null;
@@ -569,45 +555,15 @@ function serial<T>(work: () => Promise<T>): Promise<T> {
  * Cancel/replan after every mutation or foreground. If push is registered,
  * the exact occurrence keys tell the server which device already holds it.
  * A passed occurrence stays in a bounded per-device ledger until midnight. */
-async function armHabitList(list?: HabitListResponse): Promise<void> {
+async function armHabitList(_list?: HabitListResponse): Promise<void> {
+  // Habits are server-owned. Cancel snapshot-based alarms from older builds
+  // so another device's completion or edit cannot produce stale reminders.
   try {
-    if (!(await ensurePermission())) { habitError='Android notifications are blocked.'; return; }
-    const auth=await client.auth.getSession();
-    if (!auth) return;
-    const res = list ?? await client.api.habits.list();
-    const now = new Date(), storeKey='mypro:habit-alarm-ledger:'+auth.user.id;
-    const saved=JSON.parse(await AsyncStorage.getItem(storeKey)??'{}') as Record<string,string>;
-    const passed=Object.fromEntries(Object.entries(saved).filter(([key,at])=>key.endsWith(':'+res.today)&&Date.parse(at)<=now.getTime()));
-    const existing = await Notifications.getAllScheduledNotificationsAsync();
-    const byId = new Map(res.habits.map(h=>[h.id,h]));
-    const exact = await NativeModules.MyProPodcast?.exactAlarmAllowed?.();
-    const eligible=exact===false?[]:res.habits.flatMap(h=>planHabitAlarms(h,res.timezone,now,7)).filter(a=>!passed[a.id]);
-    const desired=new Map(eligible.map(a=>[a.id,a]));
-    const retained=new Set<string>();
-    for(const n of existing) {
-      const d=n.content.data, h=byId.get(String(d?.habit_id)), target=desired.get(n.identifier);
-      if(d?.owner===HABIT_OWNER){
-        if(target && saved[n.identifier]===target.at && n.content.title===target.title && n.content.body===target.body){retained.add(n.identifier);continue;}
-        await Notifications.cancelScheduledNotificationAsync(n.identifier);
-      }else if(d?.owner===HABIT_SNOOZE && (!h || !h.reminder_enabled || h.archived || d?.date!==res.today || h.logs.includes(res.today))){
-        await Notifications.cancelScheduledNotificationAsync(n.identifier);
-      }
+    for(const n of await Notifications.getAllScheduledNotificationsAsync()){
+      if([HABIT_OWNER,HABIT_SNOOZE].includes(String(n.content.data?.owner)))await Notifications.cancelScheduledNotificationAsync(n.identifier);
     }
-    habitArmedIds=Object.keys(passed); habitNext=null;
-    habitError=exact===false?'Exact alarms are blocked. Allow Alarms & reminders in Android settings.':null;
-    const next={...passed};
-    for(const a of eligible) {
-      try {
-        if(!retained.has(a.id))await Notifications.scheduleNotificationAsync({identifier:a.id,content:{
-          title:a.title,body:a.body,categoryIdentifier:'habit',sound:'default',priority:Notifications.AndroidNotificationPriority.HIGH,
-          data:{owner:HABIT_OWNER,kind:'habit_nudge',habit_id:a.habitId,date:a.date,hash:`habits?habit=${a.habitId}`}
-        },trigger:{type:Notifications.SchedulableTriggerInputTypes.DATE,date:new Date(a.at),channelId:'reminders'}});
-        next[a.id]=a.at;habitArmedIds.push(a.id);
-        if(!habitNext || a.at<habitNext)habitNext=a.at;
-      }catch(e){habitError=e instanceof Error?e.message:'Could not arm a habit reminder.';}
-    }
-    await AsyncStorage.setItem(storeKey,JSON.stringify(next));
-  } catch(e) { habitError=e instanceof Error?e.message:'Could not arm habit reminders.'; }
+    habitArmedIds=[];habitNext=null;habitError=null;
+  }catch(e){habitError=String(e);}
 }
 export function syncHabits(list?: HabitListResponse): Promise<void> {
   return serial(async()=>{await armHabitList(list); await registerForPush(new Date());});
@@ -652,7 +608,8 @@ export async function clearDeviceForSignOut(): Promise<void> {
   await AsyncStorage.multiRemove(keys.filter(k=>k.startsWith("mypro:habit-alarm-ledger:")||k.startsWith("mypro:habit-snooze:"))).catch(()=>undefined);
   habitArmedIds=[]; habitNext=null;
   await Notifications.dismissAllNotificationsAsync().catch(() => undefined);
-  const token = pushToken;
+  const token = pushToken ?? await AsyncStorage.getItem('mypro:push-token');
+  await AsyncStorage.removeItem('mypro:push-token');
   pushToken = null;
   if (token) await client.api.devices.unregister(token).catch(() => undefined);
 }
@@ -691,7 +648,7 @@ export async function notificationStatus(): Promise<NotificationStatus> {
         ? Device.isDevice
           ? 'Could not register for instant alerts yet.'
           : 'Push needs a real device.'
-        : 'This build has no push configuration; scheduled reminders still work.',
+        : 'This build has no push configuration; server habit reminders cannot arrive.',
     armed,
     lastArm, habitNext, habitError, exactAlarm:await NativeModules.MyProPodcast?.exactAlarmAllowed?.(),
   };
@@ -711,4 +668,14 @@ export async function requestPermissionOrOpenSettings(): Promise<void> {
     if (asked.granted) return;
   }
   await Linking.openSettings().catch(() => undefined);
+}
+
+/** Capability action, no WebView login/token hydration required. */
+export async function handleServerHabitAction(response:Notifications.NotificationResponse):Promise<boolean>{
+  const d=response.notification.request.content.data;
+  if(d?.kind!=='habit_nudge'||!['done','snooze'].includes(response.actionIdentifier)||typeof d.action_url!=='string'||typeof d.action_token!=='string')return false;
+  try{
+    const r=await fetch(d.action_url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:d.action_token,action:response.actionIdentifier})});
+    return r.ok;
+  }catch{return false;}
 }

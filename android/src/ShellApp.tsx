@@ -22,7 +22,7 @@ import { client } from './lib/client';
 import {
   clearDeviceForSignOut,
   fireTestNotification,
-  habitDoneRoute,
+  habitDoneRoute, handleServerHabitAction,
   ledgerReminderRoute,
   handleNotificationAction,
   notificationStatus,
@@ -240,6 +240,7 @@ function Shell() {
     // nudge's "Done" opens Habits with the day to log; a body tap, "Open" or
     // "Read brief" goes to the notification's route.
     const routeResponse = async (response: Notifications.NotificationResponse) => {
+      if(await handleServerHabitAction(response))return;
       const ledgerRoute=await ledgerReminderRoute(response);
       if(ledgerRoute){openHash(ledgerRoute);return;}
       if (await handleNotificationAction(response)) return;

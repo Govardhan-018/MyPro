@@ -538,7 +538,8 @@ export function createApi(
       clear: (mode: 'wipe' | 'archive' = 'wipe') => agentPost<{ ok: true; mode: 'wipe' | 'archive' }>('/assistant/clear', { mode }),
       notificationSettings: () => agentGet<{automatic_enabled:boolean;categories:Record<string,boolean>;quiet_start:string;quiet_end:string;daily_limit:number}>('/assistant/notifications/settings'),
       updateNotificationSettings: (body:{automatic_enabled:boolean;categories:Record<string,boolean>;quiet_start:string;quiet_end:string;daily_limit:number}) => agentPatch<typeof body>('/assistant/notifications/settings',body),
-      testNotification: () => agentPost<{id:string;status:string;reason:string}>('/assistant/notifications/test',{}),
+      testNotification: (delay_minutes:0|2=0) => agentPost<{id:string;status:string;reason:string}>('/assistant/notifications/test',{delay_minutes}),
+      notificationDebug: () => agentGet<{clock:{started_at:string;finished_at:string|null;status:string;reason:string|null;queued:number|null}|null;devices:{id:string;channel_type:string;platform:string}[];deliveries:{job_id:string;device_id:string;status:string;reason:string;updated_at:string;received_at:string|null}[];web_push_configured:boolean;action_configured:boolean}>('/assistant/notifications/debug'),
       notificationJobs: () => agentGet<Array<{id:string;category:string;due_at:string;status:string;reason:string;attempts:number}>>('/assistant/notifications/jobs'),
       settings: () => agentGet<AssistantSettingsRow>('/assistant/settings'),
       updateSettings: (body: Partial<AssistantSettingsRow>) =>

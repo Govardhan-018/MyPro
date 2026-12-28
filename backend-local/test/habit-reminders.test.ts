@@ -88,16 +88,17 @@ describe('the sweep — what a nudge sends (Phase 30.2)', () => {
     const ok = (data: unknown) => ({ data, error: null });
     const chain = (final: unknown) => {
       const c: Record<string, unknown> = {};
-      for (const m of ['select', 'eq', 'not', 'in', 'gte', 'or', 'update']) c[m] = () => c;
+      for (const m of ['select', 'eq', 'not', 'in', 'gte', 'or', 'update', 'lte', 'order']) c[m] = () => c;
       c.limit = async () => final;
       c.then = (resolve: (v: unknown) => void) => resolve(final);
       return c;
     };
     const admin = {
+      rpc: async()=>ok('2026-12-01T01:30:00.000Z'),
       from(table: string) {
         if (table === 'habits') {
           // The read, then the claim (update … select) — both answer "this one".
-          return chain(ok([{ ...base, reminder_enabled: true, archived: false }]));
+          return chain(ok([{ ...base, next_run_at:'2026-11-30T01:30:00.000Z', reminder_enabled: true, archived: false }]));
         }
         if (table === 'profiles') return chain(ok([{ user_id: 'u1', timezone }]));
         if (table === 'habit_logs') return chain(ok([]));
@@ -105,7 +106,7 @@ describe('the sweep — what a nudge sends (Phase 30.2)', () => {
       },
     };
     const sent: { userId: string; payload: Record<string, unknown> }[] = [];
-    const push = { send: async (userId: string, payload: Record<string, unknown>) => (sent.push({ userId, payload }), 'n1') };
+    const push = { enqueue: async (userId: string, payload: Record<string, unknown>) => (sent.push({ userId, payload }), 'n1') };
     const service = new HabitReminderService({ admin } as never, push as never);
     return { service, sent };
   }

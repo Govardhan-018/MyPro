@@ -26,10 +26,27 @@ export class NotificationPreferencesController {
     return r.data;
   }
   @Post('test')
-  async test(@CurrentUser() u:AuthUser){
-    const j=await this.push.enqueue(u.id,{title:'MyPro test notification',body:'This tests delivery from the MyPro server.',kind:'test',deeplink:'/settings'},new Date(),{key:randomUUID(),category:'test'});
+  async test(@CurrentUser() u:AuthUser,@Body() body:{delay_minutes?:number}){
+    const delay=body?.delay_minutes??0;
+    if(delay!==0&&delay!==2)throw new BadRequestException('Delay must be 0 or 2 minutes');
+    const j=await this.push.enqueue(u.id,{title:'MyPro test notification',body:'This tests delivery from the MyPro server.',kind:'test',deeplink:'/settings'},new Date(Date.now()+delay*60_000),{key:randomUUID(),category:'test'});
+    if(delay)return {id:j.id,status:'scheduled',reason:'Scheduled for '+j.due_at};
     const r=await this.push.dispatch(j.id);
     return {id:j.id,status:r?.status??'uncertain',reason:r?.reason??'Delivery could not be confirmed'};
+  }
+  @Get('debug')
+  async debug(@CurrentUser() u:AuthUser){
+    const db=this.db.admin;
+    const [clock,devices,jobs]=await Promise.all([
+      db.from('notification_scheduler_status').select('*').eq('id',1).maybeSingle(),
+      db.from('device_tokens').select('id,channel_type,platform').eq('user_id',u.id),
+      db.from('notification_jobs').select('id').eq('user_id',u.id).order('created_at',{ascending:false}).limit(30)
+    ]);
+    if(clock.error||devices.error||jobs.error)throw new BadRequestException('Could not read diagnostic status');
+    const ids=(jobs.data??[]).map(j=>j.id);
+    const deliveries=ids.length?await db.from('notification_deliveries').select('job_id,device_id,status,reason,updated_at,received_at').in('job_id',ids).order('updated_at',{ascending:false}).limit(50):{data:[],error:null};
+    if(deliveries.error)throw new BadRequestException('Could not read delivery log');
+    return {clock:clock.data,devices:devices.data,deliveries:deliveries.data,web_push_configured:!!(process.env.WEB_PUSH_PUBLIC_KEY&&process.env.WEB_PUSH_PRIVATE_KEY),action_configured:!!(process.env.NOTIFICATION_ACTION_SECRET&&process.env.NOTIFICATION_PUBLIC_URL)};
   }
   @Get('jobs')
   async jobs(@CurrentUser() u:AuthUser){

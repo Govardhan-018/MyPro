@@ -1,8 +1,9 @@
-import { Injectable, Logger, Module } from '@nestjs/common';
+import { Injectable, Logger, Module, Controller, Post, Headers, UnauthorizedException, ServiceUnavailableException } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { SupabaseService } from '../common/supabase.service';
 import { LocalNotificationsModule } from '../notifications/notifications.module';
 import { PushService } from '../notifications/push.service';
+import { timingSafeEqual } from 'node:crypto';
 import { env } from '../config/env';
 import {
   addDays,
@@ -16,6 +17,7 @@ import {
 
 export interface ReminderHabit {
   id: string;
+  next_run_at?: string;
   user_id: string;
   title: string;
   frequency_type: HabitCadence['frequency_type'];
@@ -100,7 +102,7 @@ export class HabitReminderService {
 
   @Cron(CronExpression.EVERY_MINUTE)
   async tick(now: Date = new Date()): Promise<number> {
-    if (!env().SCHEDULER_ENABLED || this.running) return 0;
+    if (!env().SCHEDULER_ENABLED || process.env.NOTIFICATION_CRON_SECRET || this.running) return 0;
     this.running = true;
     try {
       return await this.sweep(now);
@@ -112,7 +114,7 @@ export class HabitReminderService {
     }
   }
 
-  private async sweep(now: Date): Promise<number> {
+  async sweep(now: Date): Promise<number> {
     const db = this.supabase.admin;
     const { data, error } = await db
       .from('habits')
@@ -122,14 +124,11 @@ export class HabitReminderService {
       .eq('reminder_enabled', true)
       .eq('archived', false)
       .not('reminder_time', 'is', null)
-      .limit(1000);
+      .lte('next_run_at', now.toISOString())
+      .order('next_run_at')
+      .limit(100);
     if (error) {
-      // Migration 0027 not applied yet: say so once, not every minute.
-      if (!this.warnedMissing) {
-        this.logger.warn(`habit reminders idle: ${error.message}`);
-        this.warnedMissing = true;
-      }
-      return 0;
+      throw new Error(error.message);
     }
     const habits = (data ?? []) as ReminderHabit[];
     if (!habits.length) return 0;
@@ -139,11 +138,11 @@ export class HabitReminderService {
     const zones = new Map(
       ((profiles.data ?? []) as { user_id: string; timezone: string | null }[]).map((p) => [
         p.user_id,
-        p.timezone || 'UTC',
+        p.timezone || 'Asia/Kolkata',
       ]),
     );
     if (profiles.error) throw new Error(profiles.error.message);
-    const zoneOf = (id: string) => zones.get(id) ?? 'UTC';
+    const zoneOf = (id: string) => zones.get(id) ?? 'Asia/Kolkata';
 
     // Only habits whose time has arrived need their logs read.
     const ripe = habits.filter((h) => {
@@ -151,17 +150,16 @@ export class HabitReminderService {
       const zone = zoneOf(h.user_id);
       return time && h.last_notified_date !== localDate(now, zone) && localTime(now, zone) >= time;
     });
-    if (!ripe.length) return 0;
+
 
     const since = addDays(localDate(now, 'UTC'), -LOG_LOOKBACK_DAYS - 1);
     const logs = await db
       .from('habit_logs')
       .select('habit_id, completed_date')
-      .in('habit_id', ripe.map((h) => h.id))
+      .in('habit_id', habits.map((h) => h.id))
       .gte('completed_date', since);
     if (logs.error) {
-      this.logger.error(`habit logs read failed: ${logs.error.message}`);
-      return 0;
+      throw new Error(logs.error.message);
     }
     const byHabit = new Map<string, string[]>();
     for (const r of (logs.data ?? []) as { habit_id: string; completed_date: string }[]) {
@@ -171,26 +169,56 @@ export class HabitReminderService {
     }
 
     let sent = 0;
-    for (const nudge of pickNudges(ripe, zoneOf, (id) => byHabit.get(id) ?? [], now)) {
-      const text = nudgeText(nudge);
-      const id=await this.push.send(nudge.habit.user_id, {
-        title: text.title,
-        body: text.body,
-        deeplink: `/habits?habit=${nudge.habit.id}`,
-        kind: 'habit_nudge',
-        // For the phone's "Done" button: which habit, and the day it is for
-        // (the server refuses any day but today, so a stale tap is harmless).
-        data: { habit_id: nudge.habit.id, date: nudge.today, reminder_time: normalizeTime(nudge.habit.reminder_time) ?? "" },
-      },{automatic:false,category:"habit_nudge",key:`habit:${nudge.habit.id}:${nudge.today}`});
-      if(id){await db.from("habits").update({last_notified_date:nudge.today}).eq("id",nudge.habit.id);sent++;}
+    const nudges = new Map(pickNudges(ripe, zoneOf, id => byHabit.get(id) ?? [], now).map(n => [n.habit.id, n]));
+    for (const habit of habits) {
+      const nudge = nudges.get(habit.id);
+      // Do not replay yesterday's reminder or flood the phone after a long outage.
+      if (nudge && habit.next_run_at && now.getTime()-Date.parse(habit.next_run_at)<3600_000) {
+        const text = nudgeText(nudge);
+        await this.push.enqueue(habit.user_id, {
+          ...text, deeplink: `/habits?habit=${habit.id}`, kind:'habit_nudge',
+          data:{habit_id:habit.id,date:nudge.today,reminder_time:normalizeTime(habit.reminder_time) ?? ''}
+        },new Date(habit.next_run_at),{key:`habit:${habit.id}:${nudge.today}`,category:'habit_nudge'});
+        sent++;
+      }
+      const next = await db.rpc('habit_next_run',{p_user:habit.user_id,p_time:habit.reminder_time,p_now:now.toISOString()});
+      if(next.error)throw new Error(next.error.message);
+      const advanced=await db.from('habits').update({next_run_at:next.data}).eq('id',habit.id).eq('next_run_at',habit.next_run_at);
+      if(advanced.error)throw new Error(advanced.error.message);
     }
     if (sent) this.logger.log(`sent ${sent} habit nudge${sent === 1 ? '' : 's'}`);
     return sent;
   }
 }
 
+@Controller('internal/notification-tick')
+export class NotificationTickController {
+  constructor(private readonly habits: HabitReminderService, private readonly push: PushService, private readonly supabase: SupabaseService) {}
+  @Post()
+  async run(@Headers('authorization') authorization?: string) {
+    const secret=process.env.NOTIFICATION_CRON_SECRET;
+    if(!secret || secret.length<32)throw new ServiceUnavailableException('Notification clock not configured');
+    const expected=Buffer.from('Bearer '+secret), actual=Buffer.from(authorization??'');
+    if(actual.length!==expected.length || !timingSafeEqual(actual,expected))throw new UnauthorizedException();
+    const db=this.supabase.admin, started_at=new Date().toISOString();
+    const start=await db.from('notification_scheduler_status').upsert({id:1,started_at,finished_at:null,status:'running',queued:null,reason:null});
+    if(start.error)throw new ServiceUnavailableException('Scheduler status unavailable');
+    try{
+      const queued=await this.habits.sweep(new Date());
+      await this.push.drain();
+      const saved=await db.from('notification_scheduler_status').update({finished_at:new Date().toISOString(),status:'ok',queued}).eq('id',1).eq('started_at',started_at);
+      if(saved.error)throw new Error(saved.error.message);
+      return {queued,status:'ok'};
+    }catch(e){
+      await db.from('notification_scheduler_status').update({finished_at:new Date().toISOString(),status:'failed',reason:String(e).slice(0,300)}).eq('id',1).eq('started_at',started_at);
+      throw new ServiceUnavailableException('Notification tick failed');
+    }
+  }
+}
+
 @Module({
   imports: [LocalNotificationsModule],
   providers: [HabitReminderService],
+  controllers: [NotificationTickController],
 })
 export class HabitsModule {}

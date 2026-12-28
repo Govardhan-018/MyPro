@@ -8,5 +8,5 @@
     }
   },
   "include": ["**/*.ts", "**/*.tsx", "../shared/src"],
-  "exclude": ["android", "ios", "node_modules"]
+  "exclude": ["android", "ios", "node_modules", "../shared/src/**/*.test.ts"]
 }

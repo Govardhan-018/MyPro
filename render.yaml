@@ -213,6 +213,12 @@ services:
       # The PUBLIC key also goes to mypro-core and the frontend.
       - key: WEB_PUSH_PUBLIC_KEY
         sync: false
+      - key: NOTIFICATION_CRON_SECRET
+        sync: false
+      - key: NOTIFICATION_ACTION_SECRET
+        sync: false
+      - key: NOTIFICATION_PUBLIC_URL
+        sync: false
       - key: WEB_PUSH_PRIVATE_KEY
         sync: false
       - key: WEB_PUSH_SUBJECT

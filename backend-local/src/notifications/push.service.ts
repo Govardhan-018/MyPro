@@ -3,6 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import webpush, { type PushSubscription, type SendResult, WebPushError } from 'web-push';
 import { SupabaseService } from '../common/supabase.service';
 import { localDate, localTime, normalizeTime, summarizeHabit } from '../habits/habit-engine';
+import { signHabitAction, signReceipt } from './habit-action';
 import { env } from '../config/env';
 
 /** What the user actually sees, on whatever surface reaches them. */
@@ -189,9 +190,10 @@ export class PushService {
           db.from('habits').select('*,habit_days(day_of_week)').eq('user_id',j.user_id).eq('id',p.data.habit_id).maybeSingle(),
           db.from('habit_logs').select('completed_date').eq('habit_id',p.data.habit_id).eq('user_id',j.user_id).order('completed_date',{ascending:false}).limit(1000),
           db.from('profiles').select('timezone').eq('user_id',j.user_id).maybeSingle()]);
-        if(h.error||l.error||profile.error)return finish('failed','Could not recheck habit');
-        const zone=profile.data?.timezone??'UTC', now=new Date(), day=localDate(now,zone);
+        if(h.error||l.error||profile.error)return j.attempts<3?finish('scheduled','Could not recheck habit; retrying',{next_attempt_at:new Date(Date.now()+60_000).toISOString()}):finish('failed','Could not recheck habit');
+        const zone=profile.data?.timezone||'Asia/Kolkata', now=new Date(), day=localDate(now,zone);
         const time=normalizeTime(h.data?.reminder_time??null);
+        if(Date.now()-Date.parse(j.due_at)>3600_000)return finish('suppressed','Habit reminder expired');
         if(!h.data||h.data.archived||!h.data.reminder_enabled||!time||day!==p.data.date||(p.data.reminder_time&&p.data.reminder_time!==time)||localTime(now,zone)<time)
           return finish('suppressed','Habit reminder is no longer due');
         const summary=summarizeHabit({...h.data,custom_days:(h.data.habit_days??[]).map((d:{day_of_week:number})=>d.day_of_week)},(l.data??[]).map(r=>r.completed_date),day);
@@ -219,6 +221,11 @@ export class PushService {
         if(link.error)return finish('failed','Could not link notification record');
       }
       if(p.fanOut===false)return finish('sent','Recorded in app only');
+      const actionSecret=process.env.NOTIFICATION_ACTION_SECRET, base=process.env.NOTIFICATION_PUBLIC_URL;
+      const outbound:NotifyPayload={...p,data:{...p.data}};
+      if(p.kind==='habit_nudge' && actionSecret && actionSecret.length>=32 && base?.startsWith("https://")){
+        outbound.data={...outbound.data,action_token:signHabitAction(j.id,Date.parse(j.due_at)+2*3600_000,actionSecret),action_url:base.replace(/\/$/,'').replace(/\/api\/v1$/,'')+'/api/v1/internal/habit-action'};
+      }
       const devices=await this.devicesFor(j.user_id);
       if(!devices.length){
         if(!j.automatic&&j.attempts<3)return finish('scheduled','No enabled registered device; retrying',{next_attempt_at:new Date(Date.now()+120_000).toISOString()});
@@ -228,13 +235,18 @@ export class PushService {
         const current=await db.from('notification_deliveries').select('status').eq('job_id',id).eq('device_id',d.id).maybeSingle();
         if(current.error)throw new Error(current.error.message);
         if(current.data&&current.data.status!=='failed')return current.data.status as string;
-        const local=d.channel_type==='fcm'&&(d.armed_occurrences?.includes(j.occurrence_key) || (p.localCopy && p.scheduleId && d.armed_occurrences?.includes(p.scheduleId+':'+new Date(p.localCopy.dueAt).toISOString())))&&(!p.localCopy||Date.parse(d.armed_at??'')>=Date.parse(String(p.localCopy.scheduleUpdatedAt)));
+        const local=p.kind!=='habit_nudge'&&d.channel_type==='fcm'&&(d.armed_occurrences?.includes(j.occurrence_key) || (p.localCopy && p.scheduleId && d.armed_occurrences?.includes(p.scheduleId+':'+new Date(p.localCopy.dueAt).toISOString())))&&(!p.localCopy||Date.parse(d.armed_at??'')>=Date.parse(String(p.localCopy.scheduleUpdatedAt)));
         const claim=await db.from('notification_deliveries').upsert({job_id:id,device_id:d.id,status:local?'local':'sending',reason:local?'Exact occurrence armed on phone':null}).select('status').single();
         if(claim.error)throw new Error(claim.error.message);
         if(local)return 'local';
         let status='failed',reason='Gateway rejected the notification';
         try {
-          const ok=d.channel_type==='web_push'?await this.sendWebPush(d,notificationId!,p):await this.sendExpoPush(d,notificationId!,p);
+          const devicePayload={...outbound,data:{...outbound.data}};
+          if(actionSecret&&actionSecret.length>=32&&base?.startsWith('https://')){
+            devicePayload.data.receipt_token=signReceipt(id,d.id,Date.now()+25*3600_000,actionSecret);
+            devicePayload.data.receipt_url=base.replace(/\/$/,'').replace(/\/api\/v1$/,'')+'/api/v1/internal/habit-action/receipt';
+          }
+          const ok=d.channel_type==='web_push'?await this.sendWebPush(d,notificationId!,devicePayload):await this.sendExpoPush(d,notificationId!,devicePayload);
           if(ok){status='sent';reason='Gateway accepted (phone receipt not confirmed)';}
         }catch(e){status='uncertain';reason=String(e).slice(0,300);}
         const saved=await db.from('notification_deliveries').update({status,reason,updated_at:new Date().toISOString()}).eq('job_id',id).eq('device_id',d.id);
@@ -383,8 +395,9 @@ export class PushService {
           deeplink: payload.deeplink ?? null,
           kind: payload.kind ?? null,
           habit_id: payload.data?.habit_id, date: payload.data?.date,
+          action_token:payload.data?.action_token, action_url:payload.data?.action_url, receipt_token:payload.data?.receipt_token, receipt_url:payload.data?.receipt_url,
         }),
-        { TTL: payload.kind === "habit_nudge" ? 120 : 60 * 60 * 24, timeout: PUSH_TIMEOUT_MS },
+        { TTL: payload.kind === "habit_nudge" ? 3600 : 60 * 60 * 24, urgency: "high", timeout: PUSH_TIMEOUT_MS },
       );
       return res.statusCode >= 200 && res.statusCode < 300;
     } catch (err) {
@@ -395,7 +408,7 @@ export class PushService {
         await this.forget(device.id);
         return false;
       }
-      if(err instanceof WebPushError && err.statusCode>=400 && err.statusCode<500)return false;
+      if(err instanceof WebPushError && err.statusCode>=400)return false;
       throw err;
     }
   }
@@ -441,7 +454,7 @@ export class PushService {
           // late" bug.
           priority: 'high',
           // A reminder that cannot be delivered within a day is stale.
-          ttl: payload.kind === "habit_nudge" ? 120 : 60 * 60 * 24,
+          ttl: payload.kind === "habit_nudge" ? 3600 : 60 * 60 * 24,
           channelId: channelForKind(payload.kind),
           ...pushPresentation(payload.kind),
           data: {
