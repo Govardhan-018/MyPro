@@ -28,6 +28,7 @@ export interface PdfBlock {
   text: string;
   /** 1 or 2 for headings — the outline depth the size implies. */
   level?: number;
+  region?: PdfOcrRegion['role'];
 }
 
 /** One extracted page. `empty` means the page carried no selectable text. */
@@ -55,6 +56,11 @@ export interface PdfPage {
    * arrives as a paragraph and `blocks` carries no heading ranks.
    */
   ocr?: boolean;
+  /** Independently recognised regions, never mixed into the body stream. */
+  regions?: PdfOcrRegion[];
+  /** Low-confidence or conflicting image readings require inspection. */
+  reviewRequired?: boolean;
+  printedPageNumber?: string;
 }
 
 /** The document's own header information, as the file declares it. */
@@ -99,9 +105,11 @@ export interface PdfTextDoc {
   fileName?: string;
   /** Version of the deterministic reflow rules, separate from the JSON schema. */
   extractionRevision?: number;
+  /** A scan with an untrusted text layer must be OCRed from pixels. */
+  forceOcr?: boolean;
 }
 
-export const PDF_EXTRACTION_REVISION = 3;
+export const PDF_EXTRACTION_REVISION = 4;
 
 export function emptyDoc(pageCount: number, fileName?: string): PdfTextDoc {
   return {
@@ -117,7 +125,7 @@ export function emptyDoc(pageCount: number, fileName?: string): PdfTextDoc {
 
 /** True when every page of the document has been extracted. */
 export function isComplete(doc: PdfTextDoc): boolean {
-  return doc.pageCount > 0 && Object.keys(doc.pages).length >= doc.pageCount;
+  return doc.pageCount > 0 && Number.isInteger(doc.pageCount) && Object.keys(doc.pages).length === doc.pageCount && Array.from({length:doc.pageCount},(_,i)=>doc.pages[String(i+1)]?.page===i+1).every(Boolean);
 }
 
 /** Cheap structural validation for JSON arriving from cache or the cloud. */
@@ -171,6 +179,8 @@ export interface PdfPageImage {
 export interface PdfHandle {
   pageCount: number;
   textItems(page: number): Promise<PdfTextItem[]>;
+  /** Check image dominance and invisible text before trusting embedded OCR. */
+  needsOcr?(page: number): Promise<boolean>;
   outline?(): Promise<PdfOutlineNode[]>;
   /** Title, author, producer… as the file declares them. */
   info?(): Promise<PdfDocInfo>;
@@ -196,8 +206,16 @@ export interface PdfEngine {
  * know which one is in use. It runs on the device, so a scanned PDF is never
  * uploaded anywhere to be read.
  */
+export interface PdfOcrRegion {
+  role: 'body' | 'margin' | 'header' | 'footer' | 'index' | 'graphic';
+  box: [number, number, number, number];
+  paragraphs: string[];
+  uncertain: { text: string; alternative?: string }[];
+  corrections?: { from: string; to: string }[];
+}
 export interface PdfOcr {
   recognize(image: PdfPageImage): Promise<string>;
+  recognizeRegions?(image: PdfPageImage): Promise<PdfOcrRegion[]>;
   /** Release the worker once a book is done with it. */
   dispose?(): void | Promise<void>;
 }
@@ -206,6 +224,7 @@ export interface PdfOcr {
 export interface PdfTextStore {
   load(key: string): Promise<PdfTextDoc | null>;
   save(key: string, doc: PdfTextDoc): Promise<void>;
+  savePage?(key: string, doc: PdfTextDoc, page: PdfPage): Promise<void>;
 }
 
 /** The cloud copy (Supabase Storage via Render-brokered signed URLs). */
@@ -616,6 +635,8 @@ export interface PdfTextSourceOptions {
   /** Pages per background chunk (keeps the UI responsive). */
   chunkSize?: number;
   onChange?: () => void;
+  /** Serialise extraction of the same document across reader/download clients. */
+  exclusive?: (key:string, work:()=>Promise<void>)=>Promise<void>;
 }
 
 export interface PdfTextSource {
@@ -666,16 +687,17 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
     notify();
   };
 
-  const persist = async () => {
+  const persist = async (page?: PdfPage) => {
     if (!doc || !dirty) return;
     dirty = false;
     const snapshot = doc;
     try {
-      await options.store?.save(options.key, snapshot);
+      if (page && snapshot.ocr && snapshot.scanned === undefined && options.store?.savePage) await options.store.savePage(options.key, snapshot, page);
+      else await options.store?.save(options.key, snapshot);
     } catch {
       /* the cache is a convenience; reading must not fail because of it */
     }
-    if (isComplete(snapshot)) {
+    if (isComplete(snapshot) && (!snapshot.ocr || snapshot.scanned !== undefined)) {
       try {
         await options.remote?.save(snapshot);
       } catch {
@@ -686,9 +708,18 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
 
   const extract = async (page: number, openingPage = false): Promise<void> => {
     if (!handle || !doc || disposed) return;
-    if (doc.pages[String(page)]) return;
+    if (doc.pages[String(page)] || doc.forceOcr) return;
     if (page < 1 || page > doc.pageCount) return;
     try {
+      // Never expose a hidden OCR layer as trusted prose. Sampled scans are
+      // handled before opening; a later unexpected raster page also switches
+      // the unfinished document to full-page OCR.
+      if (doc.extractionRevision === PDF_EXTRACTION_REVISION && canOcr() && await handle.needsOcr?.(page)) {
+        doc.forceOcr = true;
+        doc.ocr = true;
+        dirty = true;
+        return;
+      }
       const blocks = groupBlocks(await handle.textItems(page));
       if (disposed || !doc) return;
 
@@ -729,12 +760,13 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
         for (let p = page; p < page + chunkSize && p <= doc.pageCount; p++) {
           await extract(p);
         }
+        if (doc.forceOcr) break;
         await yieldToUi();
       }
       if (disposed || !doc) return;
       const anyText = Object.values(doc.pages).some((p) => p.paragraphs.length > 0);
 
-      if ((!anyText || (doc.ocr && Object.values(doc.pages).some(p => p.empty && !p.ocr))) && canOcr()) {
+      if ((doc.forceOcr || !anyText || (doc.ocr && Object.values(doc.pages).some(p => p.empty && !p.ocr))) && canOcr()) {
         // Nothing selectable anywhere: this is a scan. Recognising it is the
         // difference between a book you can read and a file you cannot.
         await runOcr();
@@ -776,47 +808,59 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
 
     const ocr = options.ocr;
     const render = handle.renderPage.bind(handle);
+    // Remove only unpublished provisional native pages, never a completed
+    // cached/remote book (boot returns that unchanged). Existing annotations
+    // on old books require a separately approved migration.
+    if (doc.forceOcr) for (const [key, p] of Object.entries(doc.pages)) if (!p.ocr) delete doc.pages[key];
     let recognised = Object.values(doc.pages).filter(page => page.paragraphs.length > 0).length;
 
     try {
-      for (let page = 1; page <= doc.pageCount; page++) {
+      const first = Math.min(doc.pageCount, Math.max(1, options.initialPage ?? 1));
+      const order = [first, ...Array.from({ length: doc.pageCount }, (_, i) => i + 1).filter(p => p !== first)];
+      for (const page of order) {
         if (disposed || !doc) return;
         // A page already recognised in an earlier sitting is left alone.
-        if (doc.pages[String(page)]?.paragraphs.length) continue;
+        if (doc.pages[String(page)]?.ocr || (!doc.forceOcr && doc.pages[String(page)]?.paragraphs.length)) continue;
 
         try {
-          // 2× renders text large enough for recognition without making the
-          // image so big that a long book exhausts memory.
-          const image = await render(page, 2);
-          if (!image || disposed || !doc) continue;
-
-          const text = await ocr.recognize(image);
+          // Render close to 216 DPI; only one page is held at a time.
+          const image = await render(page, 3);
           if (disposed || !doc) return;
+          if (!image) throw new Error('Page could not be rendered');
 
-          const paragraphs = ocrParagraphs(text);
+          const regions = await ocr.recognizeRegions?.(image);
+          const blocks: PdfBlock[] = regions ? regions.filter(r => r.role === 'body' || r.role === 'index' || r.role === 'margin').flatMap(r => r.paragraphs.map(text => ({ kind: 'paragraph' as const, text, region:r.role }))) : ocrParagraphs(await ocr.recognize(image)).map(text=>({kind:'paragraph',text}));
+          const paragraphs = paragraphsOf(blocks);
+          if (disposed || !doc) return;
+          // Footer page number is metadata, not body prose. Only an isolated
+          // number or a number outside a LAW/section label is accepted.
+          const footer = regions?.filter(r=>r.role==='footer').flatMap(r=>r.paragraphs).join(' ').trim();
+          const footerReliable = !regions?.some(r=>r.role==='footer'&&r.uncertain.length);
+          const printedPageNumber = footerReliable ? (footer?.match(/^(\d{1,4})\s+(?:LAW|CHAPTER|PART)\b/i)?.[1] ?? footer?.match(/^(?:(?:LAW|CHAPTER|PART)\s+\d{1,4}\s+|(?:INDEX|CONTENTS)\s+)?(\d{1,4}|[ivxlcdm]{1,7})$/i)?.[1]) : undefined;
           doc.pages[String(page)] = {
             page,
             // One block per paragraph: without font metrics there is no
             // honest way to tell a heading from a line of body text.
-            blocks: paragraphs.map((paragraph) => ({ kind: 'paragraph', text: paragraph })),
+            blocks,
             paragraphs,
             ocr: true,
+            ...(printedPageNumber ? { printedPageNumber } : {}),
+            ...(regions ? { regions, reviewRequired: regions.some(r => r.role === 'graphic' || r.uncertain.length > 0) } : {}),
             ...(paragraphs.length ? {} : { empty: true }),
           };
           if (paragraphs.length) recognised += 1;
           dirty = true;
           notify();
         } catch {
-          // A page the recogniser chokes on is marked empty and skipped,
-          // exactly as an unreadable page is in the text pass.
-          doc.pages[String(page)] = { page, blocks: [], paragraphs: [], empty: true, ocr: true };
+          if (disposed || !doc) return;
+          // Failed pages are NOT completed or cached as successful blanks.
+          delete doc.pages[String(page)];
           dirty = true;
           notify();
         }
 
-        // Persist every few pages rather than every page: the whole document
-        // is rewritten each time, and that cost grows with the book.
-        if (page % 4 === 0) await persist();
+        // Persist each successful page independently where supported.
+        await persist(doc.pages[String(page)]);
         await yieldToUi();
       }
 
@@ -824,6 +868,10 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
       doc.ocr = true;
       // Still nothing after recognition: an image-only PDF of photographs,
       // say. `scanned` is then the honest final answer.
+      if (!isComplete(doc)) {
+        error = 'Some OCR pages could not be read. Reopen the book to resume.';
+        dirty = true; await persist(); setStatus('error'); return;
+      }
       doc.scanned = recognised === 0;
       dirty = true;
       await persist();
@@ -852,7 +900,13 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
     // Resume at the actual reading position. The old front-to-back pass
     // could leave a reader at page 200 waiting for pages 1–199 to extract.
     const first = Math.min(handle.pageCount, Math.max(1, options.initialPage ?? 1));
-    await extract(first, true);
+    // Preflight several positions so a mixed document with just one scan
+    // or a cover image is not accidentally published as native text.
+    if (doc.extractionRevision === PDF_EXTRACTION_REVISION && canOcr() && opened.needsOcr && !doc.forceOcr) {
+      const sample = [...new Set([first, Math.min(2, handle.pageCount), Math.ceil(handle.pageCount / 2), handle.pageCount])];
+      for (const p of sample) if (await opened.needsOcr(p)) { doc.forceOcr = true; doc.ocr = true; break; }
+    }
+    if (!doc.forceOcr) await extract(first, true);
     if (disposed) return false;
     if (opened.info) {
       try {
@@ -872,13 +926,14 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
     dirty = true;
     if (disposed) return false;
     // Fill the visible neighbourhood before the rest of the book.
-    for (let p = first + 1; p <= Math.min(first + windowSize, doc.pageCount); p++) await extract(p);
-    setStatus('ready');
-    void runBackground();
+    if (!doc.forceOcr) for (let p = first + 1; p <= Math.min(first + windowSize, doc.pageCount); p++) await extract(p);
+    setStatus(doc.forceOcr ? 'ocr' : 'ready');
+    await runBackground();
     return true;
   };
 
   const boot = async () => {
+    if (disposed) return;
     try {
       const cached = (await options.store?.load(options.key)) ?? null;
       if (disposed) return;
@@ -951,7 +1006,7 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
     }
   };
 
-  void boot();
+  void (options.exclusive ? options.exclusive(options.key,boot) : boot()).catch(err=>{if(!disposed){error=err instanceof Error?err.message:String(err);setStatus('error');}});
 
   return {
     get status() {
@@ -971,7 +1026,7 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
     },
     page: (page: number) => doc?.pages[String(page)] ?? null,
     ensure: async (page: number) => {
-      if (!handle || !doc) return;
+      if (!handle || !doc || doc.forceOcr || status === 'ocr') return;
       for (let p = Math.max(1, page - 1); p <= Math.min(doc.pageCount, page + windowSize); p++) {
         await extract(p);
       }
@@ -994,6 +1049,7 @@ export function createPdfTextSource(options: PdfTextSourceOptions): PdfTextSourc
     doc: () => doc,
     dispose: () => {
       disposed = true;
+      void options.ocr?.dispose?.();
       void handle?.close?.();
       handle = null;
       void inspectionHandle?.then((opened) => opened?.close?.()).catch(() => {});
