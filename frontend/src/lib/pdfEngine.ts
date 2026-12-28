@@ -87,11 +87,35 @@ export const pdfEngine: PdfEngine = {
     const task = pdfjs.getDocument({
       data: new Uint8Array(bytes),
       disableAutoFetch: true,
+      wasmUrl: new URL(`${import.meta.env.BASE_URL}assets/pdf-decoders/`, window.location.href).href,
     });
     const doc = await task.promise;
 
     return {
       pageCount: doc.numPages,
+
+      async needsOcr(pageNumber: number): Promise<boolean> {
+        const page = await doc.getPage(pageNumber);
+        try {
+          const list = await page.getOperatorList();
+          const area = page.getViewport({ scale: 1 }).width * page.getViewport({ scale: 1 }).height;
+          // Track image transforms through nested PDF save/restore operators.
+          let determinant = 1; const stack: number[] = [];
+          let hidden = false, raster = false;
+          for (let i=0;i<list.fnArray.length;i++) {
+            const op=list.fnArray[i], args=list.argsArray[i];
+            if (op===pdfjs.OPS.save) stack.push(determinant);
+            else if (op===pdfjs.OPS.restore) determinant=stack.pop() ?? 1;
+            else if (op===pdfjs.OPS.transform && args) determinant *= Math.abs(args[0]*args[3]-args[1]*args[2]);
+            else if (op===pdfjs.OPS.setTextRenderingMode && args?.[0]===3) hidden=true;
+            else if ((op===pdfjs.OPS.paintImageXObject || op===pdfjs.OPS.paintInlineImageXObject) && determinant / area >= .7) raster=true;
+          }
+          const content=await page.getTextContent();
+          const text=content.items.filter(isTextItem).map(i=>i.str).join('');
+          if (hidden || (raster && (text.trim().length > 0 || pageNumber !== 1))) return true;
+          return !!text && (text.match(/[\uFFFD\u0000-\u0008]/g)?.length ?? 0) / text.length > .015;
+        } finally { page.cleanup(); }
+      },
 
       async textItems(pageNumber: number): Promise<PdfTextItem[]> {
         const page = await doc.getPage(pageNumber);

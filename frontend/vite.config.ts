@@ -36,6 +36,7 @@ export default defineConfig(({ mode }) => {
       figmaReactRefreshBoundaryFallback(),
       figmaMakeKitPlugin({ storiesGlob: "/src/**/*.stories.{ts,tsx,js,jsx}" }),
       figmaLinkedPackageSourcemaps(),
+      pdfDecoderAssets(),
       offlineAssetManifest(),
     ],
     resolve: {
@@ -531,5 +532,22 @@ function figmaLinkedPackageSourcemaps(): Plugin {
       delete map.sourceRoot;
       return { code: code.replace(sourceMappingUrl, ""), map };
     },
+  };
+}
+
+/** PDF.js resolves decoder names relative to wasmUrl, including JBIG2 scans. */
+function pdfDecoderAssets(): Plugin {
+  const dir = path.resolve(__dirname, 'node_modules/pdfjs-dist/wasm');
+  const files = () => fs.readdirSync(dir).filter(n => /\.(wasm|js)$/.test(n) || n.startsWith("LICENSE_"));
+  return { name: 'mypro-pdf-decoders',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const name = req.url?.split('?')[0].split('/').pop() ?? '';
+        if (!req.url?.includes('/assets/pdf-decoders/') || !files().includes(name)) return next();
+        res.setHeader('Content-Type', name.endsWith('.wasm') ? 'application/wasm' : 'application/javascript');
+        res.end(fs.readFileSync(path.join(dir, name)));
+      });
+    },
+    generateBundle() { for (const name of files()) this.emitFile({ type: 'asset', fileName: `assets/pdf-decoders/${name}`, source: fs.readFileSync(path.join(dir,name)) }); },
   };
 }

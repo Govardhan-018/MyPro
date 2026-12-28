@@ -1838,6 +1838,8 @@ const key = `${page}-${idx}`;
           </div>
         )}
 
+        {pdfText?.page(page)?.reviewRequired && <div className="sheet-text-status" role="status"><details><summary>OCR contains uncertain words. Compare with the original page.</summary>
+          {pdfText?.page(page)?.regions?.flatMap(region=>region.uncertain).map((word,i)=><span key={i} style={{display:'inline-block',marginInlineEnd:'0.5em'}}>{word.text}{word.alternative?` → ${word.alternative}?`:''}</span>)}</details></div>}
         {content.blocks?.length ? (
           <div className="sheet-paragraphs">
             {(() => {
@@ -1861,7 +1863,11 @@ const key = `${page}-${idx}`;
                   );
                 }
                 paragraphIndex += 1;
-                return renderParagraph(page, block.text, paragraphIndex, content, preview);
+                const rendered=renderParagraph(page, block.text, paragraphIndex, content, preview);
+                if(block.region==='margin') return <aside key={`margin-${blockIndex}`} className="sheet-block-caption" style={{borderInlineStart:'2px solid currentColor',paddingInlineStart:'1em'}}>
+                  {content.blocks?.[blockIndex-1]?.region!=='margin' && <div className="sheet-block-subheading">Margin story</div>}{rendered}
+                </aside>;
+                return rendered;
               });
             })()}
           </div>

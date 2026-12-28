@@ -26,6 +26,8 @@ import type { LibraryItem } from "../types/library";
 import { api } from "./api";
 import { isApiConfigured } from "./env";
 import { pdfEngine } from "./pdfEngine";
+import { createPdfOcr } from "./pdfOcr";
+import { withPdfExtractionLock } from "./pdfExtractionLock";
 import { writeReaderCache } from "./readerCache";
 import {
   deleteExtractedText,
@@ -34,6 +36,7 @@ import {
   listOfflineBooks,
   loadExtractedText,
   saveExtractedText,
+  saveOcrPage,
   saveOfflineBook,
   type OfflineBookRecord,
 } from "../utils/pdfStorage";
@@ -74,7 +77,7 @@ async function fromCloud(itemId: string): Promise<PdfTextDoc | null> {
   if (!isApiConfigured) return null;
   try {
     const doc = await createPdfTextRemote(api.pdfText, itemId).load();
-    return doc && isPdfTextDoc(doc) && isComplete(doc) ? doc : null;
+    return doc && isPdfTextDoc(doc) && isComplete(doc) && (!doc.ocr || doc.scanned !== undefined) ? doc : null;
   } catch {
     return null;
   }
@@ -93,7 +96,7 @@ function extractHere(item: LibraryItem, key: string, onPercent: (p: number) => v
     const check = () => {
       const doc = source.doc();
       if (source.pageCount) onPercent(Math.round((source.extracted / source.pageCount) * 100));
-      if (doc && isComplete(doc)) return finish(() => resolve(doc));
+      if (doc && isComplete(doc) && (!doc.ocr || doc.scanned !== undefined) && source.status==='ready') return finish(() => resolve(doc));
       if (source.status === "unavailable") {
         return finish(() =>
           reject(new Error("This book’s PDF isn’t on this device, and no copy has been saved to the cloud yet.")),
@@ -108,9 +111,12 @@ function extractHere(item: LibraryItem, key: string, onPercent: (p: number) => v
       key,
       fileName: item.pdfFileName,
       engine: pdfEngine,
+      exclusive:withPdfExtractionLock,
+      ocr:createPdfOcr(),
       store: {
         load: (k) => loadExtractedText<PdfTextDoc>(k),
         save: (k, doc) => saveExtractedText(k, doc),
+        savePage:saveOcrPage,
       },
       remote: item.id && isApiConfigured ? createPdfTextRemote(api.pdfText, item.id) : undefined,
       bytes: async () => {
@@ -140,7 +146,7 @@ async function runDownload(item: LibraryItem): Promise<OfflineBookRecord> {
   void navigator.storage?.persist?.().catch(() => false);
 
   let doc = await loadExtractedText<PdfTextDoc>(key);
-  if (!(doc && isPdfTextDoc(doc) && isComplete(doc))) {
+  if (!(doc && isPdfTextDoc(doc) && isComplete(doc) && (!doc.ocr || doc.scanned !== undefined))) {
     doc = null;
     if (item.id) {
       set({ phase: "downloading", percent: 5, step: "Downloading" });
@@ -202,7 +208,7 @@ export const offlineBooks = {
     const existing = records.get(id);
     if (existing) {
       const doc = await loadExtractedText<PdfTextDoc>(existing.textKey);
-      if (doc && isComplete(doc) && doc.extractedAt === existing.version) return existing;
+      if (doc && isComplete(doc) && (!doc.ocr || doc.scanned !== undefined) && doc.extractedAt === existing.version) return existing;
     }
     const task = runDownload(item)
       .catch((error: unknown) => {

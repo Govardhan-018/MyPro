@@ -7,9 +7,10 @@
 const DB_NAME = "mypro_storage_vault";
 // v2 adds the extracted-text store (Phase 10.1) alongside the PDF blobs.
 // v3 adds the offline-download records (what was saved for offline reading).
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_NAME = "pdf_documents";
 const TEXT_STORE_NAME = "pdf_text";
+const OCR_PAGE_STORE = "pdf_ocr_pages";
 const OFFLINE_STORE_NAME = "offline_books";
 
 export interface StoredPdfRecord {
@@ -37,6 +38,10 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(TEXT_STORE_NAME)) {
         db.createObjectStore(TEXT_STORE_NAME, { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains(OCR_PAGE_STORE)) {
+        const pages=db.createObjectStore(OCR_PAGE_STORE,{keyPath:["bookKey","page"]});
+        pages.createIndex("bookKey","bookKey");
       }
       if (!db.objectStoreNames.contains(OFFLINE_STORE_NAME)) {
         db.createObjectStore(OFFLINE_STORE_NAME, { keyPath: "id" });
@@ -208,11 +213,14 @@ export async function loadExtractedText<T>(key: string): Promise<T | null> {
   try {
     const db = await openDb();
     return await new Promise<T | null>((resolve, reject) => {
-      const tx = db.transaction(TEXT_STORE_NAME, "readonly");
+      const tx = db.transaction([TEXT_STORE_NAME,OCR_PAGE_STORE], "readonly");
       const request = tx.objectStore(TEXT_STORE_NAME).get(key);
-      request.onsuccess = () => {
+      const pages=tx.objectStore(OCR_PAGE_STORE).index("bookKey").getAll(key);
+      tx.oncomplete = () => {
         const row = request.result as { doc?: T } | undefined;
-        resolve(row?.doc ?? null);
+        const doc=row?.doc as (T & {pages?:Record<string,unknown>;extractedAt?:string})|undefined;
+        if(doc?.pages && doc.extractedAt) for(const entry of pages.result) if(entry.extractedAt===doc.extractedAt) doc.pages[String(entry.page)]=entry.value;
+        resolve(doc ?? null);
       };
       request.onerror = () => reject(request.error);
     });
@@ -226,16 +234,35 @@ export async function saveExtractedText(key: string, doc: unknown): Promise<void
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(TEXT_STORE_NAME, "readwrite");
-      const request = tx
-        .objectStore(TEXT_STORE_NAME)
-        .put({ id: key, doc, savedAt: new Date().toISOString() });
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
+      const tx = db.transaction([TEXT_STORE_NAME,OCR_PAGE_STORE], "readwrite");
+      tx.objectStore(TEXT_STORE_NAME).put({ id:key,doc,savedAt:new Date().toISOString() });
+      const req=tx.objectStore(OCR_PAGE_STORE).index("bookKey").openKeyCursor(key);
+      req.onsuccess=()=>{const c=req.result;if(c){tx.objectStore(OCR_PAGE_STORE).delete(c.primaryKey);c.continue();}};
+      tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
     });
   } catch {
     // A full or unavailable vault must never break reading.
   }
+}
+
+/** Store a page and its resume manifest atomically, without rewriting previous pages. */
+export async function saveOcrPage(key:string, doc:import('@mypro/shared').PdfTextDoc, page:import('@mypro/shared').PdfPage):Promise<void>{
+  const db=await openDb();
+  await new Promise<void>((resolve,reject)=>{
+    const tx=db.transaction([TEXT_STORE_NAME,OCR_PAGE_STORE],'readwrite');
+    const manifest=tx.objectStore(TEXT_STORE_NAME), pages=tx.objectStore(OCR_PAGE_STORE);
+    const old=manifest.get(key);
+    old.onsuccess=()=>{
+      const previous=old.result?.doc;
+      // A previously consolidated partial cache can be resumed too. Never
+      // resurrect native pages after the new scan switches to forced OCR.
+      const base:typeof doc.pages={};
+      if(previous?.extractedAt===doc.extractedAt) for(const [n,p] of Object.entries(previous.pages??{}) as [string,typeof page][]) if(doc.pages[n] && p.ocr) base[n]=p;
+      manifest.put({id:key,doc:{...doc,pages:base},savedAt:new Date().toISOString()});
+      pages.put({bookKey:key,page:page.page,extractedAt:doc.extractedAt,value:page});
+    };
+    tx.oncomplete=()=>resolve();tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
+  });
 }
 
 /** Forget a book's extracted text (re-import, or freeing space). */
@@ -243,10 +270,11 @@ export async function deleteExtractedText(key: string): Promise<void> {
   try {
     const db = await openDb();
     await new Promise<void>((resolve) => {
-      const tx = db.transaction(TEXT_STORE_NAME, "readwrite");
-      const request = tx.objectStore(TEXT_STORE_NAME).delete(key);
-      request.onsuccess = () => resolve();
-      request.onerror = () => resolve();
+      const tx = db.transaction([TEXT_STORE_NAME,OCR_PAGE_STORE], "readwrite");
+      tx.objectStore(TEXT_STORE_NAME).delete(key);
+      const req=tx.objectStore(OCR_PAGE_STORE).index("bookKey").openKeyCursor(key);
+      req.onsuccess=()=>{const c=req.result;if(c){tx.objectStore(OCR_PAGE_STORE).delete(c.primaryKey);c.continue();}};
+      tx.oncomplete=()=>resolve();tx.onerror=()=>resolve();tx.onabort=()=>resolve();
     });
   } catch {
     // Graceful fallback
