@@ -388,6 +388,7 @@ export async function armOccurrences(
             owner: OWNED,
             schedule_id: occurrence.schedule_id,
             action_type: occurrence.action_type,
+            presentation_kind: occurrence.kind === 'calendar' ? 'calendar' : occurrence.action_type === 'report' ? 'brief' : 'schedule',
             /* The exact in-app route a tap opens — section plus, for a calendar
              * reminder, the event itself. Computed once here (shared logic) and
              * carried on the notification so the tap handler is trivial. */
@@ -426,8 +427,8 @@ export async function armOccurrences(
  * the app composes or fetches it when opened (Phase 11.3).
  */
 function bodyFor(occurrence: ScheduleOccurrence): string {
-  if (occurrence.action_type === 'report') return 'Your brief is ready — tap to read it.';
-  return occurrence.name;
+  if (occurrence.action_type === 'report') return 'Open MyPro to read your brief.';
+  return occurrence.name === occurrence.title ? '' : occurrence.name;
 }
 
 /** Cancel only what we scheduled, identified by the data we put on it. */
@@ -520,7 +521,7 @@ export async function registerForPush(armedAt?: Date): Promise<{ ok: boolean; re
     await client.api.devices.register({
       channel_type: 'fcm',
       token,
-      platform: `android/${Device.modelName ?? 'unknown'}`,
+      platform: `android-rich/${(Device.modelName ?? 'unknown').slice(0,45)}`,
       ...(armedAt ? { armed_at: armedAt.toISOString(), armed_occurrences:[...armedOccurrenceIds,...habitArmedIds].slice(0,500) } : {armed_occurrences:[]}),
     });
     pushToken = token;
