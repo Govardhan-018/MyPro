@@ -1,11 +1,12 @@
 import { SaxesParser } from 'saxes';
-import { MAX_AUDIO_BYTES, openPublic, publicPublisherUrl, readPublicText, type PublicRequest } from './podcast-public-http';
+import { setTimeout as delay } from 'node:timers/promises';
+import { MAX_AUDIO_BYTES, openPublic, publicPublisherUrl, readPublicText, PublisherMetadataError, type PublicRequest } from './podcast-public-http';
 
 export type PodcastIdentity = { videoId: string; title: string; channel: string; creator: string; duration: number };
 export type PublisherSource = { feed: string; guid: string; title: string; audioUrl: string; bytes: number | null; duration: number };
 type DirectoryShow = { feed: string; title: string; artist: string };
 type Feed = { title: string; author: string; entries: PublisherSource[] };
-const MAX_FEED = 12_000_000;
+const MAX_FEED = 24_000_000;
 const MAX_FEEDS = 5;
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
@@ -115,17 +116,75 @@ function episodeAnchor(title: string) {
   // A numbered series can rename a video while keeping the guest and episode
   // code. Require both; a bare number or loosely similar title never suffices.
   const parts = title.split('|').map(v => v.trim());
-  const index = parts.findIndex(p => /\bFO\s*\d+\b/i.test(p));
-  const n = index >= 1 ? parts[index].match(/\bFO\s*(\d+)\b/i)?.[1] : undefined;
+  const code = /^(?:([A-Z]{2,8})\s*|(#)\s*)(\d+)\b/i;
+  const index = parts.findIndex(p => code.test(p));
+  const match = index >= 1 ? parts[index].match(code) : null;
+  const n = match ? (match[1]||match[2]).toLowerCase()+match[3] : undefined;
   return n && index >= 2 ? n + ':' + normalize(parts[index - 1]) : null;
 }
-export function matchesEpisode(identity: PodcastIdentity, entry: PublisherSource): boolean {
+function episodeRank(identity: PodcastIdentity, entry: PublisherSource, guid?: string): number {
+  if (guid && entry.guid === guid) return 3;
   if (identity.duration >= 60 && entry.duration >= 60 &&
-      Math.abs(identity.duration - entry.duration) > Math.min(180, Math.max(45, identity.duration * .02))) return false;
-  const keys = titleKeys(identity.title, identity);
-  if ([...titleKeys(entry.title, identity)].some(k => k.length >= 8 && keys.has(k))) return true;
+      Math.abs(identity.duration - entry.duration) > Math.min(180, Math.max(45, identity.duration * .02))) return 0;
   const anchor = episodeAnchor(identity.title);
-  return Boolean(anchor && anchor === episodeAnchor(entry.title));
+  if (anchor && anchor === episodeAnchor(entry.title)) return 2;
+  const keys = titleKeys(identity.title, identity);
+  if (identity.duration >= 60 && entry.duration >= 60 && [...titleKeys(entry.title, identity)].some(k => k.length >= 8 && keys.has(k))) return 1;
+  return 0;
+}
+
+export function matchesEpisode(identity: PodcastIdentity, entry: PublisherSource): boolean {
+  return episodeRank(identity, entry) > 0;
+}
+
+function selectEpisode(identity: PodcastIdentity, entries: PublisherSource[], guid?: string): PublisherSource {
+  const ranked = entries.map(entry => ({entry, rank: episodeRank(identity, entry, guid)}));
+  const best = Math.max(0, ...ranked.map(e => e.rank));
+  const matches = new Map(ranked.filter(e => best > 0 && e.rank === best).map(({entry}) => [entry.guid+'\n'+entry.audioUrl, entry]));
+  if (matches.size !== 1) throw new Error('No unique publisher episode matched');
+  return [...matches.values()][0];
+}
+
+const feedCache = new Map<string, { expires: number; rss: Feed; bytes: number }>();
+export function invalidatePublisherFeed(feed: string) { feedCache.delete(feed); }
+async function metadata(url: string, signal: AbortSignal, get: PublicRequest, accept: string, max: number, step: string, hosts?: readonly string[]) {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+      const result = await get(url, requestSignal, accept, hosts);
+      return { text: await readPublicText(result, max, step), url: result.url.href };
+    } catch (error) {
+      const transient = error instanceof PublisherMetadataError ? error.status === 429 || (error.status !== undefined && error.status >= 500) :
+        error instanceof Error && /timed out|timeout|ECONNRESET|EAI_AGAIN|ETIMEDOUT|socket hang up|aborted/i.test(error.message);
+      if (!transient || attempt >= 1 || signal.aborted) {
+        if (error instanceof PublisherMetadataError) throw error;
+        throw new Error(`${step} (${new URL(url).hostname}): ${error instanceof Error ? error.message : 'request failed'}`);
+      }
+      await delay(750 * 2 ** attempt, undefined, {signal});
+    }
+  }
+}
+async function loadFeed(feed: string, signal: AbortSignal, get: PublicRequest): Promise<Feed> {
+  const key = publicPublisherUrl(feed).href;
+  const saved = get === openPublic ? feedCache.get(key) : undefined;
+  if (saved && saved.expires > Date.now()) return saved.rss;
+  const result = await metadata(key, signal, get, 'application/rss+xml, application/xml, text/xml', MAX_FEED, 'RSS fetch');
+  let rss: Feed;
+  try { rss = parsePublisherFeed(result.text, key); }
+  catch (error) { throw new Error(`RSS parse (${new URL(key).hostname}): ${error instanceof Error ? error.message : 'invalid XML'}`); }
+  if (get === openPublic) {
+    for (const [url, value] of feedCache) if (value.expires <= Date.now()) feedCache.delete(url);
+    const bytes = Buffer.byteLength(result.text);
+    feedCache.delete(key);
+    while (feedCache.size && (feedCache.size >= 12 || bytes + [...feedCache.values()].reduce((sum,e)=>sum+e.bytes,0) > 32_000_000)) feedCache.delete(feedCache.keys().next().value!);
+    feedCache.set(key, {rss, bytes, expires: Date.now()+15*60_000});
+  }
+  return rss;
+}
+export async function resolveManualPublisherSource(identity: PodcastIdentity, feed: string, signal: AbortSignal, get: PublicRequest = openPublic, guid?: string): Promise<PublisherSource> {
+  const rss = await loadFeed(feed, signal, get);
+  return selectEpisode(identity, rss.entries, guid);
 }
 
 export async function discoverPublisherSource(identity: PodcastIdentity, signal: AbortSignal, get: PublicRequest = openPublic): Promise<PublisherSource> {
@@ -138,25 +197,22 @@ export async function discoverPublisherSource(identity: PodcastIdentity, signal:
     for (const term of terms) {
       const query = new URL('https://itunes.apple.com/search');
       query.search = new URLSearchParams({ term, country, media: 'podcast', entity: 'podcast', limit: '25' }).toString();
-      const raw = await readPublicText(await get(query.href, signal, 'application/json', ['itunes.apple.com']), 2_000_000);
-      for (const candidate of directoryCandidates(JSON.parse(raw), identity)) candidates.set(candidate.feed, candidate);
+      const raw = await metadata(query.href, signal, get, 'application/json', 2_000_000, 'Directory lookup', ['itunes.apple.com']);
+      for (const candidate of directoryCandidates(JSON.parse(raw.text), identity)) candidates.set(candidate.feed, candidate);
     }
     if (candidates.size) break;
   }
   if (!candidates.size || candidates.size > MAX_FEEDS) throw new Error('No unambiguous publisher feed found');
-  const matches = new Map<string, PublisherSource>();
+  const matches: PublisherSource[] = [];
   for (const candidate of candidates.values()) {
     signal.throwIfAborted();
-    const result = await get(candidate.feed, signal, 'application/rss+xml, application/xml, text/xml');
-    const xml = await readPublicText(result, MAX_FEED);
-    const rss = parsePublisherFeed(xml, result.url.href);
+    const rss = await loadFeed(candidate.feed, signal, get);
     if (!sameName(rss.title, candidate.title) && !sameName(rss.author, candidate.artist)) continue;
     if (rss.author && !sameName(rss.author, candidate.artist) && !names(identity).some(n => sameName(n, rss.author))) continue;
     for (const entry of rss.entries.filter(e => matchesEpisode(identity, e))) {
       // Exact duplicate listings may point at the same actual episode.
-      matches.set(entry.guid + '\n' + entry.audioUrl, entry);
+      matches.push(entry);
     }
   }
-  if (matches.size !== 1) throw new Error('No unique publisher episode matched');
-  return [...matches.values()][0];
+  return selectEpisode(identity, matches);
 }

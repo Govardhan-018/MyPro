@@ -8,6 +8,8 @@ export interface PodcastSource {
   duration: number;
   /** Optional server-signed proof for the authenticated relay; no secrets. */
   approval?: string;
+  /** Explicit input retained for relay and stale-source retries. */
+  manualFeed?: string;
 }
 export function publicHttps(raw: string): URL {
   const u = new URL(raw);
@@ -19,19 +21,26 @@ export function publicHttps(raw: string): URL {
   return u;
 }
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const episodeNumber = (s: string) => s.match(/\bFO\s*(\d+)\b/i)?.[1];
-function guest(s: string) {
-  return s.split('|').map(x => x.trim()).filter(x => x && !/\bFO\s*\d+/i.test(x)).at(-1) ?? '';
+function episodeAnchor(title: string) {
+  const parts = title.split('|').map(x => x.trim());
+  const code = /^(?:([A-Z]{2,8})\s*|(#)\s*)(\d+)\b/i;
+  const index = parts.findIndex(p => code.test(p));
+  const match = index >= 2 ? parts[index].match(code) : null;
+  return match ? (match[1]||match[2]).toLowerCase()+match[3]+':'+norm(parts[index-1]) : null;
 }
-export function matchPodcastEpisode(title: string, entries: PodcastSource[]): PodcastSource {
-  const exact = entries.filter(e => norm(e.title) === norm(title));
-  if (exact.length === 1) return exact[0];
-  const no = episodeNumber(title);
-  // Number alone is not an identity; both the guest and episode number must agree.
-  const g = norm(guest(title));
-  const candidates = no && g ? entries.filter(e => episodeNumber(e.title) === no && norm(guest(e.title)) === g) : [];
-  if (candidates.length !== 1) throw new Error('No unique matching audio episode. Keep streaming on YouTube.');
-  return candidates[0];
+export function matchPodcastEpisode(title: string, entries: PodcastSource[], duration=0, verifiedGuid?:string): PodcastSource {
+  const anchor=episodeAnchor(title);
+  const ranked=entries.map(e=>{
+    if(verifiedGuid&&e.guid===verifiedGuid)return {e,rank:3};
+    if(duration>=60&&e.duration>=60&&Math.abs(duration-e.duration)>Math.min(180,Math.max(45,duration*.02)))return {e,rank:0};
+    if(anchor&&anchor===episodeAnchor(e.title))return {e,rank:2};
+    if(duration>=60&&e.duration>=60&&norm(e.title)===norm(title))return {e,rank:1};
+    return {e,rank:0};
+  });
+  const best=Math.max(0,...ranked.map(x=>x.rank));
+  const candidates=ranked.filter(x=>best>0&&x.rank===best);
+  if(candidates.length!==1)throw new Error('No unique matching audio episode. Keep streaming on YouTube.');
+  return candidates[0].e;
 }
 function duration(str: string): number {
   const parts = str.split(':').map(Number);
@@ -53,11 +62,15 @@ export function parsePodcastFeed(xml: string, feed: string): PodcastSource[] {
       duration:duration(item.getElementsByTagName('itunes:duration')[0]?.textContent??'')}];
   });
 }
-export async function resolvePodcastRss(feed: string,title: string, signal?:AbortSignal): Promise<PodcastSource> {
+export async function resolvePodcastRss(feed: string,title: string, signal?:AbortSignal, episodeDuration=0): Promise<PodcastSource> {
   const response = await fetch(publicHttps(feed),{mode:'cors',credentials:'omit',redirect:'follow',signal});
-  if (!response.ok) throw new Error('Cannot read this RSS feed.');
+  if (!response.ok) throw new Error(`RSS fetch: HTTP ${response.status}.`);
   publicHttps(response.url || feed);
-  const xml = await response.text();
-  if (xml.length>12_000_000) throw new Error('RSS feed is too large.');
-  return matchPodcastEpisode(title,parsePodcastFeed(xml,feed));
+  const max=24_000_000;
+  if(Number(response.headers.get('content-length'))>max){await response.body?.cancel();throw new Error('RSS feed is too large.');}
+  if(!response.body)throw new Error('RSS feed has no response body.');
+  const reader=response.body.getReader(),decoder=new TextDecoder();let bytes=0,xml='';
+  try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>max)throw new Error('RSS feed is too large.');xml+=decoder.decode(value,{stream:true});}xml+=decoder.decode();}
+  finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+  return matchPodcastEpisode(title,parsePodcastFeed(xml,feed),episodeDuration);
 }

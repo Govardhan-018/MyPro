@@ -5,10 +5,10 @@ import { pipeline } from 'node:stream/promises';
 import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
 import { SupabaseService } from '../common/supabase.service';
 import { one } from '../common/crud';
-import { discoverPublisherSource, type PodcastIdentity, type PublisherSource } from './podcast-discovery';
+import { discoverPublisherSource, resolveManualPublisherSource, invalidatePublisherFeed, type PodcastIdentity, type PublisherSource } from './podcast-discovery';
 import { env } from '../config/env';
 import { issuePodcastApproval, podcastIdentityKey, readPodcastApproval } from './podcast-approval';
-import { MAX_AUDIO_BYTES, openPublic, type PublicRequest } from './podcast-public-http';
+import { MAX_AUDIO_BYTES, openPublic, publicPublisherUrl, type PublicRequest } from './podcast-public-http';
 
 const active = new Set<string>();
 const discoveries = new Map<string, Promise<PublisherSource>>();
@@ -78,14 +78,19 @@ export class PodcastAudioController {
     return { videoId, title: details?.episode_title || row.title, channel: details?.channel || '', creator: row.creator || '', duration: details?.duration_seconds || 0 };
   }
 
-  private async resolve(user: AuthUser, id: string, identity: PodcastIdentity, approval?:string): Promise<PublisherSource> {
+  private async resolve(user: AuthUser, id: string, identity: PodcastIdentity, approval?:string, manualFeed?:string, refresh=false): Promise<PublisherSource> {
     const hash = podcastIdentityKey(identity);
+    let feed: string | undefined;
+    if (manualFeed !== undefined) {
+      try { if (typeof manualFeed !== 'string') throw new Error(); feed=publicPublisherUrl(manualFeed).href; }
+      catch { throw new BadRequestException('RSS URL must be a public HTTPS publisher feed.'); }
+    }
     const key = user.id + ':' + id;
     const previous = cache.get(key);
-    if (previous?.identity === hash && previous.expires > Date.now()) return previous.source;
+    if (!refresh && previous?.identity === hash && previous.expires > Date.now() && (!feed || previous.source.feed === feed)) return previous.source;
     const verified=readPodcastApproval(env().INTERNAL_SERVICE_TOKEN,approval,user.id,id,hash);
-    if(verified){prune(cache,100);cache.set(key,{identity:hash,source:verified,expires:Date.now()+CACHE_TTL});return verified;}
-    const discoveryKey=key+':'+hash;
+    if(!refresh && verified && (!feed || verified.feed === feed)){prune(cache,100);cache.set(key,{identity:hash,source:verified,expires:Date.now()+CACHE_TTL});return verified;}
+    const discoveryKey=key+':'+hash+':'+(feed??'auto')+':'+refresh;
     const running=discoveries.get(discoveryKey);
     if(running)return running;
     if (discoveryOwners.has(user.id) || discoveries.size >= 4) throw new ServiceUnavailableException('Podcast discovery is busy. Try again shortly.');
@@ -96,7 +101,10 @@ export class PodcastAudioController {
     discoveryOwners.add(user.id);
     const search=(async()=>{
       try {
-        const source = await discoverPublisherSource(identity, AbortSignal.timeout(35_000));
+        const signal = AbortSignal.timeout(50_000);
+        if (refresh && feed) invalidatePublisherFeed(feed);
+        const guid = verified?.feed === feed ? verified?.guid : undefined;
+        const source = feed ? await resolveManualPublisherSource(identity, feed, signal, openPublic, guid) : await discoverPublisherSource(identity, signal);
         prune(cache, 100); cache.set(key, { identity: hash, source, expires: Date.now() + CACHE_TTL });
         return source;
       } catch (e) {
@@ -104,7 +112,7 @@ export class PodcastAudioController {
           throw new NotFoundException('No unique publisher RSS audio found. This episode remains stream-only.');
         const reason = e instanceof Error ? e.message : 'Unknown discovery error';
         this.logger.warn(`Podcast discovery failed: ${reason}`);
-        throw new BadGatewayException(`Publisher discovery unavailable: ${reason}`);
+        throw new BadGatewayException(reason);
       } finally { discoveries.delete(discoveryKey);discoveryOwners.delete(user.id); }
     })();
     discoveries.set(discoveryKey,search);
@@ -112,15 +120,15 @@ export class PodcastAudioController {
   }
 
   @Get(':id/podcast-source')
-  async source(@CurrentUser() user: AuthUser, @Param('id') id: string, @Res({ passthrough: true }) res: ExpressResponse, @Headers('x-podcast-approval') approval?:string) {
+  async source(@CurrentUser() user: AuthUser, @Param('id') id: string, @Res({ passthrough: true }) res: ExpressResponse, @Headers('x-podcast-approval') approval?:string, @Query('feed') feed?:string, @Query('refresh') refresh?:string) {
     res.setHeader('Cache-Control', 'private, no-store');
     const identity=await this.identity(user,id);
-    const source=await this.resolve(user,id,identity,approval);
+    const source=await this.resolve(user,id,identity,approval,feed,refresh==='1');
     return {...source,approval:issuePodcastApproval(env().INTERNAL_SERVICE_TOKEN,user.id,id,podcastIdentityKey(identity),source)};
   }
 
   @Get(':id/podcast-audio')
-  async audio(@CurrentUser() user: AuthUser, @Param('id') id: string, @Query('guid') guid: string, @Res() res: ExpressResponse, @Headers('range') range?: string, @Headers('x-podcast-approval') approval?:string) {
+  async audio(@CurrentUser() user: AuthUser, @Param('id') id: string, @Query('guid') guid: string, @Res() res: ExpressResponse, @Headers('range') range?: string, @Headers('x-podcast-approval') approval?:string, @Query('feed') feed?:string) {
     if (typeof guid !== 'string' || !guid || guid.length > 1000) throw new ForbiddenException('Audio source not approved.');
     if (range && (!/^bytes=\d{1,12}-\d{0,12}$/.test(range) || Number(range.split('-')[0].slice(6)) >= MAX_AUDIO_BYTES || (range.split('-')[1] && Number(range.split('-')[1]) < Number(range.split('-')[0].slice(6))))) throw new BadRequestException('Only a single forward byte range is supported.');
     if (active.has(user.id) || active.size >= 3) throw new ServiceUnavailableException('One download at a time. Try again shortly.');
@@ -130,7 +138,7 @@ export class PodcastAudioController {
     let attempted:PublisherSource|undefined;
     try {
       const identity=await this.identity(user,id);
-      const approved = await this.resolve(user, id,identity,approval);
+      const approved = await this.resolve(user, id,identity,approval,feed);
       attempted=approved;
       if (guid !== approved.guid) throw new ForbiddenException('Source does not match your verified episode.');
       const receipt=issuePodcastApproval(env().INTERNAL_SERVICE_TOKEN,user.id,id,podcastIdentityKey(identity),approved);
@@ -158,7 +166,7 @@ export class PodcastAudioController {
       const staleKey=user.id+':'+id+':'+(attempted?.guid??'')+':'+(attempted?.audioUrl??'');
       prune(staleRefreshes,100);
       const stale=e instanceof PublisherAudioHttpError && (e.status===404||e.status===410) && !staleRefreshes.has(staleKey);
-      if(stale){staleRefreshes.set(staleKey,{expires:Date.now()+60_000});cache.delete(user.id+':'+id);}
+      if(stale){staleRefreshes.set(staleKey,{expires:Date.now()+60_000});cache.delete(user.id+':'+id);if(attempted)invalidatePublisherFeed(attempted.feed);}
       if (!res.headersSent && !res.destroyed) {
         if (e instanceof HttpException) throw e;
         if(stale)throw new ConflictException({message:(e as Error).message,code:'PODCAST_SOURCE_STALE'});

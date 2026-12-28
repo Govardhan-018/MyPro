@@ -89,8 +89,8 @@ describe('device-only podcast files',()=>{
    await startPodcastDownload(key,source,async()=>audio('abc'));
    expect(await (await openPodcastAudio(key))?.blob.text()).toBe('abc');
  });
- it('stores a 114 MB episode in bounded chunks and reads the complete offline file',async()=>{
-   const size=114076942, chunk=new Uint8Array(1024*1024);let sent=0;
+ it('stores a 160 MB episode in bounded chunks and reads the complete offline file',async()=>{
+   const size=160*1024*1024, chunk=new Uint8Array(1024*1024);let sent=0;
    vi.stubGlobal('navigator',{storage:{persist:async()=>true,estimate:async()=>({quota:512*1024*1024,usage:0})}});
    const key=downloadKey('large');
    const stream=new ReadableStream<Uint8Array>({pull(c){if(sent===size){c.close();return;}const n=Math.min(size-sent,chunk.length);c.enqueue(chunk.subarray(0,n));sent+=n;}});

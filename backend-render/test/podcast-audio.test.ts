@@ -1,9 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { Readable } from 'node:stream';
+import { gzipSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { fetchPublisherAudio, youtubeIdentity } from '../src/library/podcast-audio';
-import { createPublicRequest, publicPublisherUrl, isPublicAddress, type PublicRequest } from '../src/library/podcast-public-http';
-import { directoryCandidates, discoverPublisherSource, matchesEpisode, parsePublisherFeed, type PodcastIdentity, type PublisherSource } from '../src/library/podcast-discovery';
+import { createPublicRequest, publicPublisherUrl, isPublicAddress, readPublicText, type PublicRequest } from '../src/library/podcast-public-http';
+import { directoryCandidates, discoverPublisherSource, resolveManualPublisherSource, matchesEpisode, parsePublisherFeed, type PodcastIdentity, type PublisherSource } from '../src/library/podcast-discovery';
 
 const identity: PodcastIdentity = {videoId:'abcdefghijk',title:'Train for success | A Guest | FO605',channel:'Example Host',creator:'Example Host',duration:7130};
 const feed='https://publisher.example/rss';
@@ -119,4 +121,48 @@ describe('DNS-pinned bounded public relay',()=>{
     expect(matchesEpisode(actual,{...gio,title:'How Credit Scores Shape Your Financial Future | Bhavesh Jain | FO605 Raj Shamani',duration:3548})).toBe(false);
   });
 
+});
+
+describe('manual RSS resolution and metadata diagnostics',()=>{
+  it('skips directory entirely; selects code + guest over duplicate codes and title-only candidates',async()=>{
+    const contents=xml([source,{...source,guid:'wrong',title:'Different guest | Other Guest | FO605'},{...source,guid:'title-only',title:identity.title.replace(' | FO605','')}]);
+    const get=vi.fn<PublicRequest>().mockResolvedValue(reply(contents,feed));
+    expect(await resolveManualPublisherSource(identity,feed,AbortSignal.timeout(5000),get)).toEqual(source);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls[0][0]).toBe(feed);
+  });
+  it('prefers the previously verified GUID after a title change',async()=>{
+    const changed={...source,title:'Renamed episode with no code'};
+    const get=vi.fn<PublicRequest>().mockResolvedValue(reply(xml([changed,{...source,guid:'other'}]),feed));
+    expect(await resolveManualPublisherSource(identity,feed,AbortSignal.timeout(5000),get,source.guid)).toEqual(changed);
+  });
+  it('accepts compressed RSS without an unbounded decompression buffer',async()=>{
+    const data=gzipSync(xml([source]));
+    const result={url:new URL(feed),response:Object.assign(Readable.from([data]),{statusCode:200,headers:{'content-encoding':'gzip','content-length':String(data.length)}}) as unknown as IncomingMessage};
+    expect(await readPublicText(result,10000,'RSS fetch')).toContain(source.guid);
+  });
+  it('keeps the upstream status and failing step in an actionable diagnostic',async()=>{
+    await expect(readPublicText(reply('',feed,{},429),1000,'RSS fetch')).rejects.toThrow('RSS fetch: publisher HTTP 429 (publisher.example)');
+    await expect(readPublicText(reply('',feed,{'content-length':'9999'}),1000,'RSS fetch')).rejects.toThrow('response exceeds 1000 bytes');
+  });
+  it('retries transient publisher errors then matches without directory',async()=>{
+    const get=vi.fn<PublicRequest>().mockResolvedValueOnce(reply('',feed,{},503)).mockResolvedValueOnce(reply(xml([source]),feed));
+    expect(await resolveManualPublisherSource(identity,feed,AbortSignal.timeout(5000),get)).toEqual(source);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+  it('matches a large 655-item feed without confusing the two FO605 entries',async()=>{
+    const fillers=Array.from({length:653},(_,i)=>({...source,guid:'fixture-'+i,title:'Another episode '+i,audioUrl:'https://cdn.publisher.example/'+i+'.mp3'}));
+    const contents=xml([...fillers, {...source,guid:'wrong',title:'Different guest | Other Guest | FO605'},source]);
+    const get=vi.fn<PublicRequest>().mockResolvedValue(reply(contents,feed));
+    expect(await resolveManualPublisherSource(identity,feed,AbortSignal.timeout(5000),get)).toEqual(source);
+  });
+  it.skipIf(!process.env.MYPRO_TEST_RSS_FILE)('parses the captured real publisher feed and uniquely matches Gio, not Bhavesh',()=>{
+    const contents=readFileSync(process.env.MYPRO_TEST_RSS_FILE!,'utf8');
+    const actual={...identity,title:'Train Your Brain to Win: Focus & Confidence | Gio Valiante | FO605',channel:'Raj Shamani',creator:'Raj Shamani',duration:7130};
+    const parsed=parsePublisherFeed(contents,feed);
+    const matches=parsed.entries.filter(e=>matchesEpisode(actual,e));
+    expect(parsed.entries.length).toBeGreaterThan(600);
+    expect(matches.map(e=>e.guid)).toEqual(['a38a37c8-bf65-4b44-9c8d-0c99c0289aac']);
+    console.log('Actual RSS parser:',parsed.entries.length,'valid enclosures, unique GUID',matches[0].guid,'duration',matches[0].duration);
+  });
 });

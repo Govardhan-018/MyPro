@@ -202,7 +202,7 @@ export function MyProPodcastPlayer({
   const videoId = extractVideoId(youtubeUrl);
   const download = usePodcastDownload(itemId ?? podcast.title);
   const [rssSource,setRssSource]=useState<PodcastSource|null>(()=>readEpisodeValue(notesKey+'.rss',null));
-  const [feed,setFeed]=useState(()=>readEpisodeValue(episodeNotesKey('feed:'+podcastName),''));
+  const [feed,setFeed]=useState(()=>readEpisodeValue(notesKey+'.feed',readEpisodeValue(episodeNotesKey('feed:'+(podcastName||creator||itemId||podcast.title)),'')));
   const [sourceOpen,setSourceOpen]=useState(false),[resolving,setResolving]=useState(false);
   const [sourceError,setSourceError]=useState<string|null>(null);
   const [noPublisherMatch,setNoPublisherMatch]=useState(false);
@@ -237,19 +237,30 @@ export function MyProPodcastPlayer({
     return()=>{active=false;if(objectUrl)URL.revokeObjectURL(objectUrl);setOfflineUrl(null);};
   },[download.key,download.stored?.file]);
   // Search saved episode metadata automatically. A manually supplied official
-  // feed is allowed for browser-direct CORS downloads, never an arbitrary relay.
-  const findRss=async(manual=false)=>{
+  // feed is resolved directly (server-side when signed in), never through the directory.
+  const findRss=async(mode:'preferred'|'manual'|'auto'='preferred')=>{
+    const manual=mode==='manual'||(mode==='preferred'&&Boolean(feed.trim()));
     if(discoveryAbort.current)return;
     if(manual&&!feed.trim()){setSourceOpen(true);return;}
-    if(!manual&&!canSync){if(feed.trim())manual=true;else{setSourceOpen(true);setSourceError('Enter the official RSS feed, or sign in for automatic discovery.');return;}}
+    if(!manual&&!canSync){setSourceOpen(true);setSourceError('Enter the official RSS feed, or sign in for automatic discovery.');return;}
     const ctrl=new AbortController();discoveryAbort.current=ctrl;
     setResolving(true);setSourceError(null);setNoPublisherMatch(false);
     try{
-      const found=manual?await resolvePodcastRss(feed.trim(),episodeTitle,ctrl.signal):await discoverPodcastSource(itemId!,ctrl.signal);
+      const direct=async()=>({...await resolvePodcastRss(feed.trim(),episodeTitle,AbortSignal.any([ctrl.signal,AbortSignal.timeout(25000)]),podcast.durationSeconds??0),manualFeed:feed.trim()});
+      let found:PodcastSource;
+      try { found=canSync ? await discoverPodcastSource(itemId!,ctrl.signal,manual?feed.trim():undefined) : await direct(); }
+      catch(e){
+        // The browser can still read a public CORS-enabled feed if Render's
+        // outbound network is temporarily unavailable. Do not bypass a known
+        // mismatch/validation/authorization failure or invoke discovery.
+        if(!manual||ctrl.signal.aborted||!(e instanceof TypeError||e instanceof PodcastDiscoveryError&&(e.status??0)>=500))throw e;
+        try{found=await direct();}catch{throw e;}
+      }
       if(ctrl.signal.aborted)return;
       if(!writeEpisodeValue(notesKey+'.rss',found))throw new Error('Could not save the RSS source on this device.');
-      writeEpisodeValue(episodeNotesKey('feed:'+podcastName),found.feed);
-      setFeed(found.feed);setRssSource(found);setSourceOpen(false);
+      writeEpisodeValue(notesKey+'.feed',found.feed);
+      writeEpisodeValue(episodeNotesKey('feed:'+(podcastName||creator||itemId||podcast.title)),found.feed);
+      setFeed(found.feed);setRssSource(found);setSourceOpen(false);setFallbackReason(null);setPreferLocal(true);setStreamRss(true);
       return found;
     }catch(e){
       if(!ctrl.signal.aborted){setNoPublisherMatch(e instanceof PodcastDiscoveryError&&e.noMatch);setSourceError(e instanceof Error?e.message:'RSS not available.');setSourceOpen(true);}
@@ -260,7 +271,7 @@ export function MyProPodcastPlayer({
     if(discoveryAbort.current){discoveryAbort.current.abort();return;}
     if(download.state.phase==='downloading'){cancelPodcastDownload(download.key);return;}
     if(download.stored){setSourceOpen(v=>!v);return;}
-    const found=rssSource??await findRss();
+    const found=rssSource&&(!feed.trim()||rssSource.feed===feed.trim()||rssSource.manualFeed===feed.trim())?rssSource:await findRss();
     if(!found)return;
     setSourceError(null);setStorageMessage(null);setPreferLocal(true);
     await startPodcastDownload(download.key,found,podcastDownloadTransport(itemId,updated=>{writeEpisodeValue(notesKey+'.rss',updated);setRssSource(updated);})).catch(e=>setSourceError(e instanceof Error?e.message:'Download failed.'));
@@ -306,7 +317,7 @@ export function MyProPodcastPlayer({
   const togglePlayback=()=>{
     if(openingOffline)return;
     playbackRequested.current=true;
-    if (!usingRss && !fallbackReason && !verifiedSource && canSync && !noPublisherMatch && !resolving) {
+    if (!usingRss && !fallbackReason && !verifiedSource && (canSync||Boolean(feed.trim())) && !noPublisherMatch && !resolving) {
       setDiscoveringForPlay(true);
       setPendingPlay(true);
       void findRss().then(found=>{
@@ -1003,9 +1014,9 @@ export function MyProPodcastPlayer({
             {(sourceError||download.state.phase==='error')&&<p className="composer-error" role="alert">{sourceError||download.state.error} <button type="button" onClick={()=>void downloadAudio()}>Retry</button></p>}
             {sourceOpen&&<div className="podcast-action-panel podcast-source-panel">
               {download.stored?<><span>{prettyBytes(download.stored.bytes)} on this device</span><button type="button" onClick={()=>void removeDownload()}><Trash2 size={15}/> Remove audio</button></>:<>
-                <label>Publisher RSS feed<input type="url" value={feed} placeholder="https://…/podcast/rss" onChange={e=>setFeed(e.target.value)}/></label>
-                <button type="button" disabled={resolving} onClick={()=>void findRss()}>Discover automatically</button>
-                <button type="button" disabled={resolving||!feed.trim()} onClick={()=>void findRss(true)}>Check official RSS</button>
+                <label>Publisher RSS feed<input type="url" value={feed} placeholder="https://…/podcast/rss" onChange={e=>{setFeed(e.target.value);setRssSource(null);setNoPublisherMatch(false);setFallbackReason(null);setPreferLocal(true);setStreamRss(true);writeEpisodeValue(notesKey+'.rss',null);writeEpisodeValue(notesKey+'.feed',e.target.value);}}/></label>
+                <button type="button" disabled={resolving} onClick={()=>void findRss('auto')}>Discover automatically</button>
+                <button type="button" disabled={resolving||!feed.trim()} onClick={()=>void findRss('manual')}>Check official RSS</button>
               </>}
               <small>Total podcast storage: {prettyBytes(download.used)}</small>
               {download.all.filter(r=>r.key!==download.key).map(r=><div className="podcast-stored-row" key={r.key}><span>{r.source.title}<small>{prettyBytes(r.bytes)}</small></span><button type="button" aria-label={`Remove ${r.source.title}`} onClick={()=>void deletePodcastDownload(r.key).catch(e=>setSourceError(e instanceof Error?e.message:'Could not remove audio.'))}><Trash2 size={14}/></button></div>)}

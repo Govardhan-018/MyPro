@@ -31,7 +31,7 @@ describe('discovery and browser-first transfer without new environment variables
     const fetch=vi.fn().mockRejectedValueOnce(new TypeError('CORS')).mockResolvedValueOnce(mp3());
     vi.stubGlobal('fetch',fetch);
     expect(await (await podcastDownloadTransport('item-id')(source,signal())).text()).toBe('abc');
-    expect(fetch.mock.calls[1][0]).toBe('https://api.example/api/v1/library/item-id/podcast-audio?guid=episode-guid');
+    expect(fetch.mock.calls[1][0]).toBe('https://api.example/api/v1/library/item-id/podcast-audio?guid=episode-guid&feed='+encodeURIComponent(source.feed));
     expect(fetch.mock.calls[1][1].headers.Authorization).toBe('Bearer test-token');
   });
   it('does not use the relay to work around explicit access denial or non-audio files',async()=>{
@@ -48,7 +48,7 @@ describe('discovery and browser-first transfer without new environment variables
   });
   it('preserves relay status and publisher diagnostic',async()=>{
     vi.stubGlobal('fetch',vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(new Response(JSON.stringify({message:'Could not retrieve publisher audio: Publisher returned HTTP 403.'}),{status:502})));
-    await expect(podcastDownloadTransport('item-id')(source,signal())).rejects.toThrow('HTTP 502): Could not retrieve publisher audio: Publisher returned HTTP 403.');
+    await expect(podcastDownloadTransport('item-id')(source,signal())).rejects.toThrow('Could not retrieve publisher audio: Publisher returned HTTP 403. (API HTTP 502)');
   });
 
   it('reuses the signed approval during retry and never performs discovery for a transient relay error',async()=>{
@@ -68,8 +68,8 @@ describe('discovery and browser-first transfer without new environment variables
     const fetch=vi.fn().mockRejectedValueOnce(new TypeError('CORS')).mockResolvedValueOnce(new Response(JSON.stringify({code:'PODCAST_SOURCE_STALE',message:'Publisher returned HTTP 410'}),{status:409})).mockResolvedValueOnce(new Response(JSON.stringify(fresh))).mockResolvedValueOnce(mp3());
     vi.stubGlobal('fetch',fetch);const updated=vi.fn(),transfer=vi.fn();
     expect(await (await podcastDownloadTransport('item-id',updated)({...source,approval:'old-proof'},signal(),transfer)).text()).toBe('abc');
-    expect(fetch.mock.calls[2][0]).toContain('podcast-source');expect(fetch.mock.calls[2][1].headers['X-Podcast-Approval']).toBeUndefined();
-    expect(fetch.mock.calls[3][1].headers['X-Podcast-Approval']).toBe('fresh-proof');expect(updated).toHaveBeenLastCalledWith(fresh);expect(transfer).toHaveBeenLastCalledWith(fresh);
+    expect(fetch.mock.calls[2][0]).toContain('podcast-source');expect(fetch.mock.calls[2][1].headers['X-Podcast-Approval']).toBe('old-proof');expect(new URL(fetch.mock.calls[2][0]).searchParams.get('feed')).toBe(source.feed);
+    expect(fetch.mock.calls[3][1].headers['X-Podcast-Approval']).toBe('fresh-proof');expect(updated).toHaveBeenLastCalledWith({...fresh,manualFeed:source.feed});expect(transfer).toHaveBeenLastCalledWith({...fresh,manualFeed:source.feed});
   });
   it('does not fresh-search when a relay returns the discovery rate limit',async()=>{
     const fetch=vi.fn().mockRejectedValueOnce(new TypeError('CORS')).mockResolvedValueOnce(new Response(JSON.stringify({message:'Too many new podcast searches'}),{status:429}));
@@ -78,4 +78,14 @@ describe('discovery and browser-first transfer without new environment variables
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+});
+
+it('passes the manually supplied feed to the API and retains it for relay retry',async()=>{
+  vi.stubEnv('VITE_API_URL','https://api.example/api/v1');
+  const request=vi.fn().mockResolvedValue(new Response(JSON.stringify({...source,approval:'proof'})));
+  vi.stubGlobal('fetch',request);
+  const approved=await discoverPodcastSource('item-id',signal(),source.feed);
+  expect(new URL(request.mock.calls[0][0]).searchParams.get('feed')).toBe(source.feed);
+  expect(approved.manualFeed).toBe(source.feed);
+  vi.unstubAllGlobals();vi.unstubAllEnvs();
 });

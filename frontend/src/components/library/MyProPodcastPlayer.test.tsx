@@ -239,4 +239,16 @@ describe('podcast player and notes',()=>{
     expect(downloadFixture.discover).not.toHaveBeenCalled();
   });
 
+  it('uses persisted manual RSS instead of automatic discovery when Download is pressed',async()=>{
+    await act(async()=>root.unmount());root=createRoot(host);
+    downloadFixture.api=true;
+    const feed=downloadFixture.source.feed;
+    localStorage.setItem('mypro.podcast.guest.'+encodeURIComponent('feed:Show'),JSON.stringify(feed));
+    downloadFixture.discover.mockResolvedValue({...downloadFixture.source,manualFeed:feed});
+    await render();
+    await click(q('[aria-label="Download audio"]'));
+    expect(downloadFixture.discover).toHaveBeenCalledWith(item.id,expect.any(AbortSignal),feed);
+    expect(downloadFixture.start).toHaveBeenCalledWith('test-download',expect.objectContaining({manualFeed:feed}),expect.any(Function));
+  });
+
 });

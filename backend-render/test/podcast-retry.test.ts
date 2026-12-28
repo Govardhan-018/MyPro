@@ -4,8 +4,8 @@ import type { Response } from 'express';
 import type { SupabaseService } from '../src/common/supabase.service';
 import { issuePodcastApproval,podcastIdentityKey,readPodcastApproval } from '../src/library/podcast-approval';
 import { PodcastAudioController } from '../src/library/podcast-audio';
-const mocks=vi.hoisted(()=>({discover:vi.fn(),open:vi.fn()}));
-vi.mock('../src/library/podcast-discovery',async original=>({...await original<object>(),discoverPublisherSource:mocks.discover}));
+const mocks=vi.hoisted(()=>({discover:vi.fn(),manual:vi.fn(),open:vi.fn()}));
+vi.mock('../src/library/podcast-discovery',async original=>({...await original<object>(),discoverPublisherSource:mocks.discover,resolveManualPublisherSource:mocks.manual}));
 vi.mock('../src/library/podcast-public-http',async original=>({...await original<object>(),openPublic:mocks.open}));
 vi.mock('../src/config/env',()=>({env:()=>({INTERNAL_SERVICE_TOKEN:'test-only-podcast-signing-secret-32-bytes'})}));
 const publisher={feed:'https://publisher.example/rss',guid:'gio-605',title:'The Psychology of Winning | Gio Valiante | FO605 Raj Shamani',audioUrl:'https://cdn.publisher.example/gio.mp3',bytes:3,duration:7129};
@@ -67,4 +67,18 @@ describe('podcast retry after successful publisher matching',()=>{
     await expect(c.audio(u,'episode',publisher.guid,response())).rejects.toThrow('HTTP 410');
     expect(mocks.discover).toHaveBeenCalledTimes(2);
   });
+});
+
+it('routes explicit feed through RSS resolver, never directory, and approves subsequent transfer',async()=>{
+  mocks.manual.mockResolvedValue(publisher);
+  mocks.open.mockResolvedValue({url:new URL(publisher.audioUrl),response:Object.assign(Readable.from([Buffer.from('abc')]),{statusCode:200,headers:{'content-type':'audio/mpeg','content-length':'3'}})});
+  const c=controller(),u=user('manual-routing');
+  const approved=await c.source(u,'item',response(),undefined,publisher.feed);
+  expect(mocks.discover).not.toHaveBeenCalled();
+  expect(mocks.manual).toHaveBeenCalledTimes(1);
+  expect(approved.approval).toBeTruthy();
+  let length=0;
+  await c.audio(u,'item',publisher.guid,response(chunk=>{length+=chunk.length;}),undefined,approved.approval,publisher.feed);
+  expect(length).toBe(3);
+  expect(mocks.discover).not.toHaveBeenCalled();
 });

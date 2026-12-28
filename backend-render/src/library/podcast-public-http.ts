@@ -3,6 +3,8 @@ import { request } from 'node:https';
 import type { IncomingMessage } from 'node:http';
 import { isIP } from 'node:net';
 import ipaddr from 'ipaddr.js';
+import { createGunzip, createInflate, createBrotliDecompress } from 'node:zlib';
+import { Logger } from '@nestjs/common';
 
 export const MAX_AUDIO_BYTES = 512 * 1024 * 1024;
 const BLOCKED = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com|googlevideo\.com|ytimg\.com|youtubei\.googleapis\.com|youtube\.googleapis\.com)$/i;
@@ -37,7 +39,8 @@ export function isPublicAddress(raw: string): boolean {
   } catch { return false; }
 }
 
-export type PublicResponse = { url: URL; response: IncomingMessage };
+export type PublicResponse = { url: URL; response: IncomingMessage; redirects?: number; elapsedMs?: number };
+const logger = new Logger('PodcastPublisher');
 export type PublicRequest = (url: string, signal: AbortSignal, accept: string, allowedHosts?: readonly string[], range?: string) => Promise<PublicResponse>;
 
 type Address = {address: string; family: number};
@@ -62,6 +65,7 @@ function pinnedRequest(url: URL, selected: Address, signal: AbortSignal, accept:
 export function createPublicRequest(resolve: Resolve = host => lookup(host, { all: true, verbatim: true }), connect: Connect = pinnedRequest): PublicRequest {
  return async (raw, signal, accept, allowedHosts, range) => {
   let url = publicPublisherUrl(raw);
+  const started = Date.now();
   for (let hop = 0; hop < 12; hop++) {
     if (allowedHosts && !allowedHosts.includes(url.hostname)) throw new Error('Unexpected directory host');
     if (accept === 'audio/*' && /(^|\.)(apple\.com|mzstatic\.com)$/.test(url.hostname)) throw new Error('Directory previews are not publisher audio');
@@ -80,28 +84,48 @@ export function createPublicRequest(resolve: Resolve = host => lookup(host, { al
       url = publicPublisherUrl(new URL(location, url).href);
       continue;
     }
-    return { url, response };
+    return { url, response, redirects: hop, elapsedMs: Date.now() - started };
   }
   throw new Error('Too many publisher redirects');
  };
 }
 export const openPublic = createPublicRequest();
 
-export async function readPublicText(result: PublicResponse, max: number): Promise<string> {
-  const { response } = result;
-  if (response.statusCode !== 200 || (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity') ||
-      Number(response.headers['content-length'] ?? 0) > max) {
-    response.destroy(); throw new Error('Publisher metadata unavailable');
+export class PublisherMetadataError extends Error {
+  constructor(message: string, readonly status?: number) { super(message); }
+}
+
+export async function readPublicText(result: PublicResponse, max: number, step = 'Publisher metadata'): Promise<string> {
+  const { response, url } = result;
+  const status = response.statusCode ?? 0;
+  const encoding = (response.headers['content-encoding'] || 'identity').toLowerCase();
+  const declared = Number(response.headers['content-length'] ?? 0);
+  const diagnostic = `${step} (${url.hostname}): HTTP ${status}; encoding=${encoding}; content-type=${response.headers['content-type'] ?? 'unknown'}; content-length=${declared || 'unknown'}; redirects=${result.redirects ?? 0}; headersMs=${result.elapsedMs ?? 'unknown'}`;
+  const started = Date.now();
+  if (status !== 200 || declared > max) {
+    response.destroy(); logger.warn(diagnostic);
+    throw new PublisherMetadataError(status !== 200 ? `${step}: publisher HTTP ${status} (${url.hostname})` : `${step}: response exceeds ${max} bytes (${url.hostname})`, status);
+  }
+  const decoder = encoding === 'gzip' ? createGunzip() : encoding === 'deflate' ? createInflate() : encoding === 'br' ? createBrotliDecompress() : null;
+  if (encoding !== 'identity' && !decoder) {
+    response.destroy(); logger.warn(diagnostic);
+    throw new PublisherMetadataError(`${step}: unsupported content encoding ${encoding} (${url.hostname})`);
   }
   const chunks: Buffer[] = [];
   let bytes = 0;
+  const forwardError = (error: Error) => decoder?.destroy(error);
+  if (decoder) response.on('error', forwardError);
   try {
-    for await (const chunk of response) {
+    for await (const chunk of decoder ? response.pipe(decoder) : response) {
       const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       bytes += b.length;
-      if (bytes > max) throw new Error('Publisher metadata too large');
+      if (bytes > max) throw new PublisherMetadataError(`${step}: decoded response exceeds ${max} bytes (${url.hostname})`);
       chunks.push(b);
     }
+    logger.log(`${diagnostic}; decodedBytes=${bytes}; totalMs=${(result.elapsedMs ?? 0)+Date.now()-started}`);
     return Buffer.concat(chunks).toString('utf8');
-  } finally { response.destroy(); }
+  } catch (error) {
+    logger.warn(`${diagnostic}; read failed after ${bytes} bytes: ${error instanceof Error ? error.message : 'unknown error'}`);
+    throw error;
+  } finally { response.off('error', forwardError); decoder?.destroy(); response.destroy(); }
 }
