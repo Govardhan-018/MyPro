@@ -89,7 +89,7 @@ describe('revision essay composer', () => {
     expect(result.requestTokenCounts.every((count) => count <= REVISION_REQUEST_TOKEN_CAP)).toBe(true);
   });
 
-  it('keeps a long source in 3+ ordered parts and assembles sections without a lossy final rewrite', async () => {
+  it('keeps a long source in 3+ ordered parts and assembles sections without extra bridge calls', async () => {
     const units: RevisionSourceUnit[] = Array.from({ length: 54 }, (_, index) => ({
       label: `PARAGRAPH — page ${index + 1}`,
       text: `Page ${index + 1} develops one source idea through a concrete example. ${'The detail remains connected to the central thread. '.repeat(10)}`,
@@ -111,10 +111,10 @@ describe('revision essay composer', () => {
     const bridgeCalls = calls.filter((call) => call.kind === 'bridge');
     expect(result.partCount).toBeGreaterThanOrEqual(3);
     expect(sectionCalls).toHaveLength(result.partCount);
-    expect(bridgeCalls).toHaveLength(result.partCount - 1);
-    expect(bridgeCalls.every((call) => call.system.includes('plain-language'))).toBe(true);
+    expect(bridgeCalls).toHaveLength(0);
+    expect(sectionCalls[1].user).toContain('preceding source');
     expect(result.content).toContain('source section (2)');
-    expect(result.content).toContain('That small shift opens naturally');
+    expect(result.content.indexOf('source section (2)')).toBeLessThan(result.content.indexOf('source section (3)'));
     expect(sectionCalls[0].user).toContain('400–600 words');
     expect(calls.every((call) => call.tokenCount <= REVISION_REQUEST_TOKEN_CAP)).toBe(true);
   });
@@ -134,6 +134,7 @@ describe('revision essay composer', () => {
       source,
       fingerprint: 'resume-v3',
       units,
+      concurrency: 1,
       call: async (request) => {
         firstRunCalls.push(request);
         if (request.kind === 'section' && request.index === 1) {
@@ -145,15 +146,16 @@ describe('revision essay composer', () => {
       saveCheckpoint: async (checkpoint) => { stored = structuredClone(checkpoint); },
     })).rejects.toThrow('forced provider failure');
 
-    expect(failures).toBe(2); // validation retry stays on the same failed part
+    expect(failures).toBe(1); // provider failure is not a format error
     expect(stored?.next_part).toBe(1);
-    expect(stored?.sections).toHaveLength(1);
+    expect(stored?.sections.filter(Boolean)).toHaveLength(1);
 
     const resumedCalls: RevisionModelRequest[] = [];
     const resumed = await composeRevisionEssay({
       source,
       fingerprint: 'resume-v3',
       units,
+      concurrency: 1,
       checkpoint: stored,
       call: successfulModel(resumedCalls),
       saveCheckpoint: async (checkpoint) => { stored = structuredClone(checkpoint); },
@@ -161,6 +163,59 @@ describe('revision essay composer', () => {
     expect(resumedCalls.some((call) => call.kind === 'section' && call.index === 0)).toBe(false);
     expect(resumedCalls.some((call) => call.kind === 'section' && call.index === 1)).toBe(true);
     expect(resumed.content).toContain('A tiny choice rarely feels like a turning point.');
+  });
+});
+
+describe('parallel sections and incremental cache', () => {
+  const units = Array.from({ length: 50 }, (_, i) => ({
+    label: `Page ${i + 1}`, text: 'A fictional reading exercise explores the habit of careful observation. '.repeat(25), priority: 2,
+  }));
+  it('checkpoints out-of-order completed work and retries only the failed slots', async () => {
+    let saved: RevisionCheckpoint | undefined;
+    const failed: number[] = [];
+    await expect(composeRevisionEssay({
+      source, units, fingerprint: 'parallel', concurrency: 2,
+      call: async (request) => {
+        failed.push(request.index);
+        if (request.index === 0) {
+          await new Promise(resolve => setTimeout(resolve, 15));
+          throw new Error('rate limited');
+        }
+        return successfulModel([])(request);
+      },
+      saveCheckpoint: async state => { saved = structuredClone(state); },
+    })).rejects.toThrow('rate limited');
+    expect(saved?.sections[0]).toBe('');
+    expect(saved?.sections[1]).toBeTruthy();
+    const persisted = saved!.sections.map((section,i) => section ? i : -1).filter(i => i >= 0);
+    const calls: RevisionModelRequest[] = [];
+    const result = await composeRevisionEssay({
+      source, units, fingerprint: 'parallel', checkpoint: saved, concurrency: 2,
+      call: successfulModel(calls), saveCheckpoint: async () => {},
+    });
+    expect(calls.some(call => persisted.includes(call.index))).toBe(false);
+    expect(result.checkpoint.next_part).toBe(result.partCount);
+    const cachedCalls: RevisionModelRequest[] = [];
+    const cached = await composeRevisionEssay({
+      source, units, fingerprint: 'same-material', cachedSections: result.checkpoint.cached_sections,
+      call: successfulModel(cachedCalls), saveCheckpoint: async () => {},
+    });
+    expect(cachedCalls).toHaveLength(0);
+    expect(cached.content).toBe(result.content);
+  });
+  it('never runs more model calls than configured and respects 7k cap', async () => {
+    let running = 0, peak = 0;
+    const calls: RevisionModelRequest[] = [];
+    await composeRevisionEssay({
+      source, units, fingerprint:'concurrency', concurrency: 2,
+      call: async request => {
+        running++; peak=Math.max(peak,running);
+        await new Promise(resolve=>setTimeout(resolve, 2));
+        running--; return successfulModel(calls)(request);
+      }, saveCheckpoint: async () => {},
+    });
+    expect(peak).toBe(2);
+    expect(calls.every(call => call.tokenCount <= 7000)).toBe(true);
   });
 });
 

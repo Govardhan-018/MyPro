@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException } from '@nes
 import { createHash } from 'crypto';
 import { SupabaseService } from '../common/supabase.service';
 import type { AuthUser } from '../common/auth.guard';
-import { LlmService } from '../llm/llm.service';
+import { LlmService, parseModel } from '../llm/llm.service';
 import { env } from '../config/env';
 import {
   composeRevisionEssay,
@@ -49,7 +49,7 @@ interface RevisionRow {
   revision_version: number;
   generation_status: 'idle' | 'generating' | 'complete' | 'failed';
   generation_started_at?: string | null;
-  generation_state?: RevisionCheckpoint | Record<string, never>;
+  generation_state?: Partial<RevisionCheckpoint>;
   pending_content?: string | null;
   pending_content_hash?: string | null;
   content_hash?: string | null;
@@ -80,8 +80,10 @@ interface SourceSnapshot {
 }
 
 const PDF_BUCKET = 'pdf-text';
-// Matches the existing claim RPC's recovery window (migration 0031).
-const GENERATION_LEASE_MS = 10 * 60 * 1000;
+// A checkpoint refreshes the lease. A shorter interrupted-job recovery
+// uses a compare-and-set before the existing atomic claim RPC.
+const GENERATION_LEASE_MS = 120_000;
+const DB_TIMEOUT_MS = 15_000;
 const NO_MATERIAL = 'There is not enough readable material to revise yet.';
 
 const digest = (value: unknown): string =>
@@ -94,6 +96,9 @@ function rowMap(rows: Array<{ id: string }>): Record<string, string> {
 @Injectable()
 export class RevisionService {
   private readonly logger = new Logger(RevisionService.name);
+  private activeModelCalls = 0;
+  private readonly modelCooldowns = new Map<string, number>();
+  private readonly modelWaiters: Array<() => void> = [];
   private readonly inFlight = new Map<string, Promise<Record<string, unknown>>>();
 
   constructor(
@@ -102,14 +107,18 @@ export class RevisionService {
   ) {}
 
   async status(user: AuthUser, itemId: string) {
-    const [snapshot, revision] = await Promise.all([
-      this.snapshot(user, itemId),
-      this.revisionRow(user, itemId),
-    ]);
+    const at = performance.now();
+    const revision = await this.revisionRow(user, itemId);
     const interrupted = revision?.generation_status === 'generating' &&
       !this.inFlight.has(`${user.id}:${itemId}`) &&
-      Boolean(revision.generation_started_at) &&
-      Date.now() - Date.parse(revision.generation_started_at!) >= GENERATION_LEASE_MS;
+      (!revision.generation_started_at || Date.now() - Date.parse(revision.generation_started_at) >= GENERATION_LEASE_MS);
+    // Polling a running job does not re-fetch every highlight and bookmark.
+    if (revision?.generation_status === 'generating') {
+      this.timing(itemId, 'status_poll', at);
+      return this.response(revision, { itemId, type: revision.source_type }, true, interrupted);
+    }
+    const snapshot = await this.snapshot(user, itemId);
+    this.timing(itemId, 'status_poll', at);
     return this.response(revision, snapshot, revision?.source_fingerprint !== snapshot.fingerprint, interrupted);
   }
 
@@ -140,8 +149,9 @@ export class RevisionService {
     force: boolean,
     accept: (result: Record<string, unknown>) => void,
   ): Promise<Record<string, unknown>> {
-    const snapshot = await this.snapshot(user, itemId);
-    const existing = await this.revisionRow(user, itemId);
+    const started = performance.now();
+    const [snapshot, existing] = await Promise.all([this.snapshot(user, itemId), this.revisionRow(user, itemId)]);
+    this.timing(itemId, 'source_snapshot', started);
     if (!force && existing?.content && existing.source_fingerprint === snapshot.fingerprint &&
       existing.generation_status !== 'failed' && existing.generation_status !== 'generating') {
       return this.response(existing, snapshot, false);
@@ -157,12 +167,24 @@ export class RevisionService {
       };
     }
 
-    const db = this.supabase.forUser(user.token);
+    const db = this.supabase.forUser(user.token, DB_TIMEOUT_MS);
+    const claimStart = performance.now();
+    if (existing?.generation_status === 'generating' &&
+        (!existing.generation_started_at || Date.now() - Date.parse(existing.generation_started_at) >= GENERATION_LEASE_MS)) {
+      const reclaim = db.from('library_revisions').update({
+        generation_status: 'failed', last_error: 'Generation interrupted; retry to resume.',
+      }).eq('library_item_id', itemId).eq('generation_status', 'generating');
+      const expired = await (existing.generation_started_at
+        ? reclaim.eq('generation_started_at', existing.generation_started_at)
+        : reclaim.is('generation_started_at', null));
+      if (expired.error) throw new BadRequestException(expired.error.message);
+    }
     const claim = await db.rpc('claim_library_revision_generation', {
       p_library_item_id: itemId,
       p_source_type: snapshot.type,
       p_fingerprint: snapshot.fingerprint,
     });
+    this.timing(itemId, "claim", claimStart, { claimed: Boolean(claim.data) });
     if (claim.error) throw new BadRequestException(claim.error.message);
     if (!claim.data) {
       const current = await this.revisionRow(user, itemId);
@@ -178,22 +200,60 @@ export class RevisionService {
       return this.response(claimed, snapshot, true);
     }
     let lease = claimed.generation_started_at;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let persistence = Promise.resolve();
+    const stopHeartbeat = async () => {
+      if (heartbeat !== undefined) clearInterval(heartbeat);
+      heartbeat = undefined;
+      await persistence;
+    };
     accept({
       ...this.response(existing, snapshot, true),
       generating: true,
+      progress: { stage: "reading", completed: 0, total: 0 },
       generation_error: null,
       empty_reason: null,
     });
 
     try {
-      // A forced refresh may have failed even though the old note has the
-      // current fingerprint. Retry that full pass rather than returning the
-      // unchanged old note or attempting an incremental pass over no changes.
-      const refreshingSameSource = existing?.source_fingerprint === snapshot.fingerprint &&
+      // A forced refresh rewrites the previous note plus only new pages and
+      // changed annotations. Full source is needed only when prior material
+      // cannot safely be reused (deletion, changed extraction, format, rewind).
+      const full = this.needsFullRegeneration(existing, snapshot);
+      const resumable = existing?.generation_state?.fingerprint === snapshot.fingerprint &&
         (existing.generation_status === 'failed' || existing.generation_status === 'generating');
-      const full = force || refreshingSameSource || this.needsFullRegeneration(existing, snapshot);
+      const checkpoint = resumable ? existing?.generation_state : undefined;
+      // Heartbeats also fence a live worker during slow storage/model/queue
+      // operations. Serialize them with checkpoint writes so neither can race
+      // the lease timestamp used by the other.
+      const saveState = (generationState?: Partial<RevisionCheckpoint>) => {
+        persistence = persistence.then(async () => {
+          const at = performance.now();
+          const nextLease = new Date().toISOString();
+          const saved = await db.from('library_revisions').update({
+            ...(generationState ? { generation_state: generationState } : {}),
+            generation_started_at: nextLease,
+          }).eq('library_item_id', itemId).eq('generation_status', 'generating')
+            .eq('pending_fingerprint', snapshot.fingerprint).eq('generation_started_at', lease)
+            .select('id').maybeSingle();
+          this.timing(itemId, generationState ? 'checkpoint' : 'heartbeat', at, {
+            phase: generationState?.stage, completed: generationState?.next_part ?? 0,
+            total: generationState?.part_hashes?.length ?? 0,
+          });
+          if (saved.error) throw new Error('Could not save revision progress');
+          if (!saved.data) throw new Error('Revision generation claim expired');
+          lease = nextLease;
+        });
+        return persistence;
+      };
+      await saveState({ ...checkpoint, fingerprint: snapshot.fingerprint, stage: 'reading' });
+      heartbeat = setInterval(() => { void saveState().catch(() => undefined); }, 25_000);
+      heartbeat.unref?.();
+      const sourceStart = performance.now();
       const units = await this.units(user, snapshot, existing, full);
+      this.timing(itemId, 'collect_source', sourceStart, { full, units: units.length, pages: snapshot.position, previousPage: existing?.processed_position ?? 0 });
       if (!units.length) {
+        await stopHeartbeat();
         const empty = await db.from('library_revisions').update({
           generation_status: 'failed',
           pending_fingerprint: null,
@@ -221,24 +281,18 @@ export class RevisionService {
         },
         units,
         fingerprint: snapshot.fingerprint,
-        checkpoint: force ? undefined : existing?.generation_state,
-        call: (request) => this.revisionModelCall(request),
-        saveCheckpoint: async (generationState) => {
-          const nextLease = new Date().toISOString();
-          const saved = await db.from('library_revisions').update({
-            generation_state: generationState,
-            // A long book is still alive if its checkpoints are advancing.
-            generation_started_at: nextLease,
-          })
-            .eq('library_item_id', itemId)
-            .eq('generation_status', 'generating')
-            .eq('pending_fingerprint', snapshot.fingerprint)
-            .eq('generation_started_at', lease).select('id').maybeSingle();
-          if (saved.error) throw new Error(`Could not save revision progress: ${saved.error.message}`);
-          if (!saved.data) throw new Error('Revision generation claim expired');
-          lease = nextLease;
-        },
+        checkpoint,
+        cachedSections: existing?.source_manifest?.section_cache as Record<string, string> | undefined,
+        concurrency: env().REVISION_CONCURRENCY,
+        priorCoverage: full ? undefined : existing?.processed_position,
+        call: (request) => this.queuedModelCall(itemId, request),
+        saveCheckpoint: saveState,
+        timing: (stage, details) => this.logger.log(JSON.stringify({ event: 'revision_timing', itemId, stage, ...details })),
+
       });
+      await stopHeartbeat();
+      await saveState({ ...composed.checkpoint, stage: 'saving' });
+      const saveStart = performance.now();
       const content = composed.content.replace(/<script[\s\S]*?<\/script>/gi, '').trim();
       const contentHash = revisionContentHash(content);
       const sourceManifest = {
@@ -249,6 +303,7 @@ export class RevisionService {
         generated_words: revisionWordCount(content),
         target_words: composed.wordBudget,
         format: REVISION_FORMAT_VERSION,
+        section_cache: composed.checkpoint.cached_sections ?? {},
       };
 
       // Stage the candidate separately so the previous successful note remains
@@ -312,9 +367,13 @@ export class RevisionService {
         verified.source_manifest?.character_count !== sourceManifest.character_count ||
         verified.generation_status !== 'complete'
       ) throw new Error('The completed revision failed its database read-back check');
+      this.timing(itemId, 'save_and_verify', saveStart);
+      this.timing(itemId, 'total', started, { result: 'complete' });
       return this.response(verified, snapshot, false);
     } catch (error) {
+      await stopHeartbeat().catch(() => undefined);
       const message = error instanceof Error ? error.message : 'Revision generation failed';
+      this.timing(itemId, "total", started, { result: "failed" });
       this.logger.warn(`revision ${itemId} failed: ${message}`);
       await db.from('library_revisions').update({
         generation_status: 'failed',
@@ -328,11 +387,13 @@ export class RevisionService {
         .eq('pending_fingerprint', snapshot.fingerprint)
         .eq('generation_started_at', lease);
       throw new BadRequestException('The revision could not be updated. Your last saved revision is still safe.');
+    } finally {
+      if (heartbeat !== undefined) clearInterval(heartbeat);
     }
   }
 
   private async snapshot(user: AuthUser, itemId: string): Promise<SourceSnapshot> {
-    const db = this.supabase.forUser(user.token);
+    const db = this.supabase.forUser(user.token, DB_TIMEOUT_MS);
     const [itemResult, annotationsResult, bookmarksResult] = await Promise.all([
       db.from('library_items')
         .select('id, type, title, creator, updated_at, book_details(*), podcast_details(*)')
@@ -389,7 +450,7 @@ export class RevisionService {
   }
 
   private async revisionRow(user: AuthUser, itemId: string): Promise<RevisionRow | null> {
-    const result = await this.supabase.forUser(user.token).from('library_revisions')
+    const result = await this.supabase.forUser(user.token, DB_TIMEOUT_MS).from('library_revisions')
       .select('*').eq('library_item_id', itemId).maybeSingle();
     if (result.error) {
       if (/does not exist|schema cache/i.test(result.error.message)) {
@@ -407,8 +468,8 @@ export class RevisionService {
     if (previous.contentVersion !== snapshot.contentVersion) return true;
     const oldAnnotations = previous.annotations ?? {};
     const oldBookmarks = previous.bookmarks ?? {};
-    if (Object.keys(oldAnnotations).some((id) => !snapshot.state.annotations?.[id])) return true;
-    if (Object.keys(oldBookmarks).some((id) => !snapshot.state.bookmarks?.[id])) return true;
+    if (Object.keys(oldAnnotations).some((id) => oldAnnotations[id] !== snapshot.state.annotations?.[id])) return true;
+    if (Object.keys(oldBookmarks).some((id) => oldBookmarks[id] !== snapshot.state.bookmarks?.[id])) return true;
     return snapshot.position < existing.processed_position;
   }
 
@@ -445,9 +506,9 @@ export class RevisionService {
       }
     }
     if (snapshot.type === 'book') {
-      // Keep a small look-back window so newly read material continues the
-      // book's thread instead of beginning in a vacuum.
-      const fromPage = full ? 1 : Math.max(1, (existing?.processed_position ?? 0) - 2);
+      // The saved note already supplies continuity; never ask the model to
+      // reread previously covered pages unless an extraction was replaced.
+      const fromPage = full ? 1 : Math.max(1, (existing?.processed_position ?? 0) + 1);
       units.push(...await this.bookUnits(user, snapshot, fromPage));
     }
     // Order is meaningful: prior revision, personal annotations, bookmarks,
@@ -466,16 +527,20 @@ export class RevisionService {
 
   private async bookUnits(user: AuthUser, snapshot: SourceSnapshot, fromPage: number): Promise<RevisionSourceUnit[]> {
     if (!snapshot.pdfPath || snapshot.position < fromPage) return [];
-    const storage = this.supabase.forUser(user.token).storage.from(PDF_BUCKET);
+    const storage = this.supabase.forUser(user.token, DB_TIMEOUT_MS).storage.from(PDF_BUCKET);
+    const signedAt = performance.now();
     const signed = await storage.createSignedUrl(snapshot.pdfPath, 300);
+    this.timing(snapshot.itemId, "storage_sign", signedAt);
     if (signed.error || !signed.data?.signedUrl) {
       throw new Error(`Could not read the extracted book: ${signed.error?.message ?? 'signed URL missing'}`);
     }
-    const response = await fetch(signed.data.signedUrl);
+    const downloadAt = performance.now();
+    const response = await fetch(signed.data.signedUrl, { signal: AbortSignal.timeout(DB_TIMEOUT_MS) });
     if (!response.ok) throw new Error(`Could not read the extracted book (${response.status})`);
     const doc = await response.json() as {
       pages?: Record<string, { heading?: string; blocks?: Array<{ kind: string; text: string }>; paragraphs?: string[] }>;
     };
+    this.timing(snapshot.itemId, "storage_download_and_parse", downloadAt);
     const units: RevisionSourceUnit[] = [];
     const missingPages: number[] = [];
     for (let page = fromPage; page <= snapshot.position; page += 1) {
@@ -503,13 +568,51 @@ export class RevisionService {
     return units;
   }
 
-  private async revisionModelCall(request: RevisionModelRequest): Promise<string> {
+  private timing(itemId: string, stage: string, at: number, details: Record<string, unknown> = {}) {
+    this.logger.log(JSON.stringify({ event: 'revision_timing', itemId, stage, ms: Math.round(performance.now() - at), ...details }));
+  }
+
+  private async queuedModelCall(itemId: string, request: RevisionModelRequest): Promise<string> {
+    const queued = performance.now();
+    const limit = env().REVISION_CONCURRENCY;
+    if (this.activeModelCalls < limit) this.activeModelCalls++;
+    else await new Promise<void>(resolve => this.modelWaiters.push(resolve));
+    this.timing(itemId, 'model_queue_wait', queued, { index: request.index });
+    try {
+      return await this.revisionModelCall(request, itemId);
+    } finally {
+      const next = this.modelWaiters.shift();
+      if (next) next();
+      else this.activeModelCalls--;
+    }
+  }
+
+  private async revisionModelCall(request: RevisionModelRequest, itemId: string): Promise<string> {
+    const config = env();
+    const specs = [config.REVISION_MODEL || config.ASSISTANT_MODEL,
+      ...(config.REVISION_FALLBACK_MODEL ?? config.LLM_FALLBACK_MODEL ?? '').split(',')]
+      .map(spec => spec.trim()).filter(Boolean)
+      .map(parseModel).map(({vendor, model}) => `${vendor}:${model}`);
+    const candidates = [...new Set(specs)].filter(model => (this.modelCooldowns.get(model) ?? 0) <= Date.now());
+    if (!candidates.length) throw new Error('AI provider rate limited; retry in one minute');
     const result = await this.llm.generate({
-      model: env().REVISION_MODEL || env().ASSISTANT_MODEL,
-      fallbackModels: env().REVISION_FALLBACK_MODEL,
+      model: candidates[0],
+      fallbackModels: candidates.slice(1).join(","),
       temperature: request.kind === 'section' ? 0.42 : 0.2,
       maxTokens: request.maxTokens,
       reasoningEffort: 'low',
+      attemptPolicy: {
+        timeoutMs: env().REVISION_MODEL_TIMEOUT_MS,
+        maxAttempts: 2,
+        onAttempt: (details) => {
+          if (details.status === '429') this.modelCooldowns.set(details.model, Date.now() + 60_000);
+          this.logger.log(JSON.stringify({
+            event: 'revision_timing', itemId, stage: 'model_attempt', chunk: request.index,
+            estimatedRequestTokens: request.tokenCount,
+            estimatedInputTokens: request.tokenCount - request.maxTokens - 400, maxOutputTokens: request.maxTokens, ...details,
+          }));
+        },
+      },
       system: request.system,
       messages: [{ role: 'user', text: request.user }],
     });
@@ -532,7 +635,7 @@ export class RevisionService {
     };
   }
 
-  private response(row: RevisionRow | null, snapshot: SourceSnapshot, stale: boolean, interrupted = false) {
+  private response(row: RevisionRow | null, snapshot: Pick<SourceSnapshot, "itemId" | "type"> & Partial<SourceSnapshot>, stale: boolean, interrupted = false) {
     const failed = row?.generation_status === 'failed';
     const empty = failed && row?.last_error === NO_MATERIAL;
     const error = interrupted
@@ -540,11 +643,20 @@ export class RevisionService {
       : failed && !empty
         ? /extracted book|missing page/i.test(row?.last_error ?? '')
           ? 'The extracted book text is not ready. Open the book and let it sync, then retry.'
-          : 'The revision could not be completed. Retry to continue; your previous note is safe.'
+          : /timeout|timed out|busy|429|rate.limit/i.test(row?.last_error ?? '')
+            ? 'The AI provider is busy or timed out. Retry to continue from saved progress.'
+            : /save|database|claim/i.test(row?.last_error ?? '')
+              ? 'Could not save your new note. Retry to continue; your previous note is safe.'
+              : 'The revision could not be completed. Retry to continue; your previous note is safe.'
         : null;
     return {
       revision: row?.content ? this.publicRow(row) : null,
-      source: { id: snapshot.itemId, type: snapshot.type, title: snapshot.title, creator: snapshot.creator },
+      source: snapshot.title === undefined ? undefined : { id: snapshot.itemId, type: snapshot.type, title: snapshot.title, creator: snapshot.creator },
+      progress: row?.generation_status === 'generating' && !interrupted ? {
+        stage: row.generation_state?.stage ?? 'reading',
+        completed: row.generation_state?.next_part ?? 0,
+        total: row.generation_state?.part_hashes?.length ?? 0,
+      } : null,
       stale,
       generating: row?.generation_status === 'generating' && !interrupted,
       empty_reason: empty ? 'Read or mark a little more before creating a revision.' : null,

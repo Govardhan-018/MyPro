@@ -5,6 +5,8 @@ import { REVISION_FORMAT_VERSION } from '../src/assistant/revision-composer';
 import type { SupabaseService } from '../src/common/supabase.service';
 import type { LlmService } from '../src/llm/llm.service';
 
+vi.mock('../src/config/env', () => ({ env: () => ({ REVISION_CONCURRENCY: 2 }) }));
+
 const user = { id: 'user1', token: 'fixture' };
 const itemId = 'book1';
 const fingerprint = 'source-v1';
@@ -16,7 +18,8 @@ const snapshot = {
 const prose = 'The source explains how choosing priorities thoughtfully can help readers focus their effort on meaningful work. This is the complete saved reading note.';
 const answer = '<section>' + prose + '</section><continuity>Choosing priorities.</continuity>';
 
-function fixture(initial: Record<string, unknown> = {}) {
+function fixture(initial: Record<string, unknown> = {}, options: {failPromotion?: boolean} = {}) {
+  let failPromotion = Boolean(options.failPromotion);
   let row: Record<string, unknown> = {
     id: 'revision1', library_item_id: itemId, source_type: 'book', content: '',
     source_fingerprint: null, processed_state: {}, processed_position: 0,
@@ -38,6 +41,9 @@ function fixture(initial: Record<string, unknown> = {}) {
         const conditions: Record<string, unknown> = {};
         const apply = () => {
           const matches = Object.entries(conditions).every(([key, value]) => row[key] === value);
+          if (matches && patch.generation_status === 'complete' && failPromotion) {
+            failPromotion = false; return {data:null,error:{message:'database save failed'}};
+          }
           if (matches) row = { ...row, ...patch };
           return { data: matches ? { id: row.id } : null, error: null };
         };
@@ -60,9 +66,9 @@ function fixture(initial: Record<string, unknown> = {}) {
   };
   vi.spyOn(internal, 'snapshot').mockResolvedValue(snapshot);
   vi.spyOn(internal, 'revisionRow').mockImplementation(async () => structuredClone(row));
-  vi.spyOn(internal, 'units').mockResolvedValue([{ label: 'Page 12', text: 'Focus on meaningful work.', priority: 2 }]);
+  const units = vi.spyOn(internal, 'units').mockResolvedValue([{ label: 'Page 12', text: 'Focus on meaningful work.', priority: 2 }]);
   const model = vi.spyOn(internal, 'revisionModelCall');
-  return { service, model, rpc, row: () => row };
+  return { service, model, rpc, units, row: () => row };
 }
 
 describe('revision generation acknowledgement and recovery', () => {
@@ -99,9 +105,57 @@ describe('revision generation acknowledgement and recovery', () => {
     }));
   });
 
+  it('does not regenerate automatically without changes; force reuses prior note', async () => {
+    const { service, model, rpc, units } = fixture({
+      content: 'Previous saved note', revision_version: 1, source_fingerprint: fingerprint,
+      generation_status: 'complete', processed_state: snapshot.state, processed_position: 12, format_version: REVISION_FORMAT_VERSION,
+    });
+    expect(await service.generate(user,itemId)).toMatchObject({generating:false});
+    expect(rpc).not.toHaveBeenCalled();
+    expect(model).not.toHaveBeenCalled();
+    model.mockResolvedValue(answer);
+    await service.generate(user,itemId,true);
+    await vi.waitFor(() => expect(units).toHaveBeenCalledWith(user, snapshot, expect.any(Object), false));
+    await vi.waitFor(async () => expect(await service.status(user,itemId)).toMatchObject({generating:false,revision:{version:2}}));
+  });
+
+  it('keeps the old note on failed promotion and resumes saving without repeating AI calls', async () => {
+    const { service, model, row } = fixture({
+      content: 'Previous saved note', revision_version: 1, source_fingerprint: fingerprint,
+      generation_status: 'complete', processed_state: snapshot.state, processed_position: 12, format_version: REVISION_FORMAT_VERSION,
+    }, {failPromotion:true});
+    model.mockResolvedValue(answer);
+    await service.generate(user,itemId,true);
+    await vi.waitFor(() => expect(row().generation_status).toBe('failed'));
+    expect(row().content).toBe('Previous saved note');
+    expect(model).toHaveBeenCalledTimes(1);
+    await service.generate(user,itemId);
+    await vi.waitFor(() => expect(row().generation_status).toBe('complete'));
+    expect(row().content).toBe(prose);
+    expect(model).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes the durable lease while the client is gone and a model is slow', async () => {
+    vi.useFakeTimers();
+    try {
+      const {service,model,row} = fixture();
+      let finish!: (text:string)=>void;
+      model.mockReturnValue(new Promise(resolve=>{finish=resolve;}));
+      await service.generate(user,itemId);
+      await vi.waitFor(()=>expect(model).toHaveBeenCalledTimes(1));
+      const initialLease=Date.parse(String(row().generation_started_at));
+      // No status request from the app during this period.
+      await vi.advanceTimersByTimeAsync(26_000);
+      expect(Date.parse(String(row().generation_started_at))).toBeGreaterThan(initialLease);
+      finish(answer);
+      await vi.waitFor(()=>expect(row().generation_status).toBe('complete'));
+      expect(row().content).toBe(prose);
+    } finally {vi.useRealTimers();}
+  });
+
   it('surfaces an expired job after an agent restart and allows it to be claimed again', async () => {
     const { service, model } = fixture({
-      generation_status: 'generating', generation_started_at: new Date(Date.now() - 601000).toISOString(),
+      generation_status: 'generating', generation_started_at: new Date(Date.now() - 125000).toISOString(),
       pending_fingerprint: fingerprint,
     });
     expect(await service.status(user, itemId)).toMatchObject({ generating: false, generation_error: expect.stringContaining('interrupted') });

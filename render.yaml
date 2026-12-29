@@ -154,6 +154,15 @@ services:
       # means Groq. Never a Gemini *Flash* model here — 20 requests/day.
       - key: ASSISTANT_MODEL
         value: gemini:gemini-flash-lite-latest
+      # Reading notes: dedicated provider chain and bounded concurrency.
+      - key: REVISION_MODEL
+        value: cohere:command-a-03-2025
+      - key: REVISION_FALLBACK_MODEL
+        value: groq:openai/gpt-oss-120b
+      - key: REVISION_CONCURRENCY
+        value: "2"
+      - key: REVISION_MODEL_TIMEOUT_MS
+        value: "20000"
       # Routing and planning are small and fast; Groq suits them, and it
       # keeps the Gemini daily budget for the conversation itself.
       - key: ASSISTANT_ROUTER_MODEL

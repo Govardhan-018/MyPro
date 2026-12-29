@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, AgentOfflineError, forgetAgentBase, type RevisionResponse } from './api';
 
 type Mode = 'auto' | 'retry' | 'force';
-const POLL_MS = 3_000;
+const POLL_MS = 1_500;
+const REQUEST_DEADLINE_MS = 18_000;
 const CONNECTION_RETRIES = 4;
 
 function isConnectionError(error: unknown): boolean {
   return error instanceof TypeError || error instanceof AgentOfflineError ||
+    (error instanceof Error && /TimeoutError|AbortError|revision request timed out/i.test(error.name + " " + error.message)) ||
     (error instanceof ApiError && ([0, 408, 429, 502, 503, 504].includes(error.status) ||
       /failed to fetch|fetch failed|network request failed/i.test(error.message)));
 }
@@ -21,6 +23,13 @@ function revisionError(error: unknown): string {
 /** One short generation request, then sequential status checks. A lost
  * acknowledgement is not proof of failure: check the existing job before
  * allowing another request, and never regenerate automatically while polling. */
+// Bound the full operation too (agent discovery/auth can wait before fetch).
+function withDeadline<T>(request: Promise<T>): Promise<T> {
+  let timer: number | undefined;
+  return Promise.race([request, new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => reject(new Error('Revision request timed out')), REQUEST_DEADLINE_MS);
+  })]).finally(() => { if (timer !== undefined) window.clearTimeout(timer); });
+}
 export function useRevision(sourceId?: string) {
   const [state, setState] = useState<RevisionResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -57,6 +66,7 @@ export function useRevision(sourceId?: string) {
     let active = true;
     let timer: number | undefined;
     let requested = false;
+    let requestedAt = performance.now();
     let misses = 0;
     let lostAcknowledgement = false;
     let beforeVersion: number | undefined;
@@ -72,6 +82,10 @@ export function useRevision(sourceId?: string) {
     };
     const publish = (response: RevisionResponse) => {
       setState(response);
+      console.debug('[revision_timing]', {
+        stage: 'ui_refresh', elapsedMs: Math.round(performance.now() - requestedAt),
+        generating: response.generating, progress: response.progress, version: response.revision?.version,
+      });
       setLoading(false);
       setUpdating(response.generating);
     };
@@ -85,7 +99,7 @@ export function useRevision(sourceId?: string) {
 
     const check = async () => {
       try {
-        const cached = await api.assistant.revision(sourceId);
+        const cached = await withDeadline(api.assistant.revision(sourceId));
         if (!active) return;
         misses = 0;
         publish(cached);
@@ -110,12 +124,13 @@ export function useRevision(sourceId?: string) {
         }
 
         requested = true;
+        requestedAt = performance.now();
         beforeVersion = cached.revision?.version;
         setUpdating(true);
         try {
           const generated = mode === 'force'
-            ? await api.assistant.regenerateRevision(sourceId)
-            : await api.assistant.generateRevision(sourceId);
+            ? await withDeadline(api.assistant.regenerateRevision(sourceId))
+            : await withDeadline(api.assistant.generateRevision(sourceId));
           if (!active) return;
           publish(generated);
           if (generated.generating) schedule(POLL_MS);

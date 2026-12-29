@@ -94,6 +94,7 @@ export interface RevisionResponse {
   empty_reason: string | null;
   /** A failed background job can have no saved revision yet. */
   generation_error?: string | null;
+  progress?: { stage: "reading" | "writing" | "saving"; completed: number; total: number } | null;
 }
 
 /** What `/gmail/status` reports. */
@@ -182,6 +183,10 @@ export function createApi(
     body?: unknown,
     query?: Query,
   ): Promise<T> {
+    // Start the revision deadline before agent discovery or auth. A delayed
+    // discovery must not send a POST after the UI has timed out and offered Retry.
+    const revisionSignal = base === 'agent' && path.startsWith('/assistant/revisions/')
+      ? AbortSignal.timeout(15_000) : undefined;
     let root: string;
     if (base === 'agent') {
       // Only the Supabase half must be configured; the URL may be discovered.
@@ -203,6 +208,7 @@ export function createApi(
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
+        ...(revisionSignal ? { signal: revisionSignal } : {}),
       });
 
     let res = await send(token);

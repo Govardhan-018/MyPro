@@ -28,7 +28,7 @@ let root: Root;
 let state: ReturnType<typeof useRevision>;
 function Probe() { state = useRevision('book1'); return null; }
 async function mount() { await act(async () => root.render(<Probe />)); }
-async function advance(ms = 3000) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
+async function advance(ms = 1500) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
 
 describe('background revision generation', () => {
   beforeEach(() => {
@@ -104,6 +104,35 @@ describe('background revision generation', () => {
     await advance();
     expect(state.state?.revision?.content).toBe('Updated note.');
     expect(regenerate).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplicates a double tap and shows real server progress', async () => {
+    const partial = { ...complete, generating: true, progress: {stage: 'writing' as const, total: 5, completed: 2} };
+    status.mockResolvedValueOnce(complete).mockResolvedValueOnce(complete).mockResolvedValueOnce(partial);
+    regenerate.mockResolvedValueOnce({...complete,generating:true});
+    await mount();
+    await act(async()=>{state.regenerate();state.regenerate();});
+    expect(regenerate).toHaveBeenCalledTimes(1);
+    expect(state.updating).toBe(true);
+    await advance();
+    expect(state.state?.progress).toEqual(partial.progress);
+  });
+
+  it('reopening during a server job resumes status checks, not duplicate generation', async () => {
+    status.mockResolvedValueOnce(running).mockResolvedValueOnce(complete);
+    await mount();
+    expect(state.updating).toBe(true);
+    await advance();
+    expect(state.state?.revision?.content).toBe(complete.revision?.content);
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('a hung status request exits to a retryable connection error', async () => {
+    status.mockImplementation(()=>new Promise(()=>{}));
+    await mount();
+    await advance(120000);
+    expect(state.error).toContain('Could not connect');
+    expect(state.updating).toBe(false);
   });
 
   it('after repeated lost status requests exposes Retry without another generation request', async () => {

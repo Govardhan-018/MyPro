@@ -37,6 +37,7 @@ export interface LlmResult {
   toolCalls: LlmToolCall[];
   /** Provider completion reason, normalized to lower-case when available. */
   finishReason?: string;
+  usage?: { inputTokens?: number; outputTokens?: number };
   /** Pass back as `raw` on the model turn so history replays exactly. */
   rawParts: unknown;
 }
@@ -120,6 +121,14 @@ export const isUnsupportedReasoningEffort = (err: unknown): boolean => {
 };
 
 type ChatMessage = Groq.Chat.Completions.ChatCompletionMessageParam;
+export interface LlmAttemptPolicy {
+  timeoutMs: number;
+  maxAttempts: number;
+  onAttempt: (details: {
+    model: string; attempt: number; durationMs: number; status: string;
+    inputTokens?: number; outputTokens?: number; retryDelayMs?: number;
+  }) => void;
+}
 
 /**
  * The only file that knows which model vendor is in use. Groq speaks the
@@ -169,6 +178,7 @@ export class LlmService {
     system: string;
     messages: LlmMessage[];
     tools?: LlmTool[];
+    attemptPolicy?: LlmAttemptPolicy;
   }): Promise<LlmResult> {
     const primary = parseModel(params.model || env().ASSISTANT_MODEL);
 
@@ -204,12 +214,16 @@ export class LlmService {
       system: string;
       messages: LlmMessage[];
       tools?: LlmTool[];
+      attemptPolicy?: LlmAttemptPolicy;
     },
   ): Promise<LlmResult> {
     let lastError = '';
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const policy = params.attemptPolicy;
+    const maxAttempts = policy?.maxAttempts ?? MAX_ATTEMPTS;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const at = performance.now();
       try {
-        return target.vendor === 'gemini'
+        const result = target.vendor === 'gemini'
           ? await this.gemini.generate({
               model: target.model,
               system: params.system,
@@ -217,19 +231,31 @@ export class LlmService {
               tools: params.tools,
               temperature: params.temperature,
               maxTokens: params.maxTokens,
+              timeoutMs: policy?.timeoutMs,
             })
           : await this.compatibleGenerate(target.vendor, target.model, params);
+        policy?.onAttempt({model: `${target.vendor}:${target.model}`, attempt, durationMs: Math.round(performance.now() - at),
+          status: result.finishReason ?? 'ok', ...result.usage});
+        return result;
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
-        if (!isTransient(lastError) || attempt === MAX_ATTEMPTS) break;
-        this.logger.warn(
-          `${target.vendor} busy (attempt ${attempt}/${MAX_ATTEMPTS}), retrying`,
-        );
+        const timedOut = /timeout|timed out|abort/i.test(lastError);
+        const rateLimited = /429|rate.?limit/i.test(lastError) && !isTooLarge(lastError);
+        // For notes, move promptly to the fallback after throttling or timeout.
+        // Do not keep hitting an exhausted primary or wait through SDK retries.
+        const retry = isTransient(lastError) && attempt < maxAttempts && !(policy && (timedOut || rateLimited));
+        policy?.onAttempt({
+          model: `${target.vendor}:${target.model}`, attempt, durationMs: Math.round(performance.now() - at),
+          status: timedOut ? 'timeout' : rateLimited ? '429' : lastError.match(/\b[45]\d\d\b/)?.[0] ?? 'error',
+          retryDelayMs: retry ? RETRY_BASE_MS * attempt : 0,
+        });
+        if (!retry) break;
+        this.logger.warn(`${target.vendor} busy (attempt ${attempt}/${maxAttempts}), retrying`);
         await sleep(RETRY_BASE_MS * attempt);
       }
     }
 
-    this.logger.error(`${target.vendor} call failed: ${lastError}`);
+    this.logger.error(policy ? `${target.vendor} revision call failed` : `${target.vendor} call failed: ${lastError}`);
 
     if (isTooLarge(lastError)) {
       // Worth its own message: this one is a configuration problem, not
@@ -243,7 +269,7 @@ export class LlmService {
     }
 
     throw new BadRequestException(
-      isTransient(lastError)
+      policy && /timeout|timed out|abort/i.test(lastError) ? 'The model timed out — try again in a moment' : isTransient(lastError)
         ? 'The model is busy right now — try again in a moment'
         : 'Assistant is unavailable right now',
     );
@@ -264,6 +290,7 @@ export class LlmService {
       system: string;
       messages: LlmMessage[];
       tools?: LlmTool[];
+      attemptPolicy?: LlmAttemptPolicy;
     },
   ): Promise<LlmResult> {
     const messages: ChatMessage[] = [{ role: 'system', content: params.system }];
@@ -321,6 +348,7 @@ export class LlmService {
       // Only Groq takes this. Cohere and SambaNova reject unknown fields,
       // and an unrecognised parameter is a 400, not a silent no-op.
       vendor === 'groq' ? params.reasoningEffort : undefined,
+      params.attemptPolicy?.timeoutMs,
     );
   }
 
@@ -332,6 +360,7 @@ export class LlmService {
     temperature?: number,
     maxTokens?: number,
     reasoningEffort?: 'low' | 'medium' | 'high',
+    timeoutMs?: number,
   ): Promise<LlmResult> {
     const body = {
       model,
@@ -347,6 +376,7 @@ export class LlmService {
     const groqCreate = (payload: Record<string, unknown>) =>
       this.groq().chat.completions.create(
         payload as unknown as Parameters<Groq['chat']['completions']['create']>[0],
+        timeoutMs ? { timeout: timeoutMs, maxRetries: 0 } : undefined,
       );
 
     let res: unknown;
@@ -362,7 +392,7 @@ export class LlmService {
         res = await groqCreate(plain);
       }
     } else {
-      res = await this.compatibleFetch(vendor, body);
+      res = await this.compatibleFetch(vendor, body, timeoutMs);
     }
 
     const choice = (res as { choices?: { message?: ChatMessage; finish_reason?: string | null }[] }).choices?.[0];
@@ -392,6 +422,10 @@ export class LlmService {
       toolCalls,
       rawParts: message,
       finishReason: choice?.finish_reason?.toLowerCase(),
+      usage: {
+        inputTokens: (res as { usage?: { prompt_tokens?: number } }).usage?.prompt_tokens,
+        outputTokens: (res as { usage?: { completion_tokens?: number } }).usage?.completion_tokens,
+      },
     };
   }
 
@@ -402,7 +436,7 @@ export class LlmService {
    * The HTTP status goes into the thrown message so the shared transient
    * and too-large tests read it the same way they read the SDK's errors.
    */
-  private async compatibleFetch(vendor: Vendor, body: unknown): Promise<unknown> {
+  private async compatibleFetch(vendor: Vendor, body: unknown, timeoutMs?: number): Promise<unknown> {
     const config = OPENAI_COMPATIBLE[vendor];
     const apiKey = config?.key();
     if (!config || !apiKey) {
@@ -413,7 +447,7 @@ export class LlmService {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(env().LLM_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs ?? env().LLM_REQUEST_TIMEOUT_MS),
     });
 
     const parsed = (await res.json().catch(() => ({}))) as {

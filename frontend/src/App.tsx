@@ -1940,6 +1940,12 @@ function RevisionScreen({
   const sourceId = group.entries.find((entry) => entry.sourceId)?.sourceId;
   const { state, loading, updating, error, regenerate, retry } = useRevision(sourceId);
   const generating = !error && (updating || state?.generating);
+  const progress = state?.generating ? state.progress : null;
+  const progressLabel = progress?.stage === 'saving' ? "Saving your new note…"
+    : progress?.stage === 'writing' ? `Writing note sections · ${progress.completed} of ${progress.total}`
+    : progress?.stage === 'reading' ? "Preparing new reading material…"
+    : "Starting note generation…";
+
 
   const updated = state?.revision?.updated_at
     ? new Date(state.revision.updated_at).toLocaleString(undefined, {
@@ -1969,9 +1975,17 @@ function RevisionScreen({
         )}
       </header>
 
-      {generating && state?.revision && (
-        <div className="revision-updating" role="status">
-          <RefreshCw size={14} /> Regenerating your note. The current version stays safe until it is ready.
+      {generating && (
+        <div className="revision-updating" role="status" aria-live="polite">
+          <RefreshCw size={14} />
+          <div className="revision-progress-content">
+            <span>{progressLabel}</span>
+            {progress?.stage === 'writing' && progress.total > 0 && (
+              <progress className="revision-progress-meter" value={progress.completed} max={progress.total}
+                aria-label="Completed reading note sections" />
+            )}
+            {state?.revision && <small>Your saved note stays safe until the new one is ready.</small>}
+          </div>
         </div>
       )}
 
