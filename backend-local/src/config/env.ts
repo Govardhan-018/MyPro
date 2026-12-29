@@ -105,6 +105,8 @@ const schema = z.object({
   /** Optional revision-only primary and fallback chain. Blank inherits chat. */
   REVISION_MODEL: optionalText(),
   REVISION_FALLBACK_MODEL: optionalText(),
+  REVISION_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(2),
+  REVISION_MODEL_TIMEOUT_MS: z.coerce.number().int().min(5_000).max(30_000).default(20_000),
   /**
    * Optional cheaper models for the two classification-shaped calls in the
    * agent core: routing a request to capabilities, and turning it into a

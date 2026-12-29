@@ -8,7 +8,6 @@ export const REVISION_JOIN_OUTPUT_TOKENS = 320;
 
 const SOURCE_PART_TOKEN_TARGET = 3_600;
 const CONTINUITY_CHAR_LIMIT = 1_400;
-const JOIN_CONTEXT_CHAR_LIMIT = 1_200;
 
 export interface RevisionSourceUnit {
   label: string;
@@ -25,6 +24,9 @@ export interface RevisionSource {
 
 export interface RevisionCheckpoint {
   format: number;
+  algorithm?: number;
+  stage?: "reading" | "writing" | "saving";
+  cached_sections?: Record<string, string>;
   fingerprint: string;
   part_hashes: string[];
   sections: string[];
@@ -67,17 +69,11 @@ const SECTION_SYSTEM = [
   'Write flowing prose: no bullets, numbered lists, tables, checklists, or study-guide labels.',
   'Explain what each main idea means and why it matters in plain language. Define unfamiliar terms in the same sentence; avoid jargon, complex abstract phrases and filler.',
   'Use brief concrete examples only when they appear in the source; preserve meaningful page or time references.',
-  'Start directly with the main idea. Later sections must follow naturally from the continuity summary.',
+  'Start directly with the main idea. Later sections must connect naturally with the preceding source context, not repeat it. Open with a brief natural transition only if useful.',
   'Usually use no heading; across the complete essay there should be only a few short level-two Markdown subheadings.',
   'Respect the requested word allowance by selecting the most essential ideas in this source part.',
   'Do not use LaTeX delimiters. Write equations in readable plain text.',
   'Return exactly <section>Markdown prose</section><continuity>A brief factual summary for the next writer</continuity>.',
-].join(' ');
-
-const BRIDGE_SYSTEM = [
-  'You smooth one join between two already-written sections of a reading essay.',
-  'Return one very short, plain-language transition sentence only: no heading, list, quotation, XML, commentary, or new fact.',
-  'Use only the supplied ending and opening. Do not repeat either passage or exceed the requested word allowance.',
 ].join(' ');
 
 export function revisionContentHash(value: string): string {
@@ -119,21 +115,32 @@ function assertRequestBudget(system: string, user: string, reservedOutput: numbe
 }
 
 function sentenceParts(text: string): string[] {
-  const paragraphs = text.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
-  return paragraphs.flatMap((paragraph) => {
-    if (estimateRevisionTokens(paragraph) <= SOURCE_PART_TOKEN_TARGET) return [paragraph];
-    const sentences = paragraph.match(/[^.!?]+(?:[.!?]+["')\]]*|$)/g)?.map((sentence) => sentence.trim()).filter(Boolean) ?? [];
-    if (sentences.length < 2 || sentences.some((sentence) => estimateRevisionTokens(sentence) > SOURCE_PART_TOKEN_TARGET)) {
-      throw new Error('A source sentence is too large to fit without cutting it mid-sentence');
+  const safeTarget = SOURCE_PART_TOKEN_TARGET - 250; // leave space for labels
+  const splitWords = (value: string): string[] => {
+    const pieces: string[] = [];
+    let current = '';
+    for (const word of value.split(/\s+/)) {
+      if (estimateRevisionTokens(word) > safeTarget) throw new Error('An extracted source word is too large; check the OCR text');
+      if (current && estimateRevisionTokens(current + ' ' + word) > safeTarget) {
+        pieces.push(current);
+        current = word;
+      } else current += (current ? ' ' : '') + word;
     }
-    return sentences;
+    if (current) pieces.push(current);
+    return pieces;
+  };
+  return text.split(/\n\s*\n/).map(part => part.trim()).filter(Boolean).flatMap(paragraph => {
+    if (estimateRevisionTokens(paragraph) <= safeTarget) return [paragraph];
+    const sentences = paragraph.match(/[^.!?]+(?:[.!?]+["')\]]*|$)/g)?.map(sentence => sentence.trim()).filter(Boolean) ?? [];
+    return (sentences.length ? sentences : [paragraph]).flatMap(sentence =>
+      estimateRevisionTokens(sentence) <= safeTarget ? [sentence] : splitWords(sentence));
   });
 }
 
 function normalizedUnits(units: RevisionSourceUnit[]): RevisionSourceUnit[] {
   return units.flatMap((unit) => sentenceParts(unit.text).map((text, index) => ({
     ...unit,
-    label: index === 0 ? unit.label : `${unit.label} (continued)`,
+    label: (index === 0 ? unit.label : `${unit.label} (continued)`).slice(0, 240),
     text,
   })));
 }
@@ -164,6 +171,8 @@ export function revisionSourceParts(
 function checkpointFor(fingerprint: string, partHashes: string[]): RevisionCheckpoint {
   return {
     format: REVISION_FORMAT_VERSION,
+    algorithm: 2,
+    stage: "writing",
     fingerprint,
     part_hashes: partHashes,
     sections: [],
@@ -182,27 +191,26 @@ function validCheckpoint(
   if (!value || typeof value !== 'object') return null;
   const row = value as Partial<RevisionCheckpoint>;
   if (
-    row.format !== REVISION_FORMAT_VERSION ||
+    row.format !== REVISION_FORMAT_VERSION || row.algorithm !== 2 ||
     row.fingerprint !== fingerprint ||
     JSON.stringify(row.part_hashes) !== JSON.stringify(partHashes) ||
     !Array.isArray(row.sections) ||
     !Array.isArray(row.bridges)
   ) return null;
-  const sections = row.sections
-    .filter((section): section is string => typeof section === 'string')
-    .slice(0, partHashes.length);
-  const bridges = row.bridges
-    .filter((bridge): bridge is string => typeof bridge === 'string')
-    .slice(0, Math.max(0, sections.length - 1));
+  // Keep slots in their original order even when workers finish out of order.
+  const sections = Array.from({ length: partHashes.length }, (_, index) =>
+    typeof row.sections![index] === 'string' ? row.sections![index] : '');
   return {
     format: row.format,
+    algorithm: 2,
+    stage: "writing",
     fingerprint,
     part_hashes: partHashes,
     sections,
-    continuity: typeof row.continuity === 'string' ? row.continuity.slice(0, CONTINUITY_CHAR_LIMIT) : '',
-    next_part: sections.length,
-    bridges,
-    next_bridge: bridges.length,
+    continuity: '',
+    next_part: sections.filter(Boolean).length,
+    bridges: [],
+    next_bridge: 0,
   };
 }
 
@@ -229,7 +237,7 @@ function sectionRequest(
     `Write section ${index + 1} of ${count} in about ${sectionMin}–${sectionMax} words.`,
     index === 0
       ? 'Begin with the main idea in simple words, without a long introduction.'
-      : `Continue from this factual summary of the earlier sections: <continuity>${continuity || 'No earlier summary was available.'}</continuity>`,
+      : `Use this excerpt of the preceding source solely for continuity, not as a new source: <continuity>${continuity || 'No earlier source excerpt was available.'}</continuity>`,
     index === count - 1
       ? 'This is the last section. End with a grounded closing thought, not a recap list.'
       : 'End at a natural point that leaves room for the next section.',
@@ -247,30 +255,6 @@ function parseSection(value: string): { section: string; continuity: string } {
   if (/\$[^$\n]+\$/.test(section)) throw new Error('The model returned unsupported LaTeX markup');
   if (/<script\b/i.test(section)) throw new Error('The model returned unsafe markup');
   return { section, continuity: continuity.slice(0, CONTINUITY_CHAR_LIMIT) };
-}
-
-function edgeParagraph(value: string, fromEnd: boolean): string {
-  const paragraphs = value.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
-  const selected = fromEnd ? paragraphs.at(-1) : paragraphs[0];
-  if (!selected) return '';
-  return fromEnd ? selected.slice(-JOIN_CONTEXT_CHAR_LIMIT) : selected.slice(0, JOIN_CONTEXT_CHAR_LIMIT);
-}
-
-function bridgeRequest(left: string, right: string, maxWords: number): string {
-  return [
-    `Write the transition that belongs between these passages in no more than ${maxWords} words.`,
-    `<ending>${edgeParagraph(left, true)}</ending>`,
-    `<opening>${edgeParagraph(right, false)}</opening>`,
-  ].join('\n');
-}
-
-function parseBridge(value: string): string {
-  const bridge = value.trim().replace(/^```(?:markdown)?\s*|\s*```$/gi, '');
-  if (!bridge || /\n\s*\n/.test(bridge) || /^\s*(?:#|[-*+] |\d+[.)] )/m.test(bridge)) {
-    throw new Error('The model returned an invalid section transition');
-  }
-  if (/<script\b|\$[^$\n]+\$/i.test(bridge)) throw new Error('The transition contains unsupported markup');
-  return bridge;
 }
 
 async function validatedSectionCall(
@@ -298,11 +282,14 @@ async function validatedSectionCall(
     );
     const tokenCount = assertRequestBudget(SECTION_SYSTEM, user, REVISION_SECTION_OUTPUT_TOKENS);
     requestTokenCounts.push(tokenCount);
+    // Transport/rate-limit failures are handled by the provider layer. Do not
+    // repeat its entire fallback chain as a supposed formatting correction.
+    const raw = await call({
+      kind: 'section', index, system: SECTION_SYSTEM, user,
+      maxTokens: REVISION_SECTION_OUTPUT_TOKENS, tokenCount,
+    });
     try {
-      return parseSection(await call({
-        kind: 'section', index, system: SECTION_SYSTEM, user,
-        maxTokens: REVISION_SECTION_OUTPUT_TOKENS, tokenCount,
-      }));
+      return parseSection(raw);
     } catch (error) {
       lastError = error instanceof Error ? error.message : 'invalid section';
     }
@@ -315,54 +302,92 @@ export async function composeRevisionEssay(params: {
   units: RevisionSourceUnit[];
   fingerprint: string;
   checkpoint?: unknown;
+  cachedSections?: Record<string, string>;
+  priorCoverage?: number;
+  concurrency?: number;
   call: RevisionModelCall;
   saveCheckpoint: RevisionCheckpointWriter;
+  timing?: (stage: string, details: Record<string, number>) => void;
 }): Promise<RevisionComposeResult> {
-  const parts = revisionSourceParts(params.units);
+  const chunkStart = performance.now();
+  const previous = params.units[0]?.label === 'Previous saved revision' ? params.units[0] : undefined;
+  const priorParts = previous ? revisionSourceParts([previous]) : [];
+  const newParts = revisionSourceParts(previous ? params.units.slice(1) : params.units);
+  // If all source fits in one request, let the writer integrate the old essay
+  // and new evidence together. Otherwise allocate the prior note its fair
+  // share rather than compressing 59 pages into one tiny section.
+  const combined = previous && newParts.length ? revisionSourceParts(params.units) : [];
+  const parts = combined.length === 1 ? combined : [...priorParts, ...newParts];
   if (!parts.length) throw new Error('There is no source material to revise');
-
   const wordBudget = revisionWordBudget(params.source);
-  const bridgeWordTarget = parts.length > 1
-    ? Math.max(8, Math.min(18, Math.floor((wordBudget.target * 0.12) / (parts.length - 1))))
-    : 0;
-  const bridgeWords = bridgeWordTarget * Math.max(0, parts.length - 1);
-  const sectionWordTarget = Math.max(12, Math.floor((wordBudget.target - bridgeWords) / parts.length));
+  const priorShare = previous && newParts.length && combined.length !== 1
+    ? Math.min(0.9, Math.max(0.25, (params.priorCoverage ?? 0) / Math.max(1, params.source.position))) : 0;
+  const sectionTarget = (index: number) => priorShare > 0
+    ? Math.max(10, Math.floor(wordBudget.target * (index < priorParts.length
+      ? priorShare / priorParts.length : (1 - priorShare) / newParts.length)))
+    : Math.max(10, Math.floor(wordBudget.target / parts.length));
   const partHashes = parts.map((part) => revisionContentHash(JSON.stringify(part)));
   const state = validCheckpoint(params.checkpoint, params.fingerprint, partHashes)
     ?? checkpointFor(params.fingerprint, partHashes);
+  state.sections = Array.from({length: parts.length}, (_, i) => state.sections[i] || '');
+  state.cached_sections = {};
   const requestTokenCounts: number[] = [];
-
-  for (let index = state.next_part; index < parts.length; index += 1) {
-    const generated = await validatedSectionCall(
-      params.call, params.source, parts[index], index, parts.length,
-      state.continuity, sectionWordTarget, wordBudget, requestTokenCounts,
-    );
-    state.sections[index] = generated.section;
-    state.continuity = generated.continuity;
-    state.next_part = index + 1;
-    await params.saveCheckpoint({ ...state, sections: [...state.sections], bridges: [...state.bridges] });
+  // No dependency on the preceding model response: use a bounded excerpt of
+  // the preceding ORIGINAL source. This lets independent parts run in parallel
+  // while preserving reading order and the transition's actual context.
+  const contextFor = (index: number) => index === 0 ? '' :
+    parts[index - 1].at(-1)!.text.slice(-Math.min(700, CONTINUITY_CHAR_LIMIT));
+  const cacheKeys = parts.map((part, index) => revisionContentHash(JSON.stringify({
+    algorithm: 2, system: SECTION_SYSTEM,
+    user: sectionRequest(params.source, part, index, parts.length, contextFor(index), sectionTarget(index), wordBudget),
+  })));
+  let reused = 0;
+  for (let index = 0; index < parts.length; index++) {
+    const cached = params.cachedSections?.[cacheKeys[index]];
+    if (state.sections[index] || (typeof cached === "string" && cached.trim())) {
+      state.sections[index] = state.sections[index] || cached!;
+      state.cached_sections[cacheKeys[index]] = state.sections[index];
+      reused++;
+    }
   }
-
-  for (let index = state.next_bridge; index < state.sections.length - 1; index += 1) {
-    const user = bridgeRequest(state.sections[index], state.sections[index + 1], bridgeWordTarget);
-    const tokenCount = assertRequestBudget(BRIDGE_SYSTEM, user, REVISION_JOIN_OUTPUT_TOKENS);
-    requestTokenCounts.push(tokenCount);
-    const bridge = parseBridge(await params.call({
-      kind: 'bridge', index, system: BRIDGE_SYSTEM, user,
-      maxTokens: REVISION_JOIN_OUTPUT_TOKENS, tokenCount,
-    }));
-    state.bridges[index] = bridge;
-    state.next_bridge = index + 1;
-    await params.saveCheckpoint({ ...state, sections: [...state.sections], bridges: [...state.bridges] });
-  }
-
-  const assembled: string[] = [];
-  for (let index = 0; index < state.sections.length; index += 1) {
-    assembled.push(state.sections[index]);
-    if (state.bridges[index]) assembled.push(state.bridges[index]);
-  }
-  // Word ranges are writing guidance, not a destructive post-processing cap.
-  const content = assembled.join('\n\n').trim();
-  if (content.length < 80) throw new Error('The generated revision was incomplete');
+  state.next_part = state.sections.filter(Boolean).length;
+  params.timing?.('chunking', { ms: Math.round(performance.now() - chunkStart), parts: parts.length, reused });
+  const snapshot = () => ({ ...state, sections: [...state.sections], cached_sections: {...state.cached_sections} });
+  await params.saveCheckpoint(snapshot());
+  const remaining = parts.map((_, index) => index).filter(index => !state.sections[index]);
+  let cursor = 0;
+  let failure: unknown;
+  // Serialize persistence, not model calls. Each checkpoint includes every
+  // successfully completed slot, even if a later slot failed.
+  let writes = Promise.resolve();
+  const worker = async () => {
+    while (failure === undefined && cursor < remaining.length) {
+      const index = remaining[cursor++];
+      try {
+        const generated = await validatedSectionCall(
+          params.call, params.source, parts[index], index, parts.length,
+          contextFor(index), sectionTarget(index), wordBudget, requestTokenCounts,
+        );
+        writes = writes.then(async () => {
+          state.sections[index] = generated.section;
+          state.cached_sections![cacheKeys[index]] = generated.section;
+          state.next_part = state.sections.filter(Boolean).length;
+          await params.saveCheckpoint(snapshot());
+        });
+        await writes;
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+  };
+  const count = Math.min(remaining.length, Math.max(1, Math.min(4, params.concurrency ?? 2)));
+  await Promise.all(Array.from({length: count}, worker));
+  if (failure !== undefined) throw failure;
+  const mergeStart = performance.now();
+  // The prose is already written in reading order with natural openings;
+  // eliminate one AI call for every join. No final lossy rewrite or truncation.
+  const content = state.sections.join('\n\n').trim();
+  if (content.length < 80 || state.sections.some(section => !section)) throw new Error('The generated revision was incomplete');
+  params.timing?.('merge', { ms: Math.round(performance.now() - mergeStart), sections: parts.length });
   return { content, checkpoint: state, requestTokenCounts, partCount: parts.length, wordBudget };
 }

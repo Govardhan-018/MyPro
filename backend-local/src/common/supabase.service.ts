@@ -28,11 +28,18 @@ export class SupabaseService {
   }
 
   /** User-scoped client; every query is constrained by RLS. */
-  forUser(accessToken: string): SupabaseClient {
+  forUser(accessToken: string, timeoutMs?: number): SupabaseClient {
     const { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } = env();
     return createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
       auth: { persistSession: false, autoRefreshToken: false },
-      global: { headers: { Authorization: `Bearer ${accessToken}` } },
+      global: {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        ...(timeoutMs ? { fetch: (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+          const timeout = AbortSignal.timeout(timeoutMs);
+          const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+          return fetch(input, { ...init, signal });
+        } } : {}),
+      },
     });
   }
 }

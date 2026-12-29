@@ -53,6 +53,7 @@ export interface GeminiRequest {
   tools?: LlmTool[];
   temperature?: number;
   maxTokens?: number;
+  timeoutMs?: number;
 }
 
 export class GeminiProvider {
@@ -103,7 +104,7 @@ export class GeminiProvider {
         method: 'POST',
         headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(env().LLM_REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(request.timeoutMs ?? env().LLM_REQUEST_TIMEOUT_MS),
       },
     );
 
@@ -141,6 +142,7 @@ export class GeminiProvider {
       text,
       toolCalls,
       finishReason: parsed.candidates?.[0]?.finishReason?.toLowerCase(),
+      usage: { inputTokens: parsed.usageMetadata?.promptTokenCount, outputTokens: parsed.usageMetadata?.candidatesTokenCount },
       // The whole content object, thoughtSignature and all. Replayed
       // verbatim on the next turn; see the warning at the top of this file.
       rawParts: content ?? null,
