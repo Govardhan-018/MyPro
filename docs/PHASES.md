@@ -1305,3 +1305,8 @@ reminder sheets for Calendar Quick Add and Edit; preset/relative/exact
 choices, live validation, daily/weekly/monthly relative reminders, and
 migration 0048 durable queue scheduling. Production deployment and real
 registered-device delivery verification remain pending.
+
+
+### Offline-first development track (Offline_maker)
+
+Separate sequential track defined in [Offline_maker.md](../Offline_maker.md), not a replacement of the historic numbered roadmap. Offline Phase 1 source audit is complete on `audit/offline-maker-phase-1` (base main `ebab0fe`); [audit report](OFFLINE_PHASE_1_AUDIT.md) records concrete module/storage gaps, migration and test gates. Physical phone and production migration ledger not verified. No application code, SQL, tests or deployment in this audit. Owner review required before Phase 2 local data layer; no model or redesign yet.
