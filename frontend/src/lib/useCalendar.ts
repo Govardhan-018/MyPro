@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
 import { isApiConfigured } from './env';
 import { requestShellRearm } from './shell';
+import { outbox, uuid, type OutboxOp } from './outbox';
 import { choiceError, eventAnchor, type ReminderChoice, type CalendarRecurrence } from './calendarReminder';
 
 /** One store, two kinds: an appointment, or a nudge at a moment (0025). */
@@ -18,6 +19,7 @@ export interface CalEvent {
   id: string;
   title: string;
   startsAt: string; // ISO
+  updatedAt?: string;
   endsAt?: string;
   allDay: boolean;
   location?: string;
@@ -240,6 +242,7 @@ export function rowToEvent(row: Record<string, unknown>): CalEvent {
     id,
     title: str(row.title) ?? '(untitled)',
     startsAt: str(row.starts_at) ?? '',
+    updatedAt: str(row.updated_at),
     endsAt: str(row.ends_at),
     allDay: Boolean(row.all_day),
     location: str(row.location),
@@ -374,6 +377,8 @@ export interface EventPatch {
 
 export interface CalendarState {
   savedAt?: string | null;
+  pending?: number;
+  needsReview?: number;
   events: CalEvent[];
   loading: boolean;
   error: string | null;
@@ -392,9 +397,35 @@ export interface CalendarState {
  * beyond a month either way showed an empty calendar — the data was simply
  * never requested.
  */
+export function projectCalendarDrafts(rows: CalEvent[], ops: OutboxOp[], from: string, to: string): CalEvent[] {
+  const projected=new Map(rows.map(row=>[row.id,row]));
+  for(const op of ops) {
+    if(op.blocked) continue;
+    if(op.kind==='calendar.create' && !projected.has(op.body.id)) projected.set(op.body.id,rowToEvent(op.body));
+    if(op.kind==='calendar.change') {
+      if(op.action==='delete') {projected.delete(op.eventId);continue;}
+      const base=projected.get(op.eventId)??op.base;
+      if(op.action==='complete'||op.action==='uncomplete') {
+        projected.set(op.eventId,{...base,completedAt:op.action==='complete'?op.at:undefined});
+      } else {
+        const body=op.body??{};
+        projected.set(op.eventId,{...base,...rowToEvent({
+          id:base.id,title:base.title,starts_at:base.startsAt,ends_at:base.endsAt,all_day:base.allDay,
+          kind:base.kind,description:base.note,location:base.location,completed_at:base.completedAt,
+          reminder_at:base.reminderChoice?.mode==='exact'?base.reminderChoice.at:undefined,
+          reminder_offset_minutes:base.reminderChoice?.mode==='offset'?base.reminderChoice.minutes:undefined,
+          updated_at:base.updatedAt,...body,
+        })});
+      }
+    }
+  }
+  return [...projected.values()].filter(row=>Date.parse(row.startsAt)>=Date.parse(from)&&Date.parse(row.startsAt)<=Date.parse(to)).sort(byStart);
+
+}
 export function useCalendar(focus: Date): CalendarState {
   const configured = isApiConfigured;
   const [events, setEvents] = useState<CalEvent[]>([]);
+  const [drafts,setDrafts] = useState(() => outbox.pendingCalendar());
   const [loading, setLoading] = useState<boolean>(configured);
   const [error, setError] = useState<string | null>(null);
   const { from, to, key } = windowAround(focus);
@@ -402,6 +433,20 @@ export function useCalendar(focus: Date): CalendarState {
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const cacheKey = `calendar:${from}:${to}` as const;
   const shownKey = useRef<string | null>(null);
+  useEffect(() => {
+    const off = outbox.subscribe(() => setDrafts(outbox.pendingCalendar()));
+    const applied = outbox.onApplied((op,result) => {
+      if (op.kind !== 'calendar.create' && op.kind !== 'calendar.change') return;
+      const received=result as Record<string,unknown>;
+      if(received.deleted===true) setEvents(cur=>cur.filter(e=>e.id!==received.id));
+      else {
+        const row=rowToEvent(received);
+        setEvents(cur=>[...cur.filter(e=>e.id!==row.id),...(Date.parse(row.startsAt)>=Date.parse(from)&&Date.parse(row.startsAt)<=Date.parse(to)?[row]:[])].sort(byStart));
+      }
+      setReloadToken(t => t + 1); requestShellRearm();
+    });
+    return () => { off(); applied(); };
+  }, [from,to]);
   useEffect(() => onOfflineResume(() => setReloadToken(t => t + 1)), []);
 
   useEffect(() => {
@@ -468,6 +513,13 @@ export function useCalendar(focus: Date): CalendarState {
       );
       return;
     }
+    if (navigator.onLine === false) {
+      if (input.recurrence && input.recurrence !== 'once') throw new Error('Repeating events need a connection.');
+      if (body.reminders) throw new Error('Choose a specific reminder time to save this event offline.');
+      if (!outbox.push({ kind: 'calendar.create', body: { ...body, id: uuid(), recurrence: 'once' } }))
+        throw new Error('Could not save this draft on your device.');
+      return;
+    }
     const row = await api.calendar.createEvent(body);
     setEvents((cur) => [...cur, rowToEvent(row as Record<string, unknown>)].sort(byStart));
     // Its reminders (1h before, at start) belong on the phone's clock now.
@@ -476,7 +528,19 @@ export function useCalendar(focus: Date): CalendarState {
     requestShellRearm();
   };
 
+  const requireConfirmed = (id:string) => {
+    if (outbox.pendingCalendar().some(op => op.kind==='calendar.create'&&op.body.id===id || op.kind==='calendar.change'&&op.eventId===id))
+      throw new Error('This event already has a saved change waiting for confirmation.');
+  };
+  const queueChange = (id:string,action:'edit'|'delete'|'complete'|'uncomplete',body?:Record<string,unknown>) => {
+    const base=events.find(ev=>ev.id===id);
+    if(!base?.updatedAt || base.seriesId || base.recurrence&&base.recurrence!=='once') throw new Error('This event requires a fresh online version.');
+    if(action==='edit' && (body?.reminders || !eventActionState(base).editable)) throw new Error('This event needs an online edit.');
+    if(action==='complete' && !eventActionState(base).canComplete) throw new Error('The completion window is closed.');
+    if(!outbox.push({kind:'calendar.change',eventId:id,expected:base.updatedAt,action,body,base})) throw new Error('Could not save the change on this device.');
+  };
   const updateEvent = async (id: string, input: NewEventInput) => {
+    requireConfirmed(id);
     const body = toBody(input);
     // An unset field has to be sent explicitly, or the old value survives.
     if (!('ends_at' in body)) body.ends_at = null;
@@ -506,6 +570,7 @@ export function useCalendar(focus: Date): CalendarState {
       );
       return;
     }
+    if(navigator.onLine===false) {queueChange(id,'edit',body);return;}
     const series = events.find(ev => ev.id === id)?.seriesId;
     if (series && input.preserveSeriesAnchor) { delete body.starts_at; delete body.ends_at; }
     const row = await api.calendar.updateEvent(series ?? id, body);
@@ -518,6 +583,8 @@ export function useCalendar(focus: Date): CalendarState {
   };
 
   const deleteEvent = async (id: string) => {
+    requireConfirmed(id);
+    if(configured&&navigator.onLine===false) {queueChange(id,'delete');return;}
     const series = events.find(ev => ev.id === id)?.seriesId;
     if (configured) await api.calendar.deleteEvent(series ?? id);
     setEvents((cur) => cur.filter((ev) => ev.id !== id && (!series || ev.seriesId !== series)));
@@ -529,10 +596,12 @@ export function useCalendar(focus: Date): CalendarState {
     setEvents((cur) => cur.map((ev) => (ev.id === id ? { ...ev, completedAt } : ev)));
 
   const completeEvent = async (id: string) => {
+    requireConfirmed(id);
     if (!configured) {
       setCompletion(id, new Date().toISOString());
       return;
     }
+    if(navigator.onLine===false) {queueChange(id,'complete');return;}
     const row = await api.calendar.completeEvent(id);
     await removeSnapshot(cacheKey).catch(() => undefined);
     setReloadToken(t => t + 1);
@@ -542,10 +611,12 @@ export function useCalendar(focus: Date): CalendarState {
   };
 
   const uncompleteEvent = async (id: string) => {
+    requireConfirmed(id);
     if (!configured) {
       setCompletion(id, undefined);
       return;
     }
+    if(navigator.onLine===false) {queueChange(id,'uncomplete');return;}
     const row = await api.calendar.uncompleteEvent(id);
     await removeSnapshot(cacheKey).catch(() => undefined);
     setReloadToken(t => t + 1);
@@ -563,7 +634,9 @@ export function useCalendar(focus: Date): CalendarState {
 
   return {
     savedAt,
-    events,
+    events: projectCalendarDrafts(events, drafts, from, to),
+    pending: drafts.filter(op=>!op.blocked).length,
+    needsReview: drafts.filter(op=>op.blocked).length,
     loading,
     error,
     configured,

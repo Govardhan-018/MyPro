@@ -914,3 +914,15 @@ both Render services, then the frontend. Old clients continue to support
 legacy events; after editing a legacy event into a server reminder the shell
 re-arms to remove its old local alarms. A live registered-device push and
 Android Back gesture need end-to-end verification on the deployed build.
+
+### Offline calendar receipts (0049, review only)
+Add owner-scoped immutable operation receipts with request fingerprints, no
+event-text copies. Security-invoker RPCs apply create or version-checked
+edit/delete/complete/uncomplete and the existing notification job trigger in
+one database transaction. Receipt remains after deletion to prevent replay
+resurrection. The calendar service reads back the resulting row; the dedicated
+offline endpoints are separate from legacy routes. Knowledge annotation text
+edit/delete uses a compare-and-set updated_at check on the existing RLS table.
+No Ledger/Health changes. Verify 0049 on disposable Postgres after 0048
+including RLS, conflicts, concurrent retries, rollback and deletion before
+any production SQL or rollout. Production migration/deployment not approved.

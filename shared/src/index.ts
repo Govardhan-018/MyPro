@@ -106,6 +106,7 @@ export {
   type PeriodStats,
 } from './periodStats';
 export {
+  nativeOccurrencePlan,
   notificationChannelFor,
   notificationHash,
   notificationLabel,

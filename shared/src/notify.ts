@@ -181,3 +181,23 @@ export function parseLedgerReminder(query:string):LedgerReminderRoute|null {
   const p=new URLSearchParams(query),jobId=p.get('job'),action=p.get('action');
   return jobId&&UUID_RE.test(jobId)&&(action==='done'||action==='snooze')?{jobId,action}:null;
 }
+
+
+/** Native arms derive exclusively from the server's native-owned occurrence
+ * list. Never schedule execution results (email/chat), stale instants, or
+ * duplicate IDs. This is not a policy override for server-owned reminders. */
+export function nativeOccurrencePlan(list: unknown[], now: number): ScheduleOccurrence[] {
+  const unique = new Map<string, ScheduleOccurrence>();
+  for (const value of list) {
+    if (!value || typeof value !== 'object') continue;
+    const o = value as Partial<ScheduleOccurrence>;
+    if (typeof o.id !== 'string' || !o.id || o.id.length > 200 ||
+        typeof o.schedule_id !== 'string' || typeof o.at !== 'string' ||
+        typeof o.title !== 'string' || typeof o.name !== 'string') continue;
+    const at = Date.parse(o.at);
+    if (!Number.isFinite(at) || at <= now + 1000 || at > now + 168 * 3600_000) continue;
+    if (!(o.kind === 'calendar' && o.action_type === 'notify' || o.kind !== 'calendar' && o.action_type === 'report')) continue;
+    if (!unique.has(o.id)) unique.set(o.id, o as ScheduleOccurrence);
+  }
+  return [...unique.values()].sort((a,b) => Date.parse(a.at)-Date.parse(b.at) || a.id.localeCompare(b.id));
+}

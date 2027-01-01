@@ -136,3 +136,15 @@ describe('owner-scoped offline snapshots', () => {
     await expect(putSnapshot('habits',[4])).rejects.toThrow('unavailable');
   });
 });
+
+
+it('does not let an older request replace a newer confirmed snapshot',async()=>{
+  let finish!: (value:string[])=>void;
+  let entered!:()=>void;
+  const ready=new Promise<void>(resolve=>entered=resolve);
+  const older=readSnapshotFirst('habits',()=>new Promise<string[]>(resolve=>{finish=resolve;entered();}),()=>{});
+  await ready;
+  await readSnapshotFirst('habits',async()=>['new'],()=>{});
+  finish(['old']);await older;
+  expect((await getSnapshot('habits'))?.value).toEqual(['new']);
+});

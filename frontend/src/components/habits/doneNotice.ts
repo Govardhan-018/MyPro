@@ -43,6 +43,8 @@ export function doneNoticeText(
 ): DoneNoticeText {
   const name = habitTitle?.trim() || "Your habit";
   switch (kind) {
+    case "pending":
+      return { title: `${name} — saved on this device`, detail: "Waiting for server confirmation; past dates stay locked", positive: false };
     case "done": {
       const extra = progress(summary);
       return {

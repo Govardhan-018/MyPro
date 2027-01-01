@@ -20,6 +20,9 @@ export function writeEpisodeValue(key:string,value:unknown):boolean {
 export function overlayEpisodeNotes(server:NoteItem[],ops:OutboxOp[]):NoteItem[] {
   let notes=[...server];
   for(const op of ops){
+    if(op.blocked) continue;
+    if(op.kind==='knowledge.edit') notes=notes.map(n=>n.id===op.annotationId?{...n,text:op.body}:n);
+    if(op.kind==='knowledge.delete') notes=notes.filter(n=>n.id!==op.annotationId);
     if(op.kind==='annotation.create'&&op.body.kind==='note'){
       const item:NoteItem={id:op.body.id,page:Number(op.body.page??0),text:String(op.body.body??''),createdAt:op.at,playbackSource:op.body.playback_source==='rss'?'rss':op.body.playback_source==='youtube'?'youtube':undefined,playbackSourceId:typeof op.body.playback_source_id==='string'?op.body.playback_source_id:undefined};
       if(!notes.some(n=>n.id===item.id))notes=[item,...notes];

@@ -133,6 +133,7 @@ import { annotationRowToUi, bookmarkRowToUi, useReaderSync } from "./lib/readerS
 import { readReaderCache, writeReaderCache } from "./lib/readerCache";
 import { outbox } from "./lib/outbox";
 import { setOfflineOwner } from "./lib/offlineStore";
+import { overlayKnowledgeAnnotations } from "./lib/readerCache";
 import { useOfflineBooks } from "./lib/offlineBooks";
 import { SyncStatus } from "./components/library/SyncStatus";
 import {
@@ -641,6 +642,7 @@ function TodayView({
           </div>
           <div className="agenda-list">
             {agendaSaved && <p className="data-banner" role="status">Showing saved agenda. Some items may have changed.</p>}
+            {Boolean(calendar.pending) && <p className="data-banner" role="status">Calendar changes awaiting confirmation.</p>}
             {todaysEvents.length === 0 ? (
               <p style={{ color: "rgba(255,255,255,0.45)", fontSize: "13px", padding: "8px 2px" }}>
                 {agendaLoading || schedules.loading ? "Loading your agenda…" : agendaUnknown ? "Your agenda is unavailable. Reconnect to check it." : "Nothing scheduled today. Enjoy the open day."}
@@ -2089,27 +2091,35 @@ function KnowledgeView({
   const knowledge = useKnowledge();
 
   const removeEntry = (entryId: string) => {
-    setDeleted((current) => new Set(current).add(entryId));
     const source = knowledge.configured ? entrySource(entryId) : null;
-    if (!source) return;
-    if (source.kind === "annotation") api.reader.deleteAnnotation(source.id).catch(() => {});
-    else api.reader.deleteBookmark(source.id).catch(() => {});
+    if (!source) { setDeleted(current=>new Set(current).add(entryId)); return; }
+    const entry=knowledge.entries?.find(e=>e.id===entryId);
+    if (source.kind==="annotation" && entry?.sourceId && entry.updatedAt) {
+      if (outbox.pendingKnowledge().some(op=>("annotationId" in op)&&op.annotationId===source.id)) {setEditError("Wait for the existing change to sync first.");return;}
+      if (!outbox.push({kind:"knowledge.delete",itemId:entry.sourceId,annotationId:source.id,expected:entry.updatedAt})) setEditError("Could not store this deletion. Nothing changed.");
+      return;
+    }
+    if (navigator.onLine===false) {setEditError("This entry needs a fresh online version before it can be deleted.");return;}
+    const request=source.kind==="annotation"?api.reader.deleteAnnotation(source.id):api.reader.deleteBookmark(source.id);
+    void request.then(()=>{setDeleted(current=>new Set(current).add(entryId));knowledge.retry();}).catch(()=>setEditError("Could not delete the entry. Nothing changed."));
   };
 
-  /**
-   * Commit an edit. The pencil used to write to local state only, so a
-   * rewritten note read as saved and was the original again on reload.
-   * Bookmarks have no editable body, so only annotations are sent.
-   */
   const commitEdit = (entry: KnowledgeEntry) => {
     setEditingId(null);
     const next = edits[entry.id];
-    if (next === undefined || next === entry.text) return;
+    const original=knowledge.entries?.find(e=>e.id===entry.id);
+    if (next === undefined || next === (original?.text??entry.text)) return;
     const source = knowledge.configured ? entrySource(entry.id) : null;
     if (source?.kind !== "annotation") return;
-    api.reader.updateAnnotation(source.id, { body: next }).catch(() => {
-      setEditError("That edit could not be saved. It will be back as it was on reload.");
-    });
+    // Clear the editor's transient text: the durable queue is the projection.
+    setEdits(current=>{const copy={...current};delete copy[entry.id];return copy;});
+    if (entry.sourceId && entry.updatedAt) {
+      if (outbox.pendingKnowledge().some(op=>("annotationId" in op)&&op.annotationId===source.id)) {setEditError("Wait for the existing change to sync first.");return;}
+      if (!outbox.push({kind:"knowledge.edit",itemId:entry.sourceId,annotationId:source.id,expected:entry.updatedAt,body:next})) setEditError("Could not store this edit. Nothing changed.");
+      return;
+    }
+    if (navigator.onLine===false) {setEditError("This note needs a fresh online version before it can be edited.");return;}
+    void api.reader.updateAnnotation(source.id,{body:next}).then(()=>knowledge.retry()).catch(()=>setEditError("That edit could not be saved."));
   };
 
   const localEntries = useMemo(() => {
@@ -2407,6 +2417,8 @@ function KnowledgeView({
         </header>
       )}
 
+      {knowledge.pending > 0 && <div className="data-banner" role="status">Knowledge changes saved on this device, awaiting confirmation.</div>}
+      {knowledge.needsReview > 0 && <div className="data-banner data-banner-error" role="alert">A note changed elsewhere. Your saved edit is retained for review in Settings.</div>}
       {(knowledge.error || editError) && (
         <div className="data-banner data-banner-error" role="alert">
           <span>{knowledge.error ?? editError}</span>
@@ -2750,6 +2762,7 @@ function SettingsView({
         </div>
       </header>
 
+      <SyncStatus general />
       {profile.savedAt && <div className="data-banner" role="status">Showing saved profile. Account changes require a connection.</div>}
       {profile.error && (
         <div className="data-banner data-banner-error" role="alert">
@@ -3831,11 +3844,12 @@ function AppShell({
         const itemId = item.id;
         readerSync.begin(itemId);
         const cached = readReaderCache(itemId);
-        if (cached) readerSync.setServer(itemId, cached.annotations, cached.bookmarks);
+        const cachedAnnotations = overlayKnowledgeAnnotations(cached?.annotations??[],outbox.pendingFor(itemId));
+        if (cached) readerSync.setServer(itemId, cachedAnnotations, cached.bookmarks);
         enrichedReaderId.current = itemId;
         setReader({
           ...item,
-          annotations: cached?.annotations.map(annotationRowToUi) ?? [],
+          annotations: cachedAnnotations.map(annotationRowToUi),
           bookmarks: cached?.bookmarks.map(bookmarkRowToUi) ?? [],
         });
 
@@ -3846,7 +3860,7 @@ function AppShell({
             // server's list: keep the cached copy while they are queued.
             const queued = outbox.pendingFor(itemId).some((op) => op.kind !== "library.patch");
             const queuedCache = queued ? readReaderCache(itemId) : null;
-            const useAnnotations = queuedCache?.annotations ?? annotations;
+            const useAnnotations = overlayKnowledgeAnnotations(queuedCache?.annotations ?? annotations,outbox.pendingFor(itemId));
             const useBookmarks = queuedCache?.bookmarks ?? bookmarks;
             if (!queuedCache) writeReaderCache(itemId, annotations, bookmarks);
             readerSync.setServer(itemId, useAnnotations, useBookmarks);

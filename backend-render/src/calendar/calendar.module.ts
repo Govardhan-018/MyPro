@@ -1,5 +1,5 @@
 import {
-  BadRequestException,
+  BadRequestException, ConflictException,
   Body, Controller, Delete, Get, Injectable, Module, Param, Patch, Post, Query, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
@@ -31,6 +31,28 @@ const createEvent = z.object({
   recurrence: z.enum(['once','daily','weekly','monthly']).optional(),
 });
 const patchEvent = patchOf(createEvent);
+const offlineChangeEvent = z.object({
+  operation: z.string().uuid(),
+  expected: z.string().datetime({offset:true}),
+  action: z.enum(['edit','delete','complete','uncomplete']),
+  patch: patchOf(createEvent.omit({reminders:true})).strict().optional(),
+}).strict();
+// Only single-occurrence modern reminder fields are replayable in one
+// database write. Legacy replaceReminders is deliberately excluded.
+const offlineCreateEvent = createEvent.omit({ reminders: true }).extend({
+  id: z.string().uuid(),
+  recurrence: z.literal('once').default('once'),
+}).strict();
+
+export function matchesOfflineEvent(row: Record<string, unknown>, input: Record<string, unknown>): boolean {
+  return Object.entries(input).every(([key, value]) => {
+    if (value === undefined) return true;
+    if (value === null) return row[key] == null;
+    if (['starts_at','ends_at','reminder_at'].includes(key) && typeof value === 'string')
+      return typeof row[key] === 'string' && Date.parse(row[key] as string) === Date.parse(value);
+    return row[key] === value;
+  });
+}
 
 const SELECT = '*, event_reminders(*), event_categories(name, tone)';
 
@@ -129,6 +151,36 @@ export class CalendarService {
   async get(user: AuthUser, id: string) {
     const db = this.supabase.forUser(user.token);
     return one(await db.from('calendar_events').select(SELECT).eq('id', id).maybeSingle());
+  }
+
+  async createOffline(user: AuthUser, row: z.infer<typeof offlineCreateEvent>) {
+    const db = this.supabase.forUser(user.token);
+    // A receipt and its event commit together. A deleted event must never
+    // be recreated by an old outbox retry. Migration 0049 is required.
+    const result = await db.rpc('create_offline_calendar_event', { p_event: row });
+    if (result.error) {
+      if (/receipt conflicts|no longer exists/.test(result.error.message)) throw new ConflictException(result.error.message);
+      if (/create_offline_calendar_event.*schema cache|function.*does not exist/i.test(result.error.message)) throw new BadRequestException('Offline calendar sync requires database migration 0049.');
+      throw new BadRequestException(result.error.message);
+    }
+    if (result.data !== row.id) throw new ConflictException('Calendar draft receipt not confirmed.');
+    const confirmed = await this.get(user, row.id) as Record<string, unknown>;
+    if (!matchesOfflineEvent(confirmed, row)) throw new ConflictException('Calendar draft not confirmed.');
+    return confirmed;
+  }
+
+  async changeOffline(user: AuthUser, id:string, input:z.infer<typeof offlineChangeEvent>) {
+    if(input.action==='edit' && (!input.patch || !Object.keys(input.patch).length)) throw new BadRequestException('Missing calendar changes');
+    const db=this.supabase.forUser(user.token);
+    const result=await db.rpc('mutate_offline_calendar_event',{p_operation:input.operation,p_event:id,
+      p_expected:input.expected,p_action:input.action,p_patch:input.patch??{}});
+    if(result.error) {
+      if(/conflicts|no longer exists|window is closed|can no longer/.test(result.error.message)) throw new ConflictException(result.error.message);
+      throw new BadRequestException(result.error.message);
+    }
+    if(result.data!==id) throw new ConflictException('Calendar mutation not confirmed');
+    if(input.action==='delete') return {id,deleted:true};
+    return this.get(user,id);
   }
 
   async create(user: AuthUser, input: z.infer<typeof createEvent>) {
@@ -271,6 +323,16 @@ export class CalendarController {
   @Post()
   create(@CurrentUser() user: AuthUser, @Body() body: unknown) {
     return this.calendar.create(user, createEvent.parse(body));
+  }
+
+  @Post('offline-create')
+  createOffline(@CurrentUser() user: AuthUser, @Body() body: unknown) {
+    return this.calendar.createOffline(user, offlineCreateEvent.parse(body));
+  }
+
+  @Post(':id/offline-change')
+  changeOffline(@CurrentUser() user:AuthUser,@Param('id') id:string,@Body() body:unknown) {
+    return this.calendar.changeOffline(user,z.string().uuid().parse(id),offlineChangeEvent.parse(body));
   }
 
   @Get(':id')

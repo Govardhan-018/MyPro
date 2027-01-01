@@ -125,14 +125,15 @@ describe('drain', () => {
     expect(server).toEqual([ops[0].id, ops[1].id]);
   });
 
-  it('drops a rejected op, reports it, and carries on', async () => {
+  it('retains a rejected op, stops dependent replay, and marks it blocked', async () => {
     const q = memoryQueue([createNote('bad'), patch('b1', {})]);
     const result = await drain(q.load, q.save, async (op) => {
       if (op.kind === 'annotation.create') throw new ApiError('invalid', 400);
     });
     expect(result.dropped).toHaveLength(1);
-    expect(result.sent).toBe(1);
-    expect(q.get()).toEqual([]);
+    expect(result.sent).toBe(0);
+    expect(q.get()).toHaveLength(2);
+    expect(q.get()[0].blocked).toBe(true);
   });
 
   it('changes queued while a sync runs are kept and sent', async () => {
@@ -146,6 +147,19 @@ describe('drain', () => {
     expect(seen).toContain(late.id);
     expect(q.get()).toEqual([]);
   });
+});
+
+it('does not remove a newer patch when the earlier one is acknowledged', async () => {
+  const first = patch('b1',{progress:1});
+  const second = patch('b1',{progress:2});
+  const q = memoryQueue([first]);
+  const sent: string[] = [];
+  await drain(q.load,q.save,async op=>{
+    sent.push(op.id);
+    if (op.id===first.id) q.save(enqueue(q.load(),second));
+  });
+  expect(sent).toEqual([first.id,second.id]);
+  expect(q.get()).toEqual([]);
 });
 
 describe('uuid', () => {

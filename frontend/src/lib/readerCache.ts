@@ -41,16 +41,17 @@ export function writeReaderCache(
   itemId: string,
   annotations: AnnotationRow[],
   bookmarks: Record<string, unknown>[],
-): void {
+): boolean {
   const user = uid();
-  if (!user) return;
+  if (!user) return false;
   try {
     localStorage.setItem(
       key(user, itemId),
       JSON.stringify({ annotations, bookmarks, savedAt: new Date().toISOString() }),
     );
+    return true;
   } catch {
-    /* quota: the server copy is still the record */
+    return false;
   }
 }
 
@@ -62,4 +63,16 @@ export function clearReaderCache(itemId: string): void {
   } catch {
     /* ignore */
   }
+}
+
+
+/** Same durable Knowledge projection when a note is opened in the Reader. */
+export function overlayKnowledgeAnnotations(rows: AnnotationRow[], ops: import('./outbox').OutboxOp[]): AnnotationRow[] {
+  let result=rows;
+  for(const op of ops) {
+    if(op.blocked) continue;
+    if(op.kind==='knowledge.delete') result=result.filter(a=>a.id!==op.annotationId);
+    if(op.kind==='knowledge.edit') result=result.map(a=>a.id===op.annotationId?{...a,body:op.body}:a);
+  }
+  return result;
 }

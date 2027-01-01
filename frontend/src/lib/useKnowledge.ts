@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
 import { isApiConfigured } from './env';
+import { outbox, type OutboxOp } from './outbox';
+import { onOfflineResume } from './offlineStore';
 
 export type KnowledgeKind = 'Note' | 'Highlight' | 'Quote' | 'Summary' | 'Question' | 'Bookmark';
 
@@ -21,6 +23,7 @@ export interface KnowledgeEntry {
   creator?: string;
   cover?: string;
   date: string;
+  updatedAt?: string;
   tone: string;
   tags: string[];
 }
@@ -87,6 +90,7 @@ function annotationToEntry(a: Record<string, unknown>): KnowledgeEntry {
     playbackSource: a.playback_source === "youtube" || a.playback_source === "rss" ? a.playback_source : undefined,
     playbackSourceId: str(a.playback_source_id),
     date: str(a.created_at) ?? '',
+    updatedAt: str(a.updated_at),
     tone: COLOR_TONE[str(a.color) ?? ''] ?? 'lavender',
     tags: [kind],
   };
@@ -118,6 +122,8 @@ export function entrySource(id: string): { kind: 'annotation' | 'bookmark'; id: 
 export interface KnowledgeState {
   /** Real entries from /knowledge, or null until a real response is available. */
   entries: KnowledgeEntry[] | null;
+  pending: number;
+  needsReview: number;
   status: 'loading' | 'loaded' | 'empty' | 'error';
   loading: boolean;
   /** True only for a quiet refresh while cached real entries remain visible. */
@@ -160,6 +166,15 @@ function writeCache(uid: string | null, entries: KnowledgeEntry[]): void {
 }
 
 /** Reads /knowledge (all annotations + bookmarks across the library) server-side. */
+export function projectKnowledge(entries: KnowledgeEntry[], ops: OutboxOp[]): KnowledgeEntry[] {
+  let result=entries;
+  for(const op of ops) {
+    if(op.blocked) continue;
+    if(op.kind==='knowledge.delete') result=result.filter(entry=>entry.id!==`an-${op.annotationId}`);
+    if(op.kind==='knowledge.edit') result=result.map(entry=>entry.id===`an-${op.annotationId}`?{...entry,text:op.body}:entry);
+  }
+  return result;
+}
 export function useKnowledge(): KnowledgeState {
   const configured = isApiConfigured;
   const [uid] = useState(userId);
@@ -176,6 +191,17 @@ export function useKnowledge(): KnowledgeState {
   const [refreshing, setRefreshing] = useState(configured && Boolean(entries?.length));
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [ops,setOps]=useState(()=>outbox.pendingKnowledge());
+  useEffect(()=> {
+    const off=outbox.subscribe(()=>setOps(outbox.pendingKnowledge()));
+    const refresh=onOfflineResume(()=>setAttempt(n=>n+1));
+    const applied=outbox.onApplied((op,receipt)=>{
+      if(userId()!==uid || (op.kind!=='knowledge.edit'&&op.kind!=='knowledge.delete')) return;
+      const next=projectKnowledge(latest.current??[],[op]).map(entry=>entry.id===`an-${op.annotationId}`?{...entry,updatedAt:str((receipt as Record<string,unknown>).updated_at)}:entry);
+      latest.current=next;setEntries(next);writeCache(uid,next);setAttempt(n=>n+1);
+    });
+    return()=>{off();refresh();applied();};
+  },[uid]);
 
   useEffect(() => {
     if (!configured) return;
@@ -187,7 +213,7 @@ export function useKnowledge(): KnowledgeState {
       setError(null);
       try {
         const data = await api.knowledge.get();
-        if (!active) return;
+        if (!active || userId()!==uid) return;
         const mapped = [
           ...(data.annotations ?? []).map(annotationToEntry),
           ...(data.bookmarks ?? []).map(bookmarkToEntry),
@@ -211,7 +237,9 @@ export function useKnowledge(): KnowledgeState {
   }, [configured, attempt, uid]);
 
   return {
-    entries,
+    entries: entries ? projectKnowledge(entries,ops) : null,
+    pending: ops.filter(op=>!op.blocked).length,
+    needsReview: ops.filter(op=>op.blocked).length,
     status,
     loading: status === 'loading',
     refreshing,

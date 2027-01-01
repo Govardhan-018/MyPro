@@ -12,8 +12,9 @@ const allowed = (key: SnapshotKey) => ['habits','schedules','profile','reading-s
 function assertKey(key: SnapshotKey) { if (!allowed(key)) throw new Error('This data is not eligible for local snapshots'); }
 let owner: string | null = null;
 let generation = 0;
+const latestRefresh = new Map<SnapshotKey,symbol>();
 export function setOfflineOwner(next: string | null) {
-  if (next !== owner) { owner = next; generation++; }
+  if (next !== owner) { owner = next; generation++; latestRefresh.clear(); }
 }
 export function offlineOwner() { return owner; }
 /** A ticket is invalidated on logout/account switch, including switch-away-and-back. */
@@ -58,12 +59,14 @@ export async function getSnapshot<T>(key: SnapshotKey): Promise<Snapshot<T> | nu
   if (!valid(t) || !row || row.owner !== t.owner || row.key !== key) return null;
   return { value: row.value, savedAt: row.savedAt };
 }
-export async function putSnapshot<T>(key: SnapshotKey, value: T): Promise<boolean> {
+export async function putSnapshot<T>(key: SnapshotKey, value: T, refreshToken?:symbol): Promise<boolean> {
   assertKey(key);
   const t = ticket();
   if (!t.owner) return false;
+  if(refreshToken===undefined) latestRefresh.delete(key);
   await transaction('readwrite', s => {
     if (!valid(t)) throw new Error('Account changed');
+    if(refreshToken!==undefined && latestRefresh.get(key)!==refreshToken) throw new Error('Snapshot superseded');
     return s.put({ owner: t.owner!, key, value, savedAt: new Date().toISOString() } satisfies StoredSnapshot<T>);
   });
   return valid(t);
@@ -72,6 +75,7 @@ export async function removeSnapshot(key: SnapshotKey): Promise<void> {
   assertKey(key);
   const t = ticket();
   if (!t.owner) return;
+  latestRefresh.delete(key);
   await transaction('readwrite', s => {
     if (!valid(t)) throw new Error('Account changed');
     return s.delete([t.owner!, key]);
@@ -88,6 +92,8 @@ export async function readSnapshotFirst<T>(
 ): Promise<T> {
   assertKey(key);
   const t = ticket();
+  const revision=Symbol(key);
+  latestRefresh.set(key,revision);
   if (t.owner) {
     let saved: Snapshot<T> | null = null;
     try { saved = await getSnapshot<T>(key); } catch { /* online fallback */ }
@@ -95,13 +101,17 @@ export async function readSnapshotFirst<T>(
     if (saved) onCached(saved);
   }
   if (!valid(t)) throw new Error('Account changed');
-  const result = await fetchFresh();
-  if (!valid(t)) throw new Error('Account changed');
-  if (t.owner) {
-    try { await putSnapshot(key, result); } catch { /* not a promised durable write */ }
+  try {
+    const result = await fetchFresh();
+    if (!valid(t)) throw new Error('Account changed');
+    if (t.owner && latestRefresh.get(key)===revision) {
+      try { await putSnapshot(key, result, revision); } catch { /* not a promised durable write */ }
+    }
+    if (!valid(t)) throw new Error('Account changed');
+    return result;
+  } finally {
+    if(latestRefresh.get(key)===revision) latestRefresh.delete(key);
   }
-  if (!valid(t)) throw new Error('Account changed');
-  return result;
 }
 export function onOfflineResume(refresh: () => void): () => void {
   window.addEventListener('online', refresh);
@@ -110,4 +120,37 @@ export function onOfflineResume(refresh: () => void): () => void {
     window.removeEventListener('online', refresh);
     window.removeEventListener('mypro:resume', refresh);
   };
+}
+
+
+/** Apply an acknowledged calendar mutation to every existing owner window.
+ * The durable queue is only removed after this transaction commits. Never
+ * manufacture a new complete window from a single event receipt. */
+export async function applyCalendarReceipt(row:Record<string,unknown>):Promise<void> {
+  const t=ticket();
+  if(!t.owner || typeof row.id!=='string') throw new Error('Calendar receipt lacks owner or id');
+  const db=await open();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(STORE,'readwrite');
+    tx.oncomplete=()=>{db.close();valid(t)?resolve():reject(new Error('Account changed'));};
+    tx.onerror=tx.onabort=()=>{db.close();reject(tx.error??new Error('Could not store calendar receipt'));};
+    const store=tx.objectStore(STORE), request=store.openCursor();
+    request.onsuccess=()=>{
+      const cursor=request.result;
+      if(!cursor)return;
+      if(!valid(t)){tx.abort();return;}
+      const snapshot=cursor.value as StoredSnapshot<Record<string,unknown>[]>;
+      if(snapshot.owner===t.owner && snapshot.key.startsWith('calendar:') && Array.isArray(snapshot.value)) {
+        const bounds=/^calendar:(.+Z):(.+Z)$/.exec(snapshot.key);
+        if(bounds) {
+          latestRefresh.delete(snapshot.key);
+          const rows=snapshot.value.filter(item=>item.id!==row.id);
+          const at=Date.parse(String(row.starts_at??''));
+          if(row.deleted!==true&&at>=Date.parse(bounds[1])&&at<=Date.parse(bounds[2]))rows.push(row);
+          cursor.update({...snapshot,value:rows});
+        }
+      }
+      cursor.continue();
+    };
+  });
 }

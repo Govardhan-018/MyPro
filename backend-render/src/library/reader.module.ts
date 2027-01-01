@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, Controller, Delete, Get, Injectable, Module, Param, Patch, Post,
+  BadRequestException, ConflictException, Body, Controller, Delete, Get, Injectable, Module, Param, Patch, Post,
   Query, ServiceUnavailableException, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
@@ -8,6 +8,10 @@ import { SupabaseService } from '../common/supabase.service';
 import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
 import { many, none, one } from '../common/crud';
 
+const offlineAnnotation = z.discriminatedUnion('action', [
+  z.object({ action:z.literal('edit'), expected:z.string().datetime({offset:true}), body:z.string().max(50_000) }).strict(),
+  z.object({ action:z.literal('delete'), expected:z.string().datetime({offset:true}) }).strict(),
+]);
 const annotationKind = z.enum(['note', 'quote', 'summary', 'question', 'highlight']);
 
 /**
@@ -131,6 +135,25 @@ export class ReaderService {
     return one(await db.from('annotations').select('*').eq('id', id).maybeSingle());
   }
 
+  async mutateOfflineAnnotation(user: AuthUser, id: string, input: z.infer<typeof offlineAnnotation>) {
+    const db = this.supabase.forUser(user.token);
+    const current = await db.from('annotations').select('*').eq('id',id).maybeSingle();
+    if (current.error) throw new BadRequestException(current.error.message);
+    if (!current.data) {
+      if (input.action==='delete') return {id,deleted:true};
+      throw new ConflictException('The annotation no longer exists.');
+    }
+    if (input.action==='edit' && current.data.body===input.body) return current.data;
+    if (Date.parse(current.data.updated_at)!==Date.parse(input.expected)) throw new ConflictException('The annotation changed on another device.');
+    const mutation = input.action==='delete'
+      ? db.from('annotations').delete()
+      : db.from('annotations').update({body:input.body});
+    const res = await mutation.eq('id',id).eq('updated_at',input.expected).select('*').maybeSingle();
+    if (res.error) throw new BadRequestException(res.error.message);
+    if (!res.data) throw new ConflictException('The annotation changed during sync.');
+    return input.action==='delete' ? {id,deleted:true} : res.data;
+  }
+
   async deleteAnnotation(user: AuthUser, id: string) {
     const db = this.supabase.forUser(user.token);
     return none(await db.from('annotations').delete().eq('id', id));
@@ -239,7 +262,7 @@ export class ReaderService {
   async knowledge(user: AuthUser) {
     const db = this.supabase.forUser(user.token);
     // Continue serving existing Knowledge entries during a rolling migration.
-    const fields = 'id, kind, page, chapter, title, body, anchor_text, color, created_at';
+    const fields = 'id, kind, page, chapter, title, body, anchor_text, color, created_at, updated_at';
     const relation = ', library_item_id, library_items(id, title, type, creator, cover_url)';
     const query = (columns: string) => db.from('annotations').select(columns).order('created_at', { ascending: false });
     const result = await query(fields + ', playback_source, playback_source_id' + relation);
@@ -314,6 +337,11 @@ export class ReaderController {
   @Patch('annotations/:id')
   update(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: unknown) {
     return this.reader.updateAnnotation(user, id, patchAnnotation.parse(body));
+  }
+
+  @Post('annotations/:id/offline')
+  mutateOffline(@CurrentUser() user:AuthUser,@Param('id') id:string,@Body() body:unknown) {
+    return this.reader.mutateOfflineAnnotation(user,z.string().uuid().parse(id),offlineAnnotation.parse(body));
   }
 
   @Delete('annotations/:id')

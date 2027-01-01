@@ -13,9 +13,12 @@ import { localDate, type HabitInput, type HabitRow } from '@mypro/shared';
 import { api, ApiError } from './api';
 import { inShell, postToShell } from './shell';
 import { isApiConfigured } from './env';
+import { outbox, type OutboxOp } from './outbox';
 
 export interface HabitsState {
   savedAt?: string | null;
+  pending: number;
+  needsReview: number;
   configured: boolean;
   loading: boolean;
   error: string | null;
@@ -45,7 +48,7 @@ export interface HabitsState {
  * habit, e.g. archived since), or `failed` (the request failed; `error` says
  * why).
  */
-export type MarkDoneResult = 'done' | 'already' | 'stale' | 'missing' | 'failed';
+export type MarkDoneResult = 'done' | 'already' | 'stale' | 'missing' | 'failed' | 'pending';
 
 const message = (err: unknown) =>
   err instanceof ApiError || err instanceof Error ? err.message : 'Something went wrong';
@@ -65,9 +68,21 @@ function refreshConfirmedHabits(expectedOwner: string | null) {
   }).catch(() => { if (offlineOwner() === expectedOwner && inShell) postToShell({type:"arm-habits"}); });
 }
 
+/** Pending log state is a projection of the durable queue, not a second copy. */
+export function projectHabitDays(rows: HabitRow[], ops: OutboxOp[]): HabitRow[] {
+  return rows.map(row => {
+    const logs = new Set(row.logs);
+    for (const op of ops) {
+      if (op.kind !== 'habit.day' || op.habitId !== row.id || op.blocked) continue;
+      if (op.done) logs.add(op.date); else logs.delete(op.date);
+    }
+    return { ...row, logs: [...logs].sort() };
+  });
+}
 export function useHabits(): HabitsState {
   const configured = isApiConfigured;
   const [habits, setHabits] = useState<HabitRow[]>([]);
+  const [pending, setPending] = useState(() => outbox.pendingHabits());
   const [savedAt,setSavedAt] = useState<string | null>(null);
   const [today, setToday] = useState(() => localDate(new Date(), deviceZone()));
   const [timezone, setTimezone] = useState(deviceZone);
@@ -96,6 +111,12 @@ export function useHabits(): HabitsState {
       setLoading(false);
     }
   }, [configured]);
+
+  useEffect(() => {
+    const off = outbox.subscribe(() => setPending(outbox.pendingHabits()));
+    const applied = outbox.onApplied(op => { if (op.kind === 'habit.day') void reload(); });
+    return () => { off(); applied(); };
+  }, [reload]);
 
   useEffect(() => {
     void reload();
@@ -139,9 +160,18 @@ export function useHabits(): HabitsState {
    * rolled over), `failed` for any other error.
    */
   const setDayDone = useCallback(
-    async (before: HabitRow, day: string, done: boolean): Promise<'ok' | 'stale' | 'failed'> => {
+    async (before: HabitRow, day: string, done: boolean): Promise<'ok' | 'stale' | 'failed' | 'pending'> => {
       const id = before.id;
       const expectedOwner = offlineOwner();
+      if (day !== localDate(new Date(), timezone)) { setError('Only today can be logged.'); return 'stale'; }
+      if (navigator.onLine === false || outbox.pendingHabits().some(op => op.kind === 'habit.day' && op.habitId === id)) {
+        if (!outbox.push({ kind: 'habit.day', habitId: id, date: day, done, before: before.logs.includes(day) })) {
+          setError('Could not store this habit change on your device. Nothing changed.');
+          return 'failed';
+        }
+        setError(null);
+        return 'pending';
+      }
       const optimistic: HabitRow = {
         ...before,
         logs: done ? [...before.logs, day].sort() : before.logs.filter((d) => d !== day),
@@ -170,23 +200,26 @@ export function useHabits(): HabitsState {
         });
       }
     },
-    [put, reload],
+    [put, reload, timezone],
   );
+
+  const projected = projectHabitDays(habits, pending);
 
   const toggleToday = useCallback(
     async (id: string): Promise<boolean | null> => {
       const day = todayRef.current;
-      const before = habits.find((h) => h.id === id);
+      const before = projected.find((h) => h.id === id);
       if (!before) return null;
       const done = !before.logs.includes(day);
-      return (await setDayDone(before, day, done)) === 'ok' ? done : null;
+      const result = await setDayDone(before, day, done);
+      return result === 'ok' || result === 'pending' ? done : null;
     },
-    [habits, setDayDone],
+    [projected, setDayDone],
   );
 
   const markDone = useCallback(
     async (id: string, date: string): Promise<MarkDoneResult> => {
-      const before = habits.find((h) => h.id === id);
+      const before = projected.find((h) => h.id === id);
       if (!before) return 'missing';
       // Only today can be written; the server would refuse anything else.
       if (date !== todayRef.current) return 'stale';
@@ -195,7 +228,7 @@ export function useHabits(): HabitsState {
       const result = await setDayDone(before, date, true);
       return result === 'ok' ? 'done' : result;
     },
-    [habits, setDayDone],
+    [projected, setDayDone],
   );
 
   const create = useCallback(
@@ -234,7 +267,9 @@ export function useHabits(): HabitsState {
     today,
     timezone,
     savedAt,
-    habits,
+    habits: projected,
+    pending: pending.filter(op => !op.blocked).length,
+    needsReview: pending.filter(op => op.blocked).length,
     busy,
     reload,
     toggleToday,

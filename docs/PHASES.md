@@ -1306,10 +1306,11 @@ choices, live validation, daily/weekly/monthly relative reminders, and
 migration 0048 durable queue scheduling. Production deployment and real
 registered-device delivery verification remain pending.
 
-
-### Offline-first development track (Offline_maker)
-
-Separate sequential track defined in [Offline_maker.md](../Offline_maker.md), not a replacement of the historic numbered roadmap. Offline Phase 1 source audit is complete on `audit/offline-maker-phase-1` (base main `ebab0fe`); [audit report](OFFLINE_PHASE_1_AUDIT.md) records concrete module/storage gaps, migration and test gates. Physical phone and production migration ledger not verified. No application code, SQL, tests or deployment in this audit. Owner review required before Phase 2 local data layer; no model or redesign yet.
-
-
-Offline Phase 2: initial local confirmed-snapshot slice implemented on `feature/offline-phases-2-5`; [progress and verification](OFFLINE_PHASE_2_PROGRESS.md). Gate blocked by real browser/phone access and baseline dependency/test issues; no Phase 3–5 implementation or release. Existing health/financial data and legacy queue unchanged.
+### Offline-first foundation — Phases 2–5 (review branch)
+Incremental local snapshots, per-operation durable outbox records, pending and
+blocked change review, version-checked one-time calendar mutations (0049),
+explicit dated habit completion, annotation editing/deletion, library-session
+snapshots, and native reminder reconciliation. This is a **partial
+implementation**, not release certification. Health/Ledger protected offline
+storage, durable native draft alarms, cross-device and real Android/DB gates
+remain pending. See [verification handoff](OFFLINE_PHASES_2_5_PROGRESS.md).

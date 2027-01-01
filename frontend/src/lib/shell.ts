@@ -18,6 +18,7 @@
 import { getSession, onAuthChange } from './supabase';
 import type { AuthSession, ScheduleOccurrence, HabitListResponse } from '@mypro/shared';
 import { api } from './api';
+import { offlineOwner } from './offlineStore';
 
 declare global {
   interface Window {
@@ -40,7 +41,7 @@ export type ShellMessage =
   | { type: 'rearm' }
   | { type: 'arm-habits'; list?: HabitListResponse }
   /** The next week's reminders, fetched here with the live session, for the phone to arm. */
-  | { type: 'arm'; occurrences: ScheduleOccurrence[] }
+  | { type: 'arm'; occurrences: ScheduleOccurrence[]; owner: string }
   /** Ask the shell where notifications stand on this phone (answers via an event). */
   | { type: 'notification-status' }
   /** Re-request permission, or open Android's settings if it was refused. */
@@ -95,10 +96,12 @@ export function requestShellRearm(): void {
   if (!inShell) return;
   clearTimeout(armTimer);
   armTimer = setTimeout(() => {
+    const owner = offlineOwner();
+    if (!owner) return;
     api.schedules
       .upcoming(ARM_WINDOW_HOURS)
-      .then((occurrences) => postToShell({ type: 'arm', occurrences }))
-      .catch(() => postToShell({ type: 'rearm' }));
+      .then((occurrences) => { if (offlineOwner() === owner) postToShell({ type: 'arm', occurrences, owner }); })
+      .catch(() => { if (offlineOwner() === owner) postToShell({ type: 'rearm' }); });
   }, 400);
 }
 

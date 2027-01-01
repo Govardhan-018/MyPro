@@ -66,7 +66,7 @@ type IncomingMessage =
   | { type: 'rearm' }
   | { type: 'arm-habits'; list?: HabitListResponse }
   /** The web's own fetch of the next week's reminders — arm exactly these. */
-  | { type: 'arm'; occurrences: unknown[] }
+  | { type: 'arm'; occurrences: unknown[]; owner?: string }
   /** Settings wants to know where notifications stand on this phone. */
   | { type: 'notification-status' }
   /** Ask for permission again, or open Android's settings if it was refused. */
@@ -134,8 +134,10 @@ function Shell() {
    * cannot walk into screens of a session that no longer exists.
    */
   const hadSession = useRef(false);
+  const sessionChange = useRef<Promise<unknown>>(Promise.resolve());
   const onMessage = useCallback(
     (event: WebViewMessageEvent) => {
+      if (originOf(event.nativeEvent.url) !== originOf(WEB_URL)) return;
       let message: IncomingMessage;
       try {
         message = JSON.parse(event.nativeEvent.data) as IncomingMessage;
@@ -146,11 +148,18 @@ function Shell() {
         const { session } = message;
         if (session) {
           hadSession.current = true;
-          void client.auth.setSession(session).then(() => syncClock());
+          sessionChange.current = sessionChange.current.catch(()=>undefined).then(async()=>{
+            const previous = (await client.auth.getSession())?.user.id;
+            if (previous && previous !== session.user.id) await clearDeviceForSignOut();
+            await client.auth.setSession(session);
+            await syncClock();
+          });
         } else {
           const wasSignedIn = hadSession.current;
           hadSession.current = false;
-          void clearDeviceForSignOut().finally(() => void client.auth.setSession(null));
+          sessionChange.current = sessionChange.current.catch(()=>undefined).then(async()=>{
+            try { await clearDeviceForSignOut(); } finally { await client.auth.setSession(null); }
+          });
           if (wasSignedIn && Platform.OS === 'android') webRef.current?.clearHistory?.();
           canGoBack.current = false;
         }
@@ -172,7 +181,8 @@ function Shell() {
       } else if (message.type === 'rearm') {
         void syncClock().then(sendStatus);
       } else if (message.type === 'arm' && Array.isArray(message.occurrences)) {
-        void syncFromWeb(message.occurrences).then(sendStatus);
+        const owner = message.owner, occurrences = message.occurrences;
+        void sessionChange.current.catch(()=>undefined).then(()=>owner ? syncFromWeb(occurrences, owner) : syncClock()).then(sendStatus);
       } else if (message.type === 'notification-status') {
         sendStatus();
       } else if (message.type === 'fix-exact-alarm') {

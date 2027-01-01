@@ -32,6 +32,7 @@ import {
   ledgerReminderHash,
   notificationCategoryFor,
   notificationChannelFor,
+  nativeOccurrencePlan,
   notificationHash,
   notificationLabel,
   NOTIFICATION_ACTIONS,
@@ -301,8 +302,9 @@ export async function armUpcoming(): Promise<number | null> {
     return null;
   }
   // Signed out: nothing of anyone's should be armed on this device.
-  if (!(await client.auth.getSession())) {
-    await cancelOwned();
+  const owner = (await client.auth.getSession())?.user.id;
+  if (!owner) {
+    await cancelOwned(true);
     return null;
   }
 
@@ -320,19 +322,8 @@ export async function armUpcoming(): Promise<number | null> {
     };
     return null;
   }
-  return armOccurrences(occurrences, 'native');
-}
-
-/** Only well-formed occurrences from the web bridge are armed. */
-function isOccurrence(value: unknown): value is ScheduleOccurrence {
-  const o = value as Partial<ScheduleOccurrence> | null;
-  return (
-    !!o &&
-    typeof o.id === 'string' &&
-    typeof o.at === 'string' &&
-    typeof o.schedule_id === 'string' &&
-    typeof o.action_type === 'string'
-  );
+  if ((await client.auth.getSession())?.user.id !== owner) return null;
+  return armOccurrences(occurrences, 'native', owner);
 }
 
 /**
@@ -348,17 +339,18 @@ function isOccurrence(value: unknown): value is ScheduleOccurrence {
 export async function armOccurrences(
   list: unknown[],
   source: 'web' | 'native',
+  owner: string,
 ): Promise<number | null> {
+  if ((await client.auth.getSession())?.user.id !== owner) return null;
   if (!(await ensurePermission())) {
     lastArm = { at: new Date().toISOString(), armed: null, source, error: 'Notifications are turned off for MyPro.' };
     return null;
   }
   await ensureChannel();
-  const occurrences = list.filter(isOccurrence);
-
-  await cancelOwned();
-
   const now = Date.now();
+  const occurrences = nativeOccurrencePlan(list, now);
+  if ((await client.auth.getSession())?.user.id !== owner) return null;
+  await cancelOwned();
   let armed = 0;
   armedOccurrenceIds = [];
   let firstError: string | null = null;
@@ -369,6 +361,7 @@ export async function armOccurrences(
     // drain loop owns anything overdue.
     if (!Number.isFinite(at.getTime()) || at.getTime() <= now + 1000) continue;
 
+    if ((await client.auth.getSession())?.user.id !== owner) break;
     const channelId = notificationChannelFor(occurrence);
     try {
       await Notifications.scheduleNotificationAsync({
@@ -386,6 +379,7 @@ export async function armOccurrences(
           autoDismiss: true,
           data: {
             owner: OWNED,
+            account_id: owner,
             schedule_id: occurrence.schedule_id,
             action_type: occurrence.action_type,
             presentation_kind: occurrence.kind === 'calendar' ? 'calendar' : occurrence.action_type === 'report' ? 'brief' : 'schedule',
@@ -505,7 +499,8 @@ let armedOccurrenceIds:string[]=[];
 export async function registerForPush(armedAt?: Date): Promise<{ ok: boolean; reason?: string }> {
   if (!Device.isDevice) return { ok: false, reason: 'Push needs a real device, not an emulator.' };
   if (!(await Notifications.getPermissionsAsync()).granted) return { ok: false, reason: 'Notifications are not allowed.' };
-  if (!(await client.auth.getSession())) return { ok: false, reason: 'Not signed in.' };
+  const owner = (await client.auth.getSession())?.user.id;
+  if (!owner) return { ok: false, reason: 'Not signed in.' };
   await ensureChannel();
 
   const projectId = easProjectId();
@@ -518,11 +513,20 @@ export async function registerForPush(armedAt?: Date): Promise<{ ok: boolean; re
 
   try {
     const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId });
+    // A failed fetch must not declare zero arms: the OS can still hold the
+    // previous confirmed list. Only update authority after successful arming.
+    let verified: string[] | undefined;
+    if (armedAt) {
+      const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+      verified = scheduled.filter(n => n.content.data?.owner === OWNED && n.content.data?.account_id === owner).map(n=>n.identifier);
+      verified = [...new Set(verified)].slice(0,500);
+    }
+    if ((await client.auth.getSession())?.user.id !== owner) return {ok:false,reason:'Account changed.'};
     await client.api.devices.register({
       channel_type: 'fcm',
       token,
       platform: `android-rich/${(Device.modelName ?? 'unknown').slice(0,45)}`,
-      ...(armedAt ? { armed_at: armedAt.toISOString(), armed_occurrences:[...armedOccurrenceIds,...habitArmedIds].slice(0,500) } : {armed_occurrences:[]}),
+      ...(armedAt && verified ? { armed_at: armedAt.toISOString(), armed_occurrences:verified } : {}),
     });
     pushToken = token;
     await AsyncStorage.setItem('mypro:push-token',token);
@@ -567,7 +571,7 @@ async function armHabitList(_list?: HabitListResponse): Promise<void> {
   }catch(e){habitError=String(e);}
 }
 export function syncHabits(list?: HabitListResponse): Promise<void> {
-  return serial(async()=>{await armHabitList(list); await registerForPush(new Date());});
+  return serial(async()=>{await armHabitList(list); await registerForPush();});
 }
 
 /**
@@ -588,9 +592,10 @@ export function syncClock(): Promise<void> {
  * session (the same one every screen uses) and handed it over. No second
  * token, no second API address that could be stale or missing.
  */
-export function syncFromWeb(occurrences: unknown[]): Promise<void> {
+export function syncFromWeb(occurrences: unknown[], owner: string): Promise<void> {
   return serial(async () => {
-    const armed = await armOccurrences(occurrences, 'web');
+    if ((await client.auth.getSession())?.user.id !== owner) return;
+    const armed = await armOccurrences(occurrences, 'web', owner);
     await armHabitList();
     await registerForPush(armed !== null || habitArmedIds.length ? new Date() : undefined);
   });

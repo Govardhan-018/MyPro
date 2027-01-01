@@ -7,9 +7,9 @@
  * signed-in user — it survives refresh, app kill and the Android WebView being
  * reclaimed) and drained in order when there is a connection.
  *
- *  - **Only the change** is queued (one item's fields, one annotation), never
- *    the book; repeated progress for one item collapses to the latest.
- *  - **At-least-once, never duplicated:** an op leaves the queue only after
+ *  - **Only the change** is queued, never the book; new operations are
+ *    independently stored so receipts cannot erase concurrent appends.
+ *  - **At-least-once:** an op leaves the queue only after
  *    the server accepted it, and creates carry a client uuid the server
  *    de-duplicates on (`insertOnce` / bookmark upsert). A sync interrupted
  *    mid-way simply resumes.
@@ -18,10 +18,19 @@
  *
  * The queue logic (`enqueue`, `drain`, `classify`) is pure and unit-tested.
  */
-import { ApiError, api } from './api';
+import { ApiError } from './api';
+import { createApi } from '@mypro/shared';
+import { client } from './client';
 import { isApiConfigured } from './env';
+import { readReaderCache, writeReaderCache, overlayKnowledgeAnnotations } from './readerCache';
+import { applyCalendarReceipt, offlineOwner, putSnapshot } from './offlineStore';
 
-export type OutboxOp =
+export type OutboxOp = (
+  | { id: string; kind: 'knowledge.edit'; itemId: string; annotationId: string; expected: string; body: string; at: string }
+  | { id: string; kind: 'knowledge.delete'; itemId: string; annotationId: string; expected: string; at: string }
+  | { id:string; kind:'calendar.change'; eventId:string; expected:string; action:'edit'|'delete'|'complete'|'uncomplete'; body?:Record<string,unknown>; base:import('./useCalendar').CalEvent; at:string }
+  | { id: string; kind: 'calendar.create'; body: Record<string, unknown> & { id: string }; at: string }
+  | { id: string; kind: 'habit.day'; habitId: string; date: string; done: boolean; before: boolean; at: string }
   | { id: string; kind: 'library.patch'; itemId: string; body: Record<string, unknown>; at: string }
   | { id: string; kind: 'annotation.create'; itemId: string; body: Record<string, unknown> & { id: string }; at: string }
   | { id: string; kind: 'annotation.update'; itemId: string; annotationId: string; body: { body: string; title?: string; color?: string; tags?: string[] }; at: string }
@@ -35,7 +44,7 @@ export type OutboxOp =
       table: 'reading' | 'listening';
       body: Record<string, unknown> & { id: string };
       at: string;
-    };
+    }) & { blocked?: boolean; sequence?: number };
 
 /** Distributes Omit over the union, so each variant keeps its own fields. */
 export type NewOutboxOp = OutboxOp extends infer O ? (O extends OutboxOp ? Omit<O, 'id' | 'at'> : never) : never;
@@ -76,7 +85,7 @@ export function enqueue(queue: OutboxOp[], op: OutboxOp): OutboxOp[] {
     if (i !== -1) {
       const prev = queue[i] as Extract<OutboxOp, { kind: 'library.patch' }>;
       const next = [...queue];
-      next[i] = { ...prev, body: mergePatch(prev.body, op.body), at: op.at };
+      next[i] = { ...prev, id: op.id, body: mergePatch(prev.body, op.body), at: op.at };
       return next;
     }
   }
@@ -96,8 +105,7 @@ export type Verdict = 'retry' | 'drop' | 'done';
 
 /**
  * Network trouble, a waking server, rate limits and an auth hiccup are worth
- * retrying; a request the server rejects as invalid never will succeed, so it
- * is dropped (and reported) instead of blocking everything behind it. A
+ * retrying; a rejected request is retained and blocked for review in runtime. A
  * delete of something already gone is simply done.
  */
 export function classify(op: OutboxOp, error: unknown): Verdict {
@@ -125,11 +133,14 @@ export async function drain(
   save: (ops: OutboxOp[]) => void,
   send: (op: OutboxOp) => Promise<unknown>,
   onSent?: (op: OutboxOp, result: unknown) => void,
+  preserveRejected = true,
+  settle?: (op: OutboxOp, blocked: boolean) => void,
 ): Promise<DrainResult> {
   const result: DrainResult = { sent: 0, dropped: [], stoppedOn: null };
   for (;;) {
     const op = load()[0];
     if (!op) return result;
+    if (op.blocked) { result.stoppedOn = 'A saved change needs review'; return result; }
     let verdict: Verdict = 'done';
     let outcome: unknown;
     try {
@@ -142,10 +153,15 @@ export async function drain(
       }
       if (verdict === 'drop') {
         result.dropped.push({ op, reason: error instanceof Error ? error.message : String(error) });
+        if (preserveRejected) {
+          if (settle) settle(op, true); else save(load().map(q => q.id === op.id ? { ...q, blocked: true } : q));
+          result.stoppedOn = 'A saved change needs review';
+          return result;
+        }
       }
     }
     // Remove exactly this op (by id) — not "the first", which may have changed.
-    save(load().filter((q) => q.id !== op.id));
+    if (settle) settle(op, false); else save(load().filter((q) => q.id !== op.id));
     if (verdict === 'done') {
       result.sent += 1;
       onSent?.(op, outcome);
@@ -163,7 +179,7 @@ export interface OutboxStatus {
   online: boolean;
   lastError: string | null;
   lastSyncedAt: string | null;
-  /** Changes the server refused for good (shown once, never retried). */
+  /** Changes the server refused (retained until explicit review). */
   rejected: number;
 }
 
@@ -182,14 +198,53 @@ function currentUserId(): string | null {
 const keyFor = (uid: string) => `mypro.outbox.${uid}`;
 
 function readQueue(uid: string | null): OutboxOp[] {
-  if (!uid) return [];
+  if (!uid || offlineOwner() !== uid) return [];
   try {
-    const raw = localStorage.getItem(keyFor(uid));
-    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-    return Array.isArray(parsed) ? (parsed as OutboxOp[]) : [];
+    return readQueueStrict(uid);
   } catch {
     return [];
   }
+}
+
+const opPrefix = (uid: string) => `mypro.outbox.${uid}.op.`;
+const opKey = (uid: string, id: string) => opPrefix(uid) + id;
+function validateQueue(parsed: unknown): OutboxOp[] {
+  if (!Array.isArray(parsed) || parsed.some(q => !q || typeof q.id !== 'string' || typeof q.kind !== 'string')) throw new Error('Saved sync queue needs recovery');
+  return parsed as OutboxOp[];
+}
+function readLegacy(uid: string): OutboxOp[] {
+  const raw = localStorage.getItem(keyFor(uid));
+  return validateQueue(raw ? JSON.parse(raw) : []);
+}
+/** New ops are independent persistent records. Two tabs cannot overwrite each
+ * other's appended ops, and receipt removal never rewrites unrelated ops.
+ * The legacy array is drained in place before new ops; no copy or dual drain. */
+function readQueueStrict(uid: string): OutboxOp[] {
+  const legacy = readLegacy(uid);
+  const ops = new Map<string,OutboxOp>();
+  const prefix = opPrefix(uid);
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(prefix)) continue;
+    const raw = localStorage.getItem(key);
+    if (!raw) continue;
+    const [op] = validateQueue([JSON.parse(raw)]);
+    if (key !== opKey(uid,op.id)) throw new Error('Saved sync queue needs recovery');
+    ops.set(op.id,op);
+  }
+  for (const op of legacy) ops.delete(op.id);
+  return [...legacy,...[...ops.values()].sort((a,b)=>(a.sequence??0)-(b.sequence??0)||a.id.localeCompare(b.id))];
+}
+function settleRuntime(uid: string, op: OutboxOp, blocked: boolean) {
+  if (currentUserId() !== uid || offlineOwner() !== uid) throw new Error('Account changed');
+  const key = opKey(uid,op.id), raw = localStorage.getItem(key);
+  if (raw !== null) {
+    if (blocked) localStorage.setItem(key,JSON.stringify({...op,blocked:true}));
+    else localStorage.removeItem(key);
+    return;
+  }
+  const legacy = readLegacy(uid);
+  const updated = blocked ? legacy.map(q=>q.id===op.id?{...q,blocked:true}:q) : legacy.filter(q=>q.id!==op.id);
+  if (!writeQueue(uid,updated)) throw new Error('Could not save sync receipt');
 }
 
 function writeQueue(uid: string | null, ops: OutboxOp[]): boolean {
@@ -203,8 +258,87 @@ function writeQueue(uid: string | null, ops: OutboxOp[]): boolean {
   }
 }
 
-function sendOp(op: OutboxOp): Promise<unknown> {
+async function sendOp(op: OutboxOp, uid: string): Promise<unknown> {
+  const assertOwner = () => { if (currentUserId() !== uid || offlineOwner() !== uid) throw new Error('Account changed'); };
+  assertOwner();
+  // Bind every token acquisition/retry to the owner, not whichever account
+  // happens to be signed in when a delayed refresh finishes.
+  const { api } = createApi(client.env, {
+    async getAccessToken() {
+      assertOwner();
+      const token = await client.auth.getAccessToken();
+      assertOwner();
+      if ((await client.auth.getSession())?.user.id !== uid) throw new Error('Account changed');
+      assertOwner();
+      return token;
+    },
+    async handleUnauthorized(token) {
+      assertOwner();
+      const renewed=await client.auth.handleUnauthorized(token);
+      assertOwner();
+      if((await client.auth.getSession())?.user.id!==uid) throw new Error('Account changed');
+      return renewed;
+    },
+    async getSession(){assertOwner();const session=await client.auth.getSession();assertOwner();return session?.user.id===uid?session:null;},
+  });
   switch (op.kind) {
+    case 'knowledge.edit':
+    case 'knowledge.delete': {
+      const receipt=await api.reader.mutateOfflineAnnotation(op.annotationId,op.kind==='knowledge.edit'
+        ? {action:'edit',expected:op.expected,body:op.body}
+        : {action:'delete',expected:op.expected});
+      assertOwner();
+      if (receipt.id!==op.annotationId || (op.kind==='knowledge.edit' ? receipt.body!==op.body : receipt.deleted!==true))
+        throw new Error('Annotation receipt not confirmed');
+      const cached=readReaderCache(op.itemId);
+      if(cached && !writeReaderCache(op.itemId,overlayKnowledgeAnnotations(cached.annotations,[op]),cached.bookmarks)) throw new Error('Could not persist annotation receipt');
+      const key=`mypro.knowledge.${uid}`;
+      const raw=localStorage.getItem(key);
+      if(raw){
+        const rows:unknown=JSON.parse(raw);
+        if(Array.isArray(rows)){
+          const updated=op.kind==='knowledge.delete'?rows.filter(e=>e.id!==`an-${op.annotationId}`):
+            rows.map(e=>e.id===`an-${op.annotationId}`?{...e,text:op.body,updatedAt:receipt.updated_at}:e);
+          localStorage.setItem(key,JSON.stringify(updated));
+        }
+      }
+      return receipt;
+    }
+    case 'calendar.change': {
+      const row=await api.calendar.changeOfflineEvent(op.eventId,{operation:op.id,expected:op.expected,action:op.action,patch:op.body});
+      assertOwner();
+      if(row.id!==op.eventId || (op.action==='delete' && row.deleted!==true)) throw new Error('Calendar mutation receipt not confirmed');
+      await applyCalendarReceipt(row);
+      return row;
+    }
+    case 'calendar.create': {
+      const row = await api.calendar.createOfflineEvent(op.body);
+      assertOwner();
+      if (row.id !== op.body.id) throw new Error('Calendar draft receipt did not match');
+      await applyCalendarReceipt(row);
+      return row;
+    }
+    case 'habit.day': {
+      const current = await api.habits.get(op.habitId);
+      assertOwner();
+      if (current.habit.logs.includes(op.date) === op.done) {
+        const list = await api.habits.list();
+        assertOwner();
+        if (!list.habits.some(h => h.id === op.habitId && h.logs.includes(op.date) === op.done)) throw new ApiError('Habit changed during sync',409);
+        if (!await putSnapshot('habits',list)) throw new Error('Could not persist habit receipt');
+        return current;
+      }
+      if (current.today !== op.date || current.habit.logs.includes(op.date) !== op.before)
+        throw new ApiError('Habit date or state changed — review the saved change', 409);
+      const receipt = await api.habits.toggleToday(op.habitId, { date: op.date, done: op.done });
+      assertOwner();
+      if (receipt.habit.logs.includes(op.date) !== op.done) throw new Error('Habit receipt did not confirm the change');
+      const list = await api.habits.list();
+      assertOwner();
+      if (!list.habits.some(h => h.id === op.habitId && h.logs.includes(op.date) === op.done)) throw new ApiError('Habit changed during sync',409);
+      if (!await putSnapshot('habits',list)) throw new Error('Could not persist habit receipt');
+      return receipt;
+    }
     case 'library.patch':
       return api.library.update(op.itemId, op.body);
     case 'annotation.create':
@@ -244,7 +378,8 @@ let retryTimer: number | undefined;
 let retryDelay = 5_000;
 
 function publish(patch: Partial<OutboxStatus>) {
-  status = { ...status, ...patch, pending: readQueue(currentUserId()).length };
+  const queue = readQueue(currentUserId());
+  status = { ...status, ...patch, pending: queue.length, rejected: queue.filter(q => q.blocked).length };
   for (const l of listeners) l(status);
 }
 
@@ -252,12 +387,44 @@ export const outbox = {
   /** Queue a change and try to send it shortly. */
   push(op: NewOutboxOp): boolean {
     const uid = currentUserId();
-    if (!uid || !isApiConfigured) return false;
+    if (!uid || offlineOwner() !== uid || !isApiConfigured) return false;
     const full = { ...op, id: uuid(), at: new Date().toISOString() } as OutboxOp;
-    if (!writeQueue(uid, enqueue(readQueue(uid), full))) return false;
+    // Atomic append. The optimistic projection is derived from precisely this
+    // record; no separate mutable projection needs to be committed.
+    try {
+      const queue = readQueueStrict(uid);
+      const sequence = queue.reduce((m,o)=>Math.max(m,o.sequence??0),0)+1;
+      localStorage.setItem(opKey(uid,full.id),JSON.stringify({...full,sequence}));
+    } catch { publish({lastError:'Device storage unavailable; change not queued'}); return false; }
     publish({});
     outbox.flushSoon();
     return true;
+  },
+
+  pendingKnowledge(): OutboxOp[] { return readQueue(currentUserId()).filter(op=>op.kind==='knowledge.edit'||op.kind==='knowledge.delete'); },
+  pendingCalendar(): OutboxOp[] { return readQueue(currentUserId()).filter(op => op.kind === 'calendar.create' || op.kind === 'calendar.change'); },
+  pendingHabits(): OutboxOp[] { return readQueue(currentUserId()).filter(op => op.kind === 'habit.day'); },
+  blocked(): OutboxOp[] { return readQueue(currentUserId()).filter(op => op.blocked); },
+  discardBlocked(id:string):boolean {
+    const uid=currentUserId();
+    if(!uid||offlineOwner()!==uid||running)return false;
+    try{
+      const op=readQueueStrict(uid).find(q=>q.id===id&&q.blocked);
+      if(!op)return false;
+      settleRuntime(uid,op,false);publish({lastError:null});outbox.flushSoon(0);return true;
+    }catch{return false;}
+  },
+  retryBlocked(id: string): boolean {
+    const uid = currentUserId();
+    if (!uid || offlineOwner()!==uid || running) return false;
+    try {
+      const op = readQueueStrict(uid).find(q=>q.id===id && q.blocked);
+      if (!op) return false;
+      const key=opKey(uid,id);
+      if (localStorage.getItem(key)!==null) localStorage.setItem(key,JSON.stringify({...op,blocked:false}));
+      else if (!writeQueue(uid,readLegacy(uid).map(q=>q.id===id?{...q,blocked:false}:q))) return false;
+      publish({lastError:null}); outbox.flushSoon(0); return true;
+    } catch { return false; }
   },
 
   /** Ops waiting for a given item (so a fresh load does not hide local edits). */
@@ -284,17 +451,19 @@ export const outbox = {
       return running;
     }
     const uid = currentUserId();
-    if (!uid || !isApiConfigured) return Promise.resolve();
+    if (!uid || offlineOwner() !== uid || !isApiConfigured || navigator.onLine === false) return Promise.resolve();
     running = (async () => {
       do {
         again = false;
         publish({ syncing: true });
         const work = () =>
           drain(
-            () => readQueue(uid),
-            (ops) => writeQueue(uid, ops),
-            sendOp,
-            (op, result) => appliedListeners.forEach((l) => l(op, result)),
+            () => { if (currentUserId() !== uid || offlineOwner() !== uid) throw new Error('Account changed'); return readQueueStrict(uid); },
+            (ops) => { if (!writeQueue(uid, ops)) throw new Error('Could not persist sync receipt'); },
+            op => sendOp(op, uid),
+            (op, result) => { if (currentUserId() === uid && offlineOwner() === uid) appliedListeners.forEach((l) => l(op, result)); },
+            true,
+            (op,blocked)=>settleRuntime(uid,op,blocked),
           );
         const locks = (navigator as Navigator & { locks?: LockManager }).locks;
         const result = locks
@@ -308,9 +477,9 @@ export const outbox = {
           lastSyncedAt: result.sent ? new Date().toISOString() : status.lastSyncedAt,
           rejected: status.rejected + result.dropped.length,
         });
-        if (result.dropped.length) console.warn('outbox: the server refused', result.dropped);
+        // Never log personal payloads or discard a permanently rejected write.
         window.clearTimeout(retryTimer);
-        if (result.stoppedOn && !offline) {
+        if (result.stoppedOn && !offline && !readQueue(uid).some(q => q.blocked)) {
           // Back off while the server is unhappy; "online" retries at once.
           retryTimer = window.setTimeout(() => void outbox.flush(), retryDelay);
           retryDelay = Math.min(retryDelay * 2, 5 * 60_000);
@@ -318,14 +487,15 @@ export const outbox = {
           retryDelay = 5_000;
         }
       } while (again);
-    })().finally(() => {
+    })().catch(() => { publish({ syncing: false, lastError: 'Sync paused; saved changes retained' }); }).finally(() => {
       running = null;
     });
     return running;
   },
 
   status(): OutboxStatus {
-    return { ...status, pending: readQueue(currentUserId()).length };
+    const q = readQueue(currentUserId());
+    return { ...status, pending: q.length, rejected: q.filter(op => op.blocked).length };
   },
 
   subscribe(listener: Listener): () => void {
@@ -357,11 +527,13 @@ export function startOutbox(): void {
   });
   window.addEventListener('offline', () => publish({ online: false }));
   window.addEventListener('mypro:resume', kick);
+  window.setInterval(() => { if (document.visibilityState === 'visible') kick(); }, 60_000);
   document.addEventListener('visibilitychange', kick);
   window.addEventListener('pagehide', kick);
   // Another tab changed the queue (or this user's session arrived).
   window.addEventListener('storage', (event) => {
-    if (event.key?.startsWith('mypro.outbox.') || event.key === SESSION_KEY) publish({});
+    if (event.key === SESSION_KEY) publish({ lastError:null,lastSyncedAt:null });
+    if (event.key?.startsWith('mypro.outbox.')) publish({});
   });
   publish({});
   outbox.flushSoon(2_000);

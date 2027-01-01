@@ -1,7 +1,7 @@
 # Offline_maker — MyPro Offline-First Development Contract
 
 **Owner-approved scope:** offline-first core, reliable cloud synchronization, optional on-device AI for Reader and Habit Coach, then Reader AI improvements.
-**Status as of 2027-01-02 (Asia/Kolkata):** Phase 1 source audit complete on review branch; owner review and physical-device/production baselines pending. No implementation started.
+**Status as of 2027-01-02 (Asia/Kolkata):** Phase 1 source audit complete; Phases 2–5 partial implementation on feature branch. Physical-device and production gates pending; not a release candidate.
 **Repository:** https://github.com/Govardhan-018/MyPro
 **Default branch:** main. This document is a handoff and implementation contract, not evidence that work has been completed.
 
@@ -179,16 +179,16 @@ Only after offline foundation is stable and Phase 6 is either accepted or explic
 | Phase | State | Evidence/next gate |
 |---|---|---|
 | 1 Audit | SOURCE AUDIT COMPLETE — REVIEW PENDING | [Evidence and gates](docs/OFFLINE_PHASE_1_AUDIT.md); phone and production migration baseline not verified |
-| 2 Local data layer | IN PROGRESS — GATE BLOCKED | [Phase 2 first slice and verification](docs/OFFLINE_PHASE_2_PROGRESS.md); focused tests pass, full/browser/device gates outstanding |
-| 3 Sync engine | NOT STARTED | Phase 2 gates |
-| 4 Module offline support | NOT STARTED | Per-module gates |
-| 5 Local reminders | NOT STARTED | Device and duplicate-prevention gates |
+| 2 Local data layer | PARTIAL — GATES PENDING | Owner-scoped snapshots plus session stats; real IDB/browser, retention and auth policy gates outstanding |
+| 3 Sync engine | PARTIAL — GATES PENDING | Independent durable ops, retained failures, version/receipt paths; full transactional IDB migration and integration tests outstanding |
+| 4 Module offline support | PARTIAL — GATES PENDING | One-time Calendar, dated Habit logs, Knowledge mutations, existing Reader/Podcast paths, session snapshots; protected Ledger/Health and remaining edits deferred |
+| 5 Local reminders | PARTIAL — GATES PENDING | Native occurrence reconciliation; no draft-local alarm ownership handoff or physical-device proof yet |
 | 6 Local LLM | NOT STARTED | Benchmark phone; may defer |
 | 7 Storage settings | NOT STARTED | Safe cache/queue behavior |
 | 8 Reader AI | NOT STARTED | Offline foundation ready; Phase 6 decision |
 | 9 Release | NOT STARTED | Full acceptance and owner approval |
 
-**Resume point:** Phase 2 in progress on `feature/offline-phases-2-5`; owner approved phases 2–5, but must not advance until Phase 2 gates are satisfied. Read [Phase 2 progress](docs/OFFLINE_PHASE_2_PROGRESS.md). No production SQL or deployment; phone/browser cold-start and production migration state remain unverified.
+**Resume point:** Review branch feature/offline-phases-2-5. Owner asked to proceed through Phase 5 despite unavailable physical gates. See [implementation and exact evidence](docs/OFFLINE_PHASES_2_5_PROGRESS.md). Do not mark Phases 2–5 complete or deploy; finish disposable database, actual browser/device, missing offline module and alarm handoff gates first. No main merge or production SQL.
 
 ### Session log template
 
@@ -220,3 +220,12 @@ Only after offline foundation is stable and Phase 6 is either accepted or explic
 - Add owner-scoped IndexedDB confirmed snapshots, cache-first Calendar/Today/Habits/Schedules/profile, signed-out cache lock, stale indicators, SW public-cache boundary. No new offline writes or health cache, no legacy deletion/migration, no backend SQL.
 - Focused 73/73; shared 124/124; full frontend 427 passed/1 failed and one suite not loadable (nspell); typecheck missing nspell; baseline notification test confirmed pre-existing failure. Real Chromium missing executable, actual restart gate blocked. See [progress](docs/OFFLINE_PHASE_2_PROGRESS.md) for exact commands/limitations.
 - Next: restore dependencies/browser, complete real app/IDB verification and remaining Phase 2 owner/cache migration gates before Phase 3. Main unchanged; no deployment approval or production SQL.
+
+
+### Session — 2027-01-02 — Phases 2–5 implementation slices
+
+- Parent feature commit 43ba263b6c7c4c92e3115084953e706e71a4d4e1. Owner explicitly requested continuation; developed reviewable slices of Phases 2–5 without certifying unavailable device/production tests.
+- Independent operation persistence and receipt/readback, explicit dated habit completion, idempotent/version-checked one-time calendar actions, revision-checked Knowledge edits/deletes, session snapshots, Android native-owned alarm plan and registration reconciliation. Existing design and health privacy retained.
+- Additive 0049 receipt migration required for offline calendar sync; not executed in a database or production.
+- Focused frontend 89/89, shared 125/125, Render full 190 pass/1 skip and last RPC-focused 4/4. Full frontend still blocked by baseline worker badge mismatch plus missing nspell. Render/Android typecheck pass; frontend missing nspell. See [progress report](docs/OFFLINE_PHASES_2_5_PROGRESS.md).
+- Remaining: transactional IndexedDB write migration and full conflict/dependency/retry/retention validation, unfinished offline modules, native draft-local ownership handoff and actual device/cloud/DB gates. No new health backup, main merge or deployment. Next test disposable migration and Android network/restart/notification lifecycle before Phase 6.

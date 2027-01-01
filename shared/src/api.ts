@@ -325,6 +325,7 @@ export function createApi(
       ) => post<AnnotationRow>(`/library/${itemId}/annotations`, body),
       updateAnnotation: (id: string, body: Partial<AnnotationRow> & { tags?: string[] }) =>
         patch<AnnotationRow>(`/annotations/${id}`, body),
+      mutateOfflineAnnotation: (id: string, body: {action:'edit';expected:string;body:string}|{action:'delete';expected:string}) => post<Record<string,unknown>>(`/annotations/${id}/offline`,body),
       deleteAnnotation: (id: string) => del(`/annotations/${id}`),
 
       bookmarks: (itemId: string) =>
@@ -370,6 +371,8 @@ export function createApi(
       events: (range?: { from?: string; to?: string }) =>
         get<Record<string, unknown>[]>('/calendar/events', range),
       createEvent: (body: Record<string, unknown>) => post('/calendar/events', body),
+      changeOfflineEvent: (id:string, body:{operation:string;expected:string;action:'edit'|'delete'|'complete'|'uncomplete';patch?:Record<string,unknown>}) => post<Record<string,unknown>>(`/calendar/events/${id}/offline-change`,body),
+      createOfflineEvent: (body: Record<string, unknown>) => post<Record<string, unknown>>('/calendar/events/offline-create', body),
       updateEvent: (id: string, body: Record<string, unknown>) =>
         patch(`/calendar/events/${id}`, body),
       deleteEvent: (id: string) => del(`/calendar/events/${id}`),

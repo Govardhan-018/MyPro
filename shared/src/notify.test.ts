@@ -163,3 +163,19 @@ describe("ledger notification actions", () => {
     expect(pushPresentation("ledger_nudge")).toEqual({ categoryId: "ledger", label: "Ledger" });
   });
 });
+
+import {nativeOccurrencePlan} from './notify';
+describe('native occurrence reconciliation',()=>{
+  const now=Date.parse('2027-01-02T00:00:00Z');
+  const at='2027-01-02T01:00:00Z';
+  it('deduplicates stable IDs and rejects expired, unsupported and far-future jobs',()=>{
+    const calendar=occ({id:'a',kind:'calendar',action_type:'notify',at});
+    const report=occ({id:'b',kind:'schedule',action_type:'report',at});
+    expect(nativeOccurrencePlan([calendar,calendar,report,
+      occ({id:'c',kind:'schedule',action_type:'notify',at}),
+      occ({id:'d',action_type:'email',at}),
+      occ({id:'e',action_type:'chat_message',at}),
+      {...calendar,id:'expired',at:'2027-01-01T00:00:00Z'},
+      {...report,id:'outside',at:'2027-02-01T00:00:00Z'},null,{id:'bad'}],now).map(o=>o.id)).toEqual(['a','b']);
+  });
+});
