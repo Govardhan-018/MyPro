@@ -256,6 +256,7 @@ export function HabitsView({
           Habits need the backend configured — set VITE_API_URL.
         </div>
       )}
+      {habits.savedAt && <div className="data-banner" role="status">Showing saved habits. Changes require a connection.</div>}
       {habits.error && (
         <div className="data-banner data-banner-error habits-banner" role="alert">
           <span>{habits.error}</span>

@@ -53,7 +53,7 @@ self.addEventListener('activate', (event) =>
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => !KEEP.has(k)).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => /^mypro-(shell|assets)-v\d+$/.test(k) && !KEEP.has(k)).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   ),
 );
@@ -70,6 +70,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   // Audio and authenticated relay responses must never enter the shell cache.
   if (request.headers.has('Range') || request.destination === 'audio' || /\/podcast-(audio|source)(?:\/|$)/.test(url.pathname)) return;
+  // Never cache authenticated data even if the API is later hosted on this origin.
+  if (request.headers.has('Authorization') || /\/(?:api|auth)(?:\/|$)/i.test(url.pathname)) return;
   const sameOrigin = url.origin === self.location.origin;
   const isFont = url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
   if (!sameOrigin && !isFont) return;
@@ -116,6 +118,8 @@ self.addEventListener('fetch', (event) => {
   // The worker itself and dev-server internals are never cached.
   if (sameOrigin && (url.pathname === '/sw.js' || url.pathname.startsWith('/@') || url.pathname.startsWith('/src/'))) return;
 
+  // Only public static resources, not arbitrary same-origin GET responses.
+  if (sameOrigin && !url.pathname.startsWith('/ocr-assets/') && !['image','style','font','script','worker','manifest'].includes(request.destination) && !/\.(?:woff2?|ttf|wasm|mjs|js|css|png|svg|ico|webp|lottie-data)$/i.test(url.pathname)) return;
   // Everything else static: serve the cached copy, refresh it behind.
   event.respondWith(
     caches.open(SHELL_CACHE).then(async (cache) => {

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import {readSnapshotFirst, onOfflineResume, removeSnapshot} from './offlineStore';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
 import { isApiConfigured } from './env';
 import { requestShellRearm } from './shell';
@@ -372,6 +373,7 @@ export interface EventPatch {
 }
 
 export interface CalendarState {
+  savedAt?: string | null;
   events: CalEvent[];
   loading: boolean;
   error: string | null;
@@ -397,6 +399,10 @@ export function useCalendar(focus: Date): CalendarState {
   const [error, setError] = useState<string | null>(null);
   const { from, to, key } = windowAround(focus);
   const [reloadToken, setReloadToken] = useState(0);
+  const [savedAt, setSavedAt] = useState<string | null>(null);
+  const cacheKey = `calendar:${from}:${to}` as const;
+  const shownKey = useRef<string | null>(null);
+  useEffect(() => onOfflineResume(() => setReloadToken(t => t + 1)), []);
 
   useEffect(() => {
     if (!configured) {
@@ -404,12 +410,23 @@ export function useCalendar(focus: Date): CalendarState {
       return;
     }
     let active = true;
-    setLoading(true);
-    api.calendar
-      .events({ from, to })
+    if (shownKey.current !== key) {
+      setLoading(true);
+      setSavedAt(null);
+      setEvents([]);
+      shownKey.current = key;
+    }
+    readSnapshotFirst(cacheKey, () => api.calendar.events({ from, to }), ({value, savedAt}) => {
+      if (!active) return;
+      setEvents(value.map(rowToEvent).sort(byStart));
+      setSavedAt(savedAt);
+      setError(null);
+      setLoading(false);
+    })
       .then((rows) => {
         if (!active) return;
         setEvents(rows.map(rowToEvent).sort(byStart));
+        setSavedAt(null);
         setError(null);
         setLoading(false);
       })
@@ -454,7 +471,8 @@ export function useCalendar(focus: Date): CalendarState {
     const row = await api.calendar.createEvent(body);
     setEvents((cur) => [...cur, rowToEvent(row as Record<string, unknown>)].sort(byStart));
     // Its reminders (1h before, at start) belong on the phone's clock now.
-    if (input.recurrence && input.recurrence !== 'once') setReloadToken(n => n + 1);
+    await removeSnapshot(cacheKey).catch(() => undefined);
+    setReloadToken(t => t + 1);
     requestShellRearm();
   };
 
@@ -494,7 +512,8 @@ export function useCalendar(focus: Date): CalendarState {
     setEvents((cur) =>
       [...cur.filter(ev => ev.id !== id && (!series || ev.seriesId !== series)), rowToEvent(row as Record<string, unknown>)].sort(byStart),
     );
-    if (series || (input.recurrence && input.recurrence !== 'once')) setReloadToken(n => n + 1);
+    await removeSnapshot(cacheKey).catch(() => undefined);
+    setReloadToken(t => t + 1);
     requestShellRearm();
   };
 
@@ -503,7 +522,7 @@ export function useCalendar(focus: Date): CalendarState {
     if (configured) await api.calendar.deleteEvent(series ?? id);
     setEvents((cur) => cur.filter((ev) => ev.id !== id && (!series || ev.seriesId !== series)));
     // A deleted event's reminders must not fire.
-    if (configured) requestShellRearm();
+    if (configured) { await removeSnapshot(cacheKey).catch(() => undefined); setReloadToken(t => t + 1); requestShellRearm(); }
   };
 
   const setCompletion = (id: string, completedAt: string | undefined) =>
@@ -515,6 +534,8 @@ export function useCalendar(focus: Date): CalendarState {
       return;
     }
     const row = await api.calendar.completeEvent(id);
+    await removeSnapshot(cacheKey).catch(() => undefined);
+    setReloadToken(t => t + 1);
     setEvents((cur) =>
       cur.map((ev) => (ev.id === id ? rowToEvent(row as Record<string, unknown>) : ev)),
     );
@@ -526,6 +547,8 @@ export function useCalendar(focus: Date): CalendarState {
       return;
     }
     const row = await api.calendar.uncompleteEvent(id);
+    await removeSnapshot(cacheKey).catch(() => undefined);
+    setReloadToken(t => t + 1);
     // DELETE returns no body; fall back to clearing the flag locally.
     setEvents((cur) =>
       cur.map((ev) =>
@@ -539,6 +562,7 @@ export function useCalendar(focus: Date): CalendarState {
   };
 
   return {
+    savedAt,
     events,
     loading,
     error,

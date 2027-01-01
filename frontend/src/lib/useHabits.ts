@@ -1,3 +1,4 @@
+import {readSnapshotFirst, onOfflineResume, offlineOwner} from './offlineStore';
 /**
  * The habits data layer (migration 0027).
  *
@@ -14,6 +15,7 @@ import { inShell, postToShell } from './shell';
 import { isApiConfigured } from './env';
 
 export interface HabitsState {
+  savedAt?: string | null;
   configured: boolean;
   loading: boolean;
   error: string | null;
@@ -56,9 +58,17 @@ function deviceZone(): string {
   }
 }
 
+function refreshConfirmedHabits(expectedOwner: string | null) {
+  if (offlineOwner() !== expectedOwner) return;
+  void readSnapshotFirst("habits", () => api.habits.list(), () => {}).then(list => {
+    if (offlineOwner() === expectedOwner && inShell) postToShell({type:"arm-habits",list});
+  }).catch(() => { if (offlineOwner() === expectedOwner && inShell) postToShell({type:"arm-habits"}); });
+}
+
 export function useHabits(): HabitsState {
   const configured = isApiConfigured;
   const [habits, setHabits] = useState<HabitRow[]>([]);
+  const [savedAt,setSavedAt] = useState<string | null>(null);
   const [today, setToday] = useState(() => localDate(new Date(), deviceZone()));
   const [timezone, setTimezone] = useState(deviceZone);
   const [loading, setLoading] = useState(configured);
@@ -70,7 +80,11 @@ export function useHabits(): HabitsState {
   const reload = useCallback(async () => {
     if (!configured) return;
     try {
-      const res = await api.habits.list();
+      const res = await readSnapshotFirst("habits", () => api.habits.list(), ({value, savedAt}) => {
+        setHabits(value.habits); setTimezone(value.timezone);
+        setToday(localDate(new Date(), value.timezone)); setSavedAt(savedAt); setLoading(false);
+      });
+      setSavedAt(null);
       setHabits(res.habits);
       if(inShell) postToShell({type:"arm-habits", list:res});
       setToday(res.today);
@@ -85,6 +99,7 @@ export function useHabits(): HabitsState {
 
   useEffect(() => {
     void reload();
+    return onOfflineResume(() => void reload());
   }, [reload]);
 
   // Midnight in *your* zone, or coming back to the app: pick up the new day.
@@ -126,6 +141,7 @@ export function useHabits(): HabitsState {
   const setDayDone = useCallback(
     async (before: HabitRow, day: string, done: boolean): Promise<'ok' | 'stale' | 'failed'> => {
       const id = before.id;
+      const expectedOwner = offlineOwner();
       const optimistic: HabitRow = {
         ...before,
         logs: done ? [...before.logs, day].sort() : before.logs.filter((d) => d !== day),
@@ -135,7 +151,7 @@ export function useHabits(): HabitsState {
       try {
         const res = await api.habits.toggleToday(id, { date: day, done });
         put(res.habit, res.today);
-        if(inShell) void api.habits.list().then(list=>postToShell({type:"arm-habits",list})).catch(()=>postToShell({type:"arm-habits"}));
+        refreshConfirmedHabits(expectedOwner);
         return 'ok';
       } catch (err) {
         put(before);
@@ -184,9 +200,10 @@ export function useHabits(): HabitsState {
 
   const create = useCallback(
     async (input: HabitInput) => {
+      const expectedOwner = offlineOwner();
       const res = await api.habits.create(input);
       put(res.habit, res.today);
-      if(inShell) void api.habits.list().then(list=>postToShell({type:"arm-habits",list})).catch(()=>postToShell({type:"arm-habits"}));
+      refreshConfirmedHabits(expectedOwner);
       return res.habit;
     },
     [put],
@@ -194,17 +211,19 @@ export function useHabits(): HabitsState {
 
   const update = useCallback(
     async (id: string, patch: Partial<HabitInput>) => {
+      const expectedOwner = offlineOwner();
       const res = await api.habits.update(id, patch);
       put(res.habit, res.today);
-      if(inShell) void api.habits.list().then(list=>postToShell({type:"arm-habits",list})).catch(()=>postToShell({type:"arm-habits"}));
+      refreshConfirmedHabits(expectedOwner);
       return res.habit;
     },
     [put],
   );
 
   const remove = useCallback(async (id: string) => {
+    const expectedOwner = offlineOwner();
     await api.habits.remove(id);
-    if(inShell) void api.habits.list().then(list=>postToShell({type:"arm-habits",list})).catch(()=>postToShell({type:"arm-habits"}));
+    refreshConfirmedHabits(expectedOwner);
     setHabits((list) => list.filter((h) => h.id !== id));
   }, []);
 
@@ -214,6 +233,7 @@ export function useHabits(): HabitsState {
     error,
     today,
     timezone,
+    savedAt,
     habits,
     busy,
     reload,

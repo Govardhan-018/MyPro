@@ -1,3 +1,4 @@
+import {readSnapshotFirst, onOfflineResume, offlineOwner, putSnapshot} from './offlineStore';
 /**
  * Your profile row (`/me`): display name, timezone, locale and whether Color
  * Mode is on. The row is created on first read by the API, so there is no
@@ -35,6 +36,7 @@ function toProfile(row: Record<string, unknown>): Profile {
 }
 
 export interface ProfileState {
+  savedAt?: string | null;
   profile: Profile;
   loading: boolean;
   saving: boolean;
@@ -44,9 +46,12 @@ export interface ProfileState {
   save: (patch: Partial<Profile>) => Promise<void>;
 }
 
-export function useProfile(enabled: boolean): ProfileState {
+export function useProfile(enabled: boolean, ownerId: string | null = null): ProfileState {
   const active = isApiConfigured && enabled;
   const [profile, setProfile] = useState<Profile>(EMPTY);
+  const [stateOwner, setStateOwner] = useState<string | null>(null);
+  const [savedAt, setSavedAt] = useState<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(active);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -54,16 +59,19 @@ export function useProfile(enabled: boolean): ProfileState {
 
   useEffect(() => {
     if (!active) {
+      setStateOwner(null); setProfile(EMPTY); setLoaded(false); setSavedAt(null);
       setLoading(false);
       return;
     }
     let alive = true;
-    api.profile
-      .get()
+    readSnapshotFirst("profile", async () => toProfile(await api.profile.get()), ({value,savedAt}) => {
+        if (!alive) return;
+        setProfile(value); setStateOwner(ownerId); setLoaded(true); setSavedAt(savedAt); setLoading(false);
+      })
       .then((row) => {
         if (!alive) return;
-        setProfile(toProfile(row));
-        setLoaded(true);
+        setProfile(row); setStateOwner(ownerId);
+        setLoaded(true); setSavedAt(null); setError(null);
       })
       .catch((caught) => {
         if (!alive) return;
@@ -72,27 +80,34 @@ export function useProfile(enabled: boolean): ProfileState {
       .finally(() => {
         if (alive) setLoading(false);
       });
+    const stop = onOfflineResume(() => setRefresh(n=>n+1));
     return () => {
-      alive = false;
+      alive = false; stop();
     };
-  }, [active]);
+  }, [active, ownerId, refresh]);
 
   const save = useCallback(
     async (patch: Partial<Profile>) => {
-      setProfile((current) => ({ ...current, ...patch }));
-      if (!active) return;
+      if (!active || offlineOwner() !== ownerId) throw new Error("Sign in to save account settings.");
       setSaving(true);
       setError(null);
       try {
-        await api.profile.update(patch as Record<string, unknown>);
+        const result = await api.profile.update(patch as Record<string, unknown>);
+        if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Profile save could not be confirmed");
+        const value = toProfile(result as Record<string, unknown>);
+        if (offlineOwner() !== ownerId) throw new Error("Account changed");
+        setProfile(value); setStateOwner(ownerId); setSavedAt(null);
+        await putSnapshot("profile", value).catch(() => undefined);
       } catch (caught) {
         setError(caught instanceof ApiError ? caught.message : 'Could not save that.');
+        throw caught;
       } finally {
         setSaving(false);
       }
     },
-    [active],
+    [active, ownerId],
   );
 
-  return { profile, loading, saving, error, loaded, save };
+  const sameOwner = active && stateOwner === ownerId;
+  return { profile: sameOwner ? profile : EMPTY, loading, saving, error, loaded: sameOwner && loaded, savedAt: sameOwner ? savedAt : null, save };
 }

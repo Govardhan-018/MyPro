@@ -1,3 +1,4 @@
+import {readSnapshotFirst, onOfflineResume} from './offlineStore';
 /**
  * The schedules data layer (Roadmap Phase 5).
  *
@@ -255,6 +256,7 @@ function message(error: unknown, fallback: string): string {
 }
 
 export interface SchedulesState {
+  savedAt?: string | null;
   items: ScheduleRow[];
   loading: boolean;
   error: string | null;
@@ -271,6 +273,7 @@ export function useSchedules(enabled: boolean): SchedulesState {
   const configured = isApiConfigured;
   const active = configured && enabled;
   const [items, setItems] = useState<ScheduleRow[]>([]);
+  const [savedAt,setSavedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(active);
   const [error, setError] = useState<string | null>(null);
 
@@ -278,7 +281,8 @@ export function useSchedules(enabled: boolean): SchedulesState {
     if (!active) return;
     setError(null);
     try {
-      setItems(await api.schedules.list());
+      setItems(await readSnapshotFirst("schedules", () => api.schedules.list(), ({value,savedAt}) => { setItems(value);setSavedAt(savedAt);setLoading(false); }));
+      setSavedAt(null);
     } catch (caught) {
       setError(message(caught, 'Could not load your schedules.'));
     } finally {
@@ -298,9 +302,11 @@ export function useSchedules(enabled: boolean): SchedulesState {
     const onVisible = () => {
       if (document.visibilityState === 'visible') void load();
     };
+    const stopResume = onOfflineResume(refresh);
     window.addEventListener('mypro:schedules-updated', refresh);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      stopResume();
       window.removeEventListener('mypro:schedules-updated', refresh);
       document.removeEventListener('visibilitychange', onVisible);
     };
@@ -322,6 +328,7 @@ export function useSchedules(enabled: boolean): SchedulesState {
   };
 
   return {
+    savedAt,
     items,
     loading,
     error,

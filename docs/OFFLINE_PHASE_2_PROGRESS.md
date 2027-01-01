@@ -1,0 +1,31 @@
+# Offline Phase 2 — first local data slice (review only)
+
+2027-01-02 IST. Source base main ebab0fed93f59d579b8a6c65e1cf4b6b7aa84c94; parent audit 29baee09f9fd472fd41356ca9d1fd9c6e26295f4. Phase 2 implementation STARTED, verification gate BLOCKED. Phases 3–5 NOT STARTED. Do not deploy this branch as completed offline support.
+
+## Changes
+
+- `frontend/src/lib/offlineStore.ts`: additive IndexedDB mypro-offline-v1/snapshots, version 1, composite [owner,key], owner epoch invalidates outstanding work on logout/account switch, explicit key allowlist, no writes from signed-out session. Wait for transaction commit; preserve older snapshot on storage failure. Cache-first confirmed read, always attempt authoritative refresh, failures do not replace existing snapshot. Restricted health/finance/mail/chat data is not admitted.
+- `useSession.ts` integrates owner with authenticated session restore, sign-in/sign-out/revocation and cross-tab change. App warns before signing out with pending legacy outbox operations; locks new cache immediately. Old stores and outbox left intact (no migrations or destructive cleanup).
+- Calendar/Today, habits, schedules and profile now hydrate their last confirmed snapshots and revalidate on reconnect/resume. Range keys include exact requested window. Profile caches only display name, timezone, locale and color. Calendar, habits, schedules and profile show saved-data indicators; Today does not report a genuinely empty agenda when a request failed. Mutations remain online-only as before; profile save failures do not flash Saved. Existing native alarm bridge rearmed from confirmed habit results only.
+- SW explicitly excludes auth/API/authorized and unknown same-origin routes from Cache Storage, preserves versioned OCR requests and only removes retired MyPro shell/assets caches. Notification push/action logic unchanged.
+- New tests: offlineStore.test.ts transaction-double (owner, empty vs missing, cache first, outage/reconnect, quota abort, stale response, owner switch during write, restricted keys, missing IDB); offlineWorker.test.ts worker route/cleanup checks; useProfile.offline.test.tsx confirms failed saves no false success, owner switching and acknowledged write; offline_snapshot_check.py real Chromium test harness (not run successfully).
+
+## Test record
+
+- Pinned source restored into isolated local workspace from GitHub blob hashes, reusing previous dependency tree only to run available tests. Three materialized Android PNGs were from earlier checkout (not modified or included in patch); relevant source files matched pinned GitHub hashes before changes. Direct clone remained unavailable from prior audit.
+- Focused frontend final command: `cd frontend && ./node_modules/.bin/vitest run --maxWorkers=4 src/lib/useProfile.offline.test.tsx src/lib/offlineStore.test.ts src/lib/offlineWorker.test.ts src/lib/useCalendar.test.ts src/lib/useAgenda.test.ts src/lib/useSchedules.test.ts src/components/calendar/CalendarView.test.tsx src/components/schedules/SchedulesView.test.tsx src/lib/outbox.test.ts` => **73/73 tests, 9 files**.
+- `cd shared && ./node_modules/.bin/vitest run --maxWorkers=4` => **124/124, 9 files**.
+- Final full frontend run: **427 passed, 1 failed, 2 failed files / 53 passed files (55 files total)**. MyProDarkReader suite could not load missing OCR dependency (nspell); habitWorker expected static monochrome badge but current main uses dynamic per-type badge. Independently reran habitWorker against unchanged main SW: same failure, 5 passed, 1 failed. Do not modify notification behavior just to satisfy stale test.
+- `cd frontend && ./node_modules/.bin/tsc --noEmit` => blocked by existing pinned source import `src/lib/pdfOcr.ts(42,12): TS2307 Cannot find module 'nspell'`; no other type errors in final code at time of check (last profile test added subsequently). `pnpm install --offline --frozen-lockfile --ignore-scripts` blocked by missing offline package metadata (ERR_PNPM_NO_OFFLINE_META). No dependency lock changes. No production build pass claimed.
+- `node --check frontend/public/sw.js`, `git diff --check`: passed.
+- `python frontend/tests/offline_snapshot_check.py`: TypeScript fixture compilation succeeded, browser launch failed because /usr/bin/chromium points to unavailable /usr/lib/chromium/chromium. No actual IndexedDB restart or browser test pass; transaction-double is not a browser. Real Android APK, production account/DB and notification receipts unavailable. No SQL, production writes, main merge or deployment.
+
+## Remaining Phase 2 gate
+
+1. Restore legitimate package dependencies and real browser executable; rerun full frontend, focused tests, tsc, build. Resolve baseline badge-test mismatch separately without changing notification delivery. 
+2. Run actual Chromium IDB fixture and full built-app synthetic initial sync → airplane mode → app kill/reopen → reconnect. Verify actual WebView shell/offline assets, low storage and stale data, and no account leakage. Test existing notes and old outbox preserved.
+3. Finish bounded owner-scoped snapshot retention, race-safe refresh ordering across concurrent views and windows, Library sessions/Knowledge revision/unified store coverage, legacy PDF vault isolation and crash-safe outbox migration. Existing legacy outbox remains the only writer; do not start a duplicate drain. Existing calendar/habit/schedule/profile paths still contact live APIs for changes, and prior cache could be stale after an online edit if refresh fails. No offline financial or medical caching; medical privacy policy unchanged. Profile/color device preference retained, no offline account mutation.
+4. Validate local access policy and protected storage where required. Complete the Phase 2 device and migration gate before enabling new offline writes.
+5. Once Phase 2 gate passes, design Phase 3 transactional local projection/queue, immutable in-flight op IDs, per-owner auth fencing, persistent conflicts/retry, receipt/idempotency and controlled pull. 4–5 remain gated on that work; no alarm scheduling changes in this slice.
+
+**Review only, not a release candidate.** User requested strict phase-by-phase testing. The gate is blocked; do not jump to later phases based on mocked tests. No new paid services or health backups.

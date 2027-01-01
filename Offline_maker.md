@@ -179,7 +179,7 @@ Only after offline foundation is stable and Phase 6 is either accepted or explic
 | Phase | State | Evidence/next gate |
 |---|---|---|
 | 1 Audit | SOURCE AUDIT COMPLETE — REVIEW PENDING | [Evidence and gates](docs/OFFLINE_PHASE_1_AUDIT.md); phone and production migration baseline not verified |
-| 2 Local data layer | NOT STARTED | Phase 1 approval |
+| 2 Local data layer | IN PROGRESS — GATE BLOCKED | [Phase 2 first slice and verification](docs/OFFLINE_PHASE_2_PROGRESS.md); focused tests pass, full/browser/device gates outstanding |
 | 3 Sync engine | NOT STARTED | Phase 2 gates |
 | 4 Module offline support | NOT STARTED | Per-module gates |
 | 5 Local reminders | NOT STARTED | Device and duplicate-prevention gates |
@@ -188,7 +188,7 @@ Only after offline foundation is stable and Phase 6 is either accepted or explic
 | 8 Reader AI | NOT STARTED | Offline foundation ready; Phase 6 decision |
 | 9 Release | NOT STARTED | Full acceptance and owner approval |
 
-**Resume point:** Review the Phase 1 audit on `audit/offline-maker-phase-1`. After owner approval, start Phase 2 local data layer from latest main. No implementation changes, test execution, production SQL or deployments were made. Physical-device and production migration state remain unverified.
+**Resume point:** Phase 2 in progress on `feature/offline-phases-2-5`; owner approved phases 2–5, but must not advance until Phase 2 gates are satisfied. Read [Phase 2 progress](docs/OFFLINE_PHASE_2_PROGRESS.md). No production SQL or deployment; phone/browser cold-start and production migration state remain unverified.
 
 ### Session log template
 
@@ -212,3 +212,11 @@ Only after offline foundation is stable and Phase 6 is either accepted or explic
 - No migration applied or requested. No tests/build/typecheck run under AGENTS read-only audit; historical evidence labeled. Direct clone failed TLS; pinned GitHub connector source read successful. Actual phone and production DB inaccessible.
 - Key blockers: native cold launch verification, outbox coalescing/drop/storage failures, ownership isolation, local session policy, Health protected storage. No new health backup.
 - Next: obtain owner review of audit and permission for Phase 2; implement account-scoped transactional cache and safe legacy queue migration; no broad writes until Phase 3. Main merge/deployment not authorized.
+
+### Session — 2027-01-02 — Phase 2 first slice
+
+- Owner approved implementation and tests for Phases 2–5, explicitly sequential gates. Phase 2 started; not certified; Phase 3–5 not started.
+- Branch `feature/offline-phases-2-5`, parent Phase 1 audit `29baee09f9fd472fd41356ca9d1fd9c6e26295f4` on main base `ebab0fe`.
+- Add owner-scoped IndexedDB confirmed snapshots, cache-first Calendar/Today/Habits/Schedules/profile, signed-out cache lock, stale indicators, SW public-cache boundary. No new offline writes or health cache, no legacy deletion/migration, no backend SQL.
+- Focused 73/73; shared 124/124; full frontend 427 passed/1 failed and one suite not loadable (nspell); typecheck missing nspell; baseline notification test confirmed pre-existing failure. Real Chromium missing executable, actual restart gate blocked. See [progress](docs/OFFLINE_PHASE_2_PROGRESS.md) for exact commands/limitations.
+- Next: restore dependencies/browser, complete real app/IDB verification and remaining Phase 2 owner/cache migration gates before Phase 3. Main unchanged; no deployment approval or production SQL.

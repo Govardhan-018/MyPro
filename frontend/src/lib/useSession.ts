@@ -8,6 +8,7 @@ import {
   onSessionExpired,
 } from './supabase';
 import { isApiConfigured } from './env';
+import { setOfflineOwner } from './offlineStore';
 
 const SESSION_KEY = 'mypro.session';
 
@@ -55,6 +56,7 @@ export function useSession(): SessionState {
     getSession()
       .then((restored) => {
         if (!active) return;
+        setOfflineOwner(restored?.user.id ?? null);
         setSession(restored);
         setLoading(false);
         // Validate a restored session immediately: an access token that
@@ -68,6 +70,7 @@ export function useSession(): SessionState {
 
     const unsubscribe = onAuthChange((next) => {
       if (!active) return;
+      setOfflineOwner(next?.user.id ?? null);
       setSession(next);
       if (next) setExpired(false);
       setLoading(false);
@@ -87,6 +90,7 @@ export function useSession(): SessionState {
       } catch {
         next = null;
       }
+      setOfflineOwner(null);
       void adoptSession(next);
     };
     document.addEventListener('visibilitychange', resume);

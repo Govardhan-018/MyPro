@@ -132,6 +132,7 @@ import { browserTimezone, useProfile, type ProfileState } from "./lib/useProfile
 import { annotationRowToUi, bookmarkRowToUi, useReaderSync } from "./lib/readerSync";
 import { readReaderCache, writeReaderCache } from "./lib/readerCache";
 import { outbox } from "./lib/outbox";
+import { setOfflineOwner } from "./lib/offlineStore";
 import { useOfflineBooks } from "./lib/offlineBooks";
 import { SyncStatus } from "./components/library/SyncStatus";
 import {
@@ -605,7 +606,9 @@ function TodayView({
 }) {
   const now = new Date();
   // The same list the Calendar reads: events, reminders, Schedules reminders.
-  const { items: agendaItems } = useAgenda(now);
+  const { items: agendaItems, calendar, schedules, loading: agendaLoading, error: agendaError } = useAgenda(now);
+  const agendaSaved = Boolean(calendar.savedAt || schedules.savedAt);
+  const agendaUnknown = Boolean(agendaError && !calendar.savedAt || schedules.error && !schedules.savedAt);
   const todaysEvents = dayOrder(groupByDate(agendaItems).get(isoDate(now)) ?? []);
   const hour = now.getHours();
   const greeting = hour < 12 ? "Good morning." : hour < 18 ? "Good afternoon." : "Good evening.";
@@ -637,9 +640,10 @@ function TodayView({
             </button>
           </div>
           <div className="agenda-list">
+            {agendaSaved && <p className="data-banner" role="status">Showing saved agenda. Some items may have changed.</p>}
             {todaysEvents.length === 0 ? (
               <p style={{ color: "rgba(255,255,255,0.45)", fontSize: "13px", padding: "8px 2px" }}>
-                Nothing scheduled today. Enjoy the open day.
+                {agendaLoading || schedules.loading ? "Loading your agenda…" : agendaUnknown ? "Your agenda is unavailable. Reconnect to check it." : "Nothing scheduled today. Enjoy the open day."}
               </p>
             ) : (
               todaysEvents.map((event) => (
@@ -2704,11 +2708,10 @@ function SettingsView({
   };
 
   const saveProfile = async () => {
-    await profile.save({
-      display_name: name.trim(),
-      timezone: timezone.trim() || browserTimezone(),
-    });
-    flashSaved();
+    try {
+      await profile.save({ display_name: name.trim(), timezone: timezone.trim() || browserTimezone() });
+      flashSaved();
+    } catch { /* hook exposes failure; never acknowledge an unconfirmed save */ }
   };
 
   if (showStorage) {
@@ -2747,6 +2750,7 @@ function SettingsView({
         </div>
       </header>
 
+      {profile.savedAt && <div className="data-banner" role="status">Showing saved profile. Account changes require a connection.</div>}
       {profile.error && (
         <div className="data-banner data-banner-error" role="alert">
           {profile.error}
@@ -2796,7 +2800,7 @@ function SettingsView({
             checked={colorMode}
             onChange={() => {
               onToggleColor();
-              void profile.save({ color_mode: !colorMode }).then(flashSaved);
+              void profile.save({ color_mode: !colorMode }).then(flashSaved).catch(() => undefined);
             }}
           />
           <SettingsSwitch
@@ -4727,7 +4731,7 @@ export default function App() {
 
   // Color Mode is stored on the profile, so it follows you between devices.
   // The one instance is handed to Settings too; it used to load `/me` again.
-  const rootProfile = useProfile(authenticated && configured);
+  const rootProfile = useProfile(authenticated && configured, session?.user.id ?? null);
   useEffect(() => {
     if (!rootProfile.loaded) return;
     let hasLocalPref = false;
@@ -4745,6 +4749,8 @@ export default function App() {
   }, [rootProfile.loaded]);
 
   const handleSignOut = useCallback(() => {
+    if (outbox.status().pending && !window.confirm("You have changes waiting to sync. Sign out and keep them on this device for this account?")) return;
+    setOfflineOwner(null);
     setPreviewEntered(false);
     // Release this device's push channel first (needs the live token), then
     // clear the session. The native shell is told via the session bridge and

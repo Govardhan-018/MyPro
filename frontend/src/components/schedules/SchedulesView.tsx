@@ -669,6 +669,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
           Schedules need the backend configured — set VITE_API_URL.
         </div>
       )}
+      {schedules.savedAt && <div className="data-banner" role="status">Showing saved schedules. Changes require a connection.</div>}
       {schedules.error && !editing && (
         <div className="data-banner data-banner-error" role="alert">
           {schedules.error}

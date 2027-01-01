@@ -156,7 +156,7 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
   // Wait for the initial reminder list as well as calendar events, but keep
   // useAgenda's existing non-blocking Schedules failure policy.
   const gridLoading = loading || schedules.loading;
-  const gridError = !gridLoading && Boolean(error);
+  const gridError = !gridLoading && Boolean(error) && !calendar.savedAt;
   const todayIso = isoDate(new Date());
   const [selectedIso, setSelectedIso] = useState(todayIso);
   const byDate = useMemo(() => groupByDate(items), [items]);
@@ -420,6 +420,7 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
         </button>
       </div>
 
+      {(calendar.savedAt || schedules.savedAt) && <div className="data-banner" role="status">Showing saved agenda. Refresh when connected.</div>}
       <div className="cal-layout">
         <MonthDeck
           year={year}
