@@ -19,19 +19,21 @@
  * The queue logic (`enqueue`, `drain`, `classify`) is pure and unit-tested.
  */
 import { ApiError } from './api';
-import { createApi } from '@mypro/shared';
+import { createApi, matchesLocalRevision, type LocalRevisionInput } from '@mypro/shared';
+import { putLocalRevisionReceipt } from './localRevisionCache';
 import { client,observedFetch } from './client';
 import {connectionStatus} from './networkStatus';
-import {unseal,putProtected,type ProtectedDomain,type Cipher} from './protectedOffline';
+import {unseal,putProtected,clearProtected,type ProtectedDomain,type Cipher} from './protectedOffline';
 import {requestShellRearm as requestScheduleRearm} from './shell';
 import type {DomainChange} from './domainOffline';
 import { isApiConfigured } from './env';
 import { readReaderCache, writeReaderCache, overlayKnowledgeAnnotations } from './readerCache';
-import { importQueue, settleQueue } from './outboxDb';
+import { importQueue, settleQueue, discardBlockedDomainChain } from './outboxDb';
 import {releaseDraftAlarm,finishDraftAlarm,DraftAlarmElapsed} from './draftAlarm';
 import { applyCalendarReceipt, offlineOwner, putSnapshot } from './offlineStore';
 
 export type OutboxOp = (
+  | {id:string;kind:'revision.save';itemId:string;body:LocalRevisionInput;at:string}
   | { id:string;kind:'domain.change';domain:ProtectedDomain;entityId:string;cipher:Cipher;at:string }
   | { id: string; kind: 'knowledge.edit'; itemId: string; annotationId: string; expected: string; body: string; at: string }
   | { id: string; kind: 'knowledge.delete'; itemId: string; annotationId: string; expected: string; at: string }
@@ -138,7 +140,7 @@ export interface DrainResult {
  * loses nothing. Stops at the first retryable failure to preserve order.
  */
 export async function drain(
-  load: () => OutboxOp[],
+  load: () => OutboxOp[] | Promise<OutboxOp[]>,
   save: (ops: OutboxOp[]) => void,
   send: (op: OutboxOp) => Promise<unknown>,
   onSent?: (op: OutboxOp, result: unknown) => void,
@@ -146,13 +148,14 @@ export async function drain(
   settle?: (op: OutboxOp, blocked: boolean) => void | Promise<void>,
 ): Promise<DrainResult> {
   const result: DrainResult = { sent: 0, dropped: [], stoppedOn: null };
+  const deferredRevisions=new Set<string>();
   for (;;) {
-    const queue=load();
+    const queue=await load();
     // If one protected domain conflicts, preserve its causal chain but allow
     // unrelated domains to sync. Legacy queue ordering remains strict.
     const blocked=queue.filter((q):q is Extract<OutboxOp,{kind:'domain.change'}>=>!!q.blocked&&q.kind==='domain.change');
-    const op=queue.find(q=>q.kind!=='domain.change'||!blocked.some(b=>b.domain===q.domain&&(q.domain==='ledger'||b.entityId===q.entityId)));
-    if (!op) {if(queue.length)result.stoppedOn='A saved change needs review';return result;}
+    const op=queue.find(q=>!(q.kind==='revision.save'&&(q.blocked||deferredRevisions.has(q.id)))&&(q.kind!=='domain.change'||!blocked.some(b=>b.domain===q.domain&&(q.domain==='ledger'||b.entityId===q.entityId))));
+    if (!op) {if(queue.length&&!result.stoppedOn)result.stoppedOn='A saved change needs review';return result;}
     if (op.blocked) { result.stoppedOn = 'A saved change needs review'; return result; }
     let verdict: Verdict = 'done';
     let outcome: unknown;
@@ -162,20 +165,23 @@ export async function drain(
       verdict = classify(op, error);
       if (verdict === 'retry') {
         result.stoppedOn = error instanceof Error ? error.message : String(error);
+        // Immutable revision uploads have no causal dependency on calendar,
+        // habits or reader writes. A missing migration must not stall them.
+        if(op.kind==='revision.save'){deferredRevisions.add(op.id);continue;}
         return result;
       }
       if (verdict === 'drop') {
         result.dropped.push({ op, reason: error instanceof Error ? error.message : String(error) });
         if (preserveRejected) {
-          if (settle) await settle(op, true); else save(load().map(q => q.id === op.id ? { ...q, blocked: true } : q));
+          if (settle) await settle(op, true); else save((await load()).map(q => q.id === op.id ? { ...q, blocked: true } : q));
           result.stoppedOn = 'A saved change needs review';
-          if(op.kind==='domain.change')continue;
+          if(op.kind==='domain.change'||op.kind==='revision.save')continue;
           return result;
         }
       }
     }
     // Remove exactly this op (by id) — not "the first", which may have changed.
-    if (settle) await settle(op, false); else save(load().filter((q) => q.id !== op.id));
+    if (settle) await settle(op, false); else save((await load()).filter((q) => q.id !== op.id));
     if (verdict === 'done') {
       result.sent += 1;
       onSent?.(op, outcome);
@@ -343,6 +349,16 @@ async function sendOp(op: OutboxOp, uid: string): Promise<unknown> {
     async getSession(){assertOwner();const session=await client.auth.getSession();assertOwner();return session?.user.id===uid?session:null;},
   },observedFetch);
   switch (op.kind) {
+    case 'revision.save': {
+      const row=await api.reader.saveLocalRevision(op.itemId,op.body);
+      assertOwner();
+      if(!matchesLocalRevision(row,op.itemId,op.body))throw new ApiError('Revision receipt mismatch; device note retained',409);
+      // Commit the exact confirmed note locally before removing its queue item.
+      // If the app dies here, the UUID makes replay harmless.
+      await putLocalRevisionReceipt(uid,row);
+      assertOwner();
+      return row;
+    }
     case 'domain.change': {
       const change=await unseal<DomainChange>(uid,'operation:'+op.id,op.cipher);
       assertOwner();
@@ -517,20 +533,26 @@ export const outbox = {
       mirrorOwner=uid;mirror=saved;signalQueueChange(uid);publish({});return true;
     };
     try{const locks=queueLocks();if(!locks)return false;
-      const ok=await locks.request(transportLock(uid),work);if(ok)outbox.flushSoon();return ok;
+      // IDB serializes appends and receipt settlement; never wait for a
+      // network request to finish before accepting a local form. The caller
+      // already holds the owner-specific domain writer lock.
+      const ok=await work();if(ok)outbox.flushSoon();return ok;
     }catch{return false;}
   },
 
-  async clearProtectedQueue(uid:string):Promise<void>{
-    const work=async()=>{
-      // Purge encrypted operations only; existing reader/habit journals are
-      // retained for this account. No decryption or transport on logout.
-      const legacy=readLegacy(uid);writeQueue(uid,legacy.filter(op=>op.kind!=='domain.change'));
-      for(const op of readSpool(uid))if(op.kind==='domain.change')localStorage.removeItem(opKey(uid,op.id));
-      if(globalThis.indexedDB){const rows=await importQueue(uid,[]);for(const op of rows)if(op.kind==='domain.change')await settleQueue(uid,op.id,'remove');}
-      if(mirrorOwner===uid){mirror=[];mirrorOwner=null;}
-    };
-    const locks=queueLocks();if(locks)await locks.request(transportLock(uid),work);else await work();publish({});
+  /** Only an explicit logout may clean private data, and only when the
+   * durable queue proves there is nothing unsent. An auth expiry never calls
+   * this. Lock writers and the transport before checking, not a stale mirror. */
+  async purgeProtectedIfClean(uid:string):Promise<boolean>{
+    const locks=queueLocks();
+    if(!locks||!globalThis.indexedDB)return false; // cannot prove safe
+    return locks.request('mypro-domain-write:'+uid,()=>locks.request(transportLock(uid),async()=>{
+      if(currentUserId()===uid||offlineOwner()===uid)return false;
+      const journal=readSpool(uid),rows=await importQueue(uid,[]);
+      if(currentUserId()===uid||offlineOwner()===uid||[...journal,...rows].some(op=>op.kind==='domain.change'))return false;
+      await clearProtected(uid);
+      return true;
+    }));
   },
   pendingDomain(domain:ProtectedDomain){return readQueue(currentUserId()).filter((op):op is Extract<OutboxOp,{kind:'domain.change'}>=>op.kind==='domain.change'&&op.domain===domain);},
   pendingKnowledge(): OutboxOp[] { return readQueue(currentUserId()).filter(op=>op.kind==='knowledge.edit'||op.kind==='knowledge.delete'); },
@@ -591,7 +613,15 @@ export const outbox = {
           if(useDb)await importSpool(uid);
           else if(localStorage.getItem(migrationMarker(uid)))throw new Error('Sync storage unavailable; saved changes retained');
           return drain(
-            () => {if(!owned(uid))throw new Error('Account changed');return useDb?mirror:readSpool(uid);},
+            async () => {
+              if(!owned(uid))throw new Error('Account changed');
+              if(!useDb)return readSpool(uid);
+              // Protected writes can commit while transport is in flight. Read
+              // the committed queue, never a potentially stale tab mirror.
+              const saved=await importQueue(uid,[]);
+              if(!owned(uid))throw new Error('Account changed');
+              mirror=saved;mirrorOwner=uid;return saved;
+            },
             (ops) => {if(!writeQueue(uid,ops))throw new Error('Could not persist sync receipt');},
             op => sendOp(op,uid),
             (op,result)=>{if(owned(uid))appliedListeners.forEach(l=>l(op,result));},
@@ -655,19 +685,17 @@ async function resolveBlocked(id:string,action:'remove'|'retry'):Promise<boolean
       else if(localStorage.getItem(migrationMarker(uid)))return false;
       const op=readQueueStrict(uid).find(q=>q.id===id&&q.blocked);if(!op||!owned(uid))return false;
       if(op.kind==='calendar.create'&&action==='remove'){await releaseDraftAlarm(uid,op.body.id,true);if(!owned(uid))return false;}
-      if(useDb){let saved=await settleQueue(uid,id,action);
-        if(action==='remove'&&op.kind==='domain.change'){
-          // Later same-record changes depend on this immutable receipt. Never
-          // replay a chain whose parent the user deliberately discarded.
-          for(const dependent of saved.filter(q=>q.kind==='domain.change'&&q.domain===op.domain&&q.entityId===op.entityId))saved=await settleQueue(uid,dependent.id,'remove');
-        }
+      if(useDb){const saved=action==='remove'&&op.kind==='domain.change'
+        ?await discardBlockedDomainChain(uid,id):await settleQueue(uid,id,action);
         if(!owned(uid))return false;mirrorOwner=uid;mirror=saved;signalQueueChange(uid);}
       else if(action==='remove')settleRuntime(uid,op,false);
       else {const key=opKey(uid,id);if(localStorage.getItem(key)!==null)localStorage.setItem(key,JSON.stringify({...op,blocked:false}));else if(!writeQueue(uid,readLegacy(uid).map(q=>q.id===id?{...q,blocked:false}:q)))return false;}
       if(op.kind==='calendar.create'&&action==='remove')finishDraftAlarm(uid,op.body.id);
       publish({lastError:null});outbox.flushSoon(0);return true;
     };
-    return locks?await locks.request(transportLock(uid),work):await work();
+    // Same lock order as explicit cleanup; no concurrent protected form may
+    // append a dependent while the user discards its parent.
+    return locks?await locks.request('mypro-domain-write:'+uid,()=>locks.request(transportLock(uid),work)):await work();
   }catch{return false;}
 }
 

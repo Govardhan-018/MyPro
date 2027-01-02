@@ -202,3 +202,4 @@ export {
 export * from './ledger';
 
 export * from './habitReminders';
+export { matchesLocalRevision, type LocalRevisionInput, type LocalRevisionRecord, type LocalRevisionSection, type LocalRevisionPart } from './localRevision';

@@ -1,3 +1,4 @@
+import { LocalRevisionPanel } from "./components/library/LocalRevisionPanel";
 import { reminderWords } from "./lib/calendarReminder";
 import { createPortal } from "react-dom";
 import { AnimatedNumber } from "./components/ui/AnimatedNumber";
@@ -136,7 +137,6 @@ import { setOfflineOwner } from "./lib/offlineStore";
 import { overlayKnowledgeAnnotations,overlayReaderBookmarks } from "./lib/readerCache";
 import { useOfflineBooks } from "./lib/offlineBooks";
 import {OfflineIndicator,PendingDot} from "./components/ui/OfflineIndicator";
-import {clearProtected} from "./lib/protectedOffline";
 import {offlineOwner} from "./lib/offlineStore";
 import {
   entrySource,
@@ -1932,7 +1932,27 @@ const knowledgeTabs: { id: "All" | KnowledgeKind; label: string; icon: typeof Bo
   { id: "Bookmark", label: "Bookmarks", icon: Bookmark },
 ];
 
-function RevisionScreen({
+function RevisionScreen({group,items,onBack}:{group:KnowledgeGroup;items:LibraryItem[];onBack:()=>void}){
+  const sourceIds=[...new Set(group.entries.map(e=>e.sourceId).filter((id):id is string=>!!id))];
+  const [selectedSource,setSelectedSource]=useState(sourceIds[0]);
+  const sourceId=sourceIds.includes(selectedSource??"")?selectedSource:sourceIds[0];
+  const item=items.find(i=>i.id===sourceId);
+  const sourceGroup={...group,entries:group.entries.filter(e=>e.sourceId===sourceId)};
+  const [mode,setMode]=useState<"cloud"|"device">(()=>navigator.onLine===false?"device":"cloud");
+  return <div data-no-tab-swipe>
+    <div className="revision-meta" style={{display:"flex",gap:12,flexWrap:"wrap",paddingBottom:12}}>
+      <button className="revision-regenerate" aria-pressed={mode==="cloud"} onClick={()=>setMode("cloud")}>Cloud revision</button>
+      <button className="revision-regenerate" aria-pressed={mode==="device"} onClick={()=>setMode("device")}>On-device revisions</button>
+    </div>
+    {sourceIds.length>1&&<div className="revision-meta" aria-label="Choose library edition">{sourceIds.map((id,index)=><button key={id} className="revision-regenerate" aria-pressed={id===sourceId} onClick={()=>setSelectedSource(id)}>{items.find(i=>i.id===id)?.title??group.title} · Edition {index+1}</button>)}</div>}
+    {mode==="cloud"?<CloudRevisionScreen key={sourceId} group={sourceGroup} onBack={onBack}/>:<>
+      <button className="knowledge-back" onClick={onBack}><ChevronLeft size={17}/> {group.title}</button>
+      <LocalRevisionPanel key={sourceId} group={sourceGroup} item={item} renderNote={text=><Markdown text={text}/>}/>
+    </>}
+  </div>;
+}
+
+function CloudRevisionScreen({
   group,
   onBack,
 }: {
@@ -2140,6 +2160,7 @@ function KnowledgeView({
             id: `an-${item.title}-${annotation.id}`,
             kind: capitalize(annotation.kind),
             text: annotation.body || annotation.anchorText,
+            anchorText: annotation.anchorText,
             heading: annotation.title,
             bookTitle: item.title,
             page: annotation.page,
@@ -2365,7 +2386,7 @@ function KnowledgeView({
   if (revisionGroup) {
     return (
       <div className="page-content knowledge-view">
-        <RevisionScreen group={revisionGroup} onBack={() => setRevisionGroup(null)} />
+        <RevisionScreen group={groups.find(g=>g.key===revisionGroup.key)??revisionGroup} items={items} onBack={() => setRevisionGroup(null)} />
       </div>
     );
   }
@@ -4748,11 +4769,14 @@ export default function App() {
   const handleSignOut = useCallback(() => {
     const owner=offlineOwner();
     const protectedPending=['health','ledger','schedules'].some(domain=>outbox.pendingDomain(domain as 'health'|'ledger'|'schedules').length);
-    if(protectedPending&&!window.confirm("Signing out clears private device data and unsynced Health, Ledger and Schedule changes. Continue?"))return;
+    if(protectedPending&&!window.confirm("Unsynced Health, Ledger and Schedule changes will remain encrypted on this device and can sync after you sign back into this account. Sign out?"))return;
     if(!protectedPending&&outbox.status().pending&&!window.confirm("You have changes waiting to sync. Sign out and keep other changes on this device?"))return;
     setOfflineOwner(null);
     setPreviewEntered(false);
-    void (async()=>{try{if(owner){await clearProtected(owner);await outbox.clearProtectedQueue(owner);}}finally{await releasePushOnSignOut().finally(()=>signOut());}})();
+    void (async()=>{
+      await releasePushOnSignOut().catch(()=>undefined).then(()=>signOut());
+      if(owner)await outbox.purgeProtectedIfClean(owner).catch(()=>false);
+    })();
   }, []);
 
   if (loading) return <AuthSplash colorMode={colorMode} />;

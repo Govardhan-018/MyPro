@@ -1,3 +1,5 @@
+import { LocalAiAnswer } from "../settings/LocalAiAnswer";
+import { inShell as localAiShell, shellVersion as localAiShellVersion } from "../../lib/shell";
 /**
  * One habit: the streak (Strava-style), a coach line from the lightest model,
  * the month with every completed day circled, and the habit's own reminder.
@@ -57,6 +59,7 @@ export function HabitDetail({
   onRemove: () => Promise<void>;
 }) {
   const Icon = habitIcon(habit.icon);
+  const [localCoach, setLocalCoach] = useState(false);
 
   return (
     <div className="hdetail" data-accent={habit.accent_color}>
@@ -83,6 +86,8 @@ export function HabitDetail({
 
       <StreakCard summary={summary} today={today} />
       <CoachLine habitId={habit.id} cacheKey={`${habit.id}|${today}|${summary.current}|${habit.logs.length}`} />
+      {localAiShell && Number(localAiShellVersion) >= 1.6 && <button className="settings-inline-action" onClick={() => setLocalCoach(v => !v)}>{localCoach ? 'Close local coach' : 'Coach on device'}</button>}
+      {localCoach && <LocalAiAnswer key={habit.id} task="habit" input={JSON.stringify({ cycleUnit: summary.unit, current: summary.current, best: summary.best, doneToday: summary.doneToday, dueToday: summary.dueToday, targetMet: summary.targetMet, consistency30: summary.consistency30, week: summary.week, atRisk: summary.atRisk, nextDue: summary.nextDue })} onClose={() => setLocalCoach(false)} />}
       <MonthCalendar logs={habit.logs} today={today} startDate={habit.start_date} />
       <ReminderCard habit={habit} timezone={timezone} onUpdate={onUpdate} />
     </div>

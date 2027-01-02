@@ -1,3 +1,4 @@
+import type { LocalRevisionInput, LocalRevisionRecord } from './localRevision';
 import type { LedgerInput, LedgerRow } from './ledger';
 import type { EnvConfig } from './platform';
 import type { RealtimeConfig } from './realtime';
@@ -318,6 +319,10 @@ export function createApi(
     },
 
     reader: {
+      localRevisions: (itemId: string) => get<LocalRevisionRecord[]>(`/library/${itemId}/local-revisions`),
+      saveLocalRevision: (itemId: string, body: LocalRevisionInput) =>
+        post<LocalRevisionRecord>(`/library/${itemId}/local-revisions`, body),
+
       annotations: (itemId: string) => get<AnnotationRow[]>(`/library/${itemId}/annotations`),
       createAnnotation: (
         itemId: string,

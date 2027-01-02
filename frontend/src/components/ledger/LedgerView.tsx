@@ -208,7 +208,7 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
     if(action!=='create'&&!before)throw new Error("The entry is not available on this device.");
     if(action==='delete'&&rows.some(r=>r.iou_id===id))throw new Error("Delete or unlink the repayments first.");
     const projection=action==='delete'?null:{...localRow(body!,id,offlineOwner()!),...(before?{created_at:before.created_at}:{} )};
-    await domain.change(id,{action,payload:body?{...body}:{},expected:action==='create'?undefined:before?.updated_at,projection});
+    await domain.change(id,{action,payload:body?{...body}:{},expected:action==='create'?undefined:before?.updated_at,projection,before});
     return {id};
   };
   useEffect(() => {

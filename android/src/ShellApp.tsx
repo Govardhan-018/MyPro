@@ -58,6 +58,7 @@ const STATUS_BAR = Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 24)
 
 /** The message shapes the web posts out. Mirrors `ShellMessage` on the web. */
 type IncomingMessage =
+  | { type: 'local-ai'; id: string; owner: string; action: string; model?: string; target?: string; task?: string; input?: string; wordLimit?: number }
   | { type: 'session'; session: Parameters<typeof client.auth.setSession>[0] }
   | { type: 'haptic'; kind: string }
   | {type:'draft-alarm';action:'arm'|'cancel';owner:string;id:string;at?:string;title?:string;request:string}
@@ -117,9 +118,10 @@ function Shell() {
     );
   }, []);
 
+  const podcastPlaying = useRef(false);
   useEffect(()=>{
     if(!NativeModules.MyProPodcast)return;
-    const sub=new NativeEventEmitter(NativeModules.MyProPodcast).addListener('MyProPodcastState',state=>replyToWeb({type:'podcast-state',...state}));
+    const sub=new NativeEventEmitter(NativeModules.MyProPodcast).addListener('MyProPodcastState',state=>{ podcastPlaying.current = !!state.playing; if (state.playing) NativeModules.MyProLocalAi?.stopAll(); replyToWeb({type:'podcast-state',...state}); });
     return()=>sub.remove();
   },[replyToWeb]);
 
@@ -137,6 +139,21 @@ function Shell() {
    * then the WebView's back stack is cleared so the hardware back button
    * cannot walk into screens of a session that no longer exists.
    */
+  const aiOwner = useRef<string | null>(null);
+  const aiRequests = useRef(new Map<string,string>());
+  useEffect(() => {
+    const module = NativeModules.MyProLocalAi;
+    if (!module) return;
+    const sub = new NativeEventEmitter(module).addListener('MyProLocalAiEvent', (raw: string) => {
+      try {
+        const event = JSON.parse(raw);
+        if (aiRequests.current.get(event.id) !== aiOwner.current) return;
+        if (event.kind === 'result' || event.kind === 'error') aiRequests.current.delete(event.id);
+        replyToWeb({ type: 'local-ai-event', ...event });
+      } catch { /* invalid native message */ }
+    });
+    return () => { sub.remove(); module.stopAll(); };
+  }, [replyToWeb]);
   const hadSession = useRef(false);
   const sessionChange = useRef<Promise<unknown>>(Promise.resolve());
   const onMessage = useCallback(
@@ -150,6 +167,12 @@ function Shell() {
       }
       if (message.type === 'session') {
         const { session } = message;
+        const nextOwner = session?.user.id ?? null;
+        if (nextOwner !== aiOwner.current) {
+          aiOwner.current = nextOwner;
+          aiRequests.current.clear();
+          NativeModules.MyProLocalAi?.stopAll();
+        }
         if (session) {
           hadSession.current = true;
           sessionChange.current = sessionChange.current.catch(()=>undefined).then(async()=>{
@@ -167,6 +190,20 @@ function Shell() {
           if (wasSignedIn && Platform.OS === 'android') webRef.current?.clearHistory?.();
           canGoBack.current = false;
         }
+      } else if (message.type === 'local-ai') {
+        const { id, owner, action, model, target, task, input, wordLimit } = message;
+        const module = NativeModules.MyProLocalAi;
+        if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) return;
+        const deny = (error: string) => replyToWeb({ type: 'local-ai-event', id, kind: 'error', error });
+        if (!module) { deny('Update the Android app to use local AI.'); return; }
+        if (!owner || owner !== aiOwner.current || AppState.currentState !== 'active') { deny('Local AI requires the active signed-in account.'); return; }
+        if (!['status','download','select','remove','infer','cancel'].includes(action) || aiRequests.current.has(id) || aiRequests.current.size >= 16) { deny('Local AI is busy or the request is invalid.'); return; }
+        if (action === 'infer' && podcastPlaying.current) { deny('Pause podcast playback before using local AI.'); return; }
+        if (action === 'infer' && (!['reader','habit','revision','revision-synthesis'].includes(task ?? '') || typeof input !== 'string' || input.length > (task === 'habit' ? 600 : 2400))) { deny('Invalid local AI input.'); return; }
+        if (wordLimit!==undefined && (!(task==='revision'||task==='revision-synthesis')||!Number.isInteger(wordLimit)||wordLimit<15||wordLimit>130)) { deny('Invalid revision word allowance.'); return; }
+        if (action === 'cancel' && (!target || aiRequests.current.get(target) !== owner)) { deny('No active request.'); return; }
+        aiRequests.current.set(id, owner);
+        module.command(id, JSON.stringify({ id, action, model, target, task, input, wordLimit }));
       } else if (message.type === 'podcast-command') {
         const {action,id,args,request}=message;
         const module=NativeModules.MyProPodcast;
@@ -374,6 +411,11 @@ function Shell() {
           onMessage={onMessage}
           onNavigationStateChange={onNavChange}
           onShouldStartLoadWithRequest={onShouldStart}
+          onLoadStart={() => {
+            aiOwner.current = null;
+            aiRequests.current.clear();
+            NativeModules.MyProLocalAi?.stopAll();
+          }}
           onLoadEnd={onLoadEnd}
           onError={onInitialError}
           cacheEnabled

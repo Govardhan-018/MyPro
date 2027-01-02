@@ -935,3 +935,25 @@ existing schedule save/delete RPC. Only explicitly supported push/in-app
 notify/chat_message drafts are accepted. Email/report schedules remain online.
 Apply 0049 then 0050 before deploying the new clients and Render endpoints;
 production migration/merge is not authorized. No new cloud Health backup.
+
+### Offline protected data — reliability follow-up (2027-01-02)
+Protected offline writes use immutable owner-scoped encrypted IndexedDB operations; a stalled transport must not block local appends. The transport reloads committed operations before selecting each send. A blocked protected operation and same-entity dependent chain are discarded only in one transaction on explicit review. Cross-tab pending full-row edits must be based on the actual prior projection before inheriting its receipt, otherwise the UI requests reopening the record. Involuntary auth loss only locks access; it never destroys queued ciphertext or its key. Explicit logout retains pending protected operations under their original owner, and purges private snapshots/key only if the journal and persisted queue are both clean under coordinated writer/transport locks. Protected snapshot refresh tickets are shared across tabs; no personal content is stored in the ticket. This is not protection against browser storage eviction, malicious same-origin scripts, or physical compromise. No schema change or production migration by this follow-up.
+
+### Optional Android on-device AI (Phase 6 candidate)
+A separate, non-exported Android :localai bound service owns the device-only
+model directory and inference. Its API is a narrowly scoped origin/account
+fenced WebView bridge, not a Render/agent/Supabase API. No prompt, generated
+text or model weights are synced; no schema/clock/queue ownership changes.
+Only explicit reader selected-passage and numeric habit-coach calls are
+accepted. Existing cloud paths are separate; there is no automatic fallback.
+See [implementation and acceptance gates](OFFLINE_PHASE_6_IMPLEMENTATION.md).
+
+### Device-generated revision history (0052 candidate)
+Render serves /library/:itemId/local-revisions (GET/POST). The additive
+owner-RLS library_local_revisions table is immutable for authenticated users.
+Client UUID identifies a version; exact independent readback permits idempotent
+retry and refuses mismatched replay. Existing agent library_revisions leases and
+cloud generation are unchanged. Only generated text and manifest hashes sync.
+Pending versions are durable outbox operations, settled only after exact receipt
+and owner-scoped local cache commit; revision failures do not stall unrelated
+writes. Apply migration 0052 before release; no production SQL performed.

@@ -20,6 +20,19 @@ export function projectDomain<T extends DomainRow>(rows:T[],ops:PendingDomain[])
  }
  return projected;
 }
+/** Do not silently rebase an edit made from a stale tab onto another tab's
+ * pending full-row projection. Only an edit based on that projection may
+ * inherit its receipt. Deleted Health episodes can explicitly be restored. */
+export function chainDomainChange(change:DomainChange,prior:PendingDomain|undefined):DomainChange {
+ if(!prior)return change;
+ if(prior.blocked)throw new Error('Review the earlier saved change first.');
+ const normalized=(value:unknown):unknown=>Array.isArray(value)?value.map(normalized):
+  value&&typeof value==='object'?Object.fromEntries(Object.entries(value).filter(([,v])=>v!==undefined).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,normalized(v)])):value;
+ const base=prior.change.projection??(change.action==='restore_episode'?prior.change.before:undefined);
+ if(!base||!change.before||JSON.stringify(normalized(base))!==JSON.stringify(normalized(change.before)))
+  throw new Error('This record has a newer saved change. Reopen it before editing.');
+ return {...change,previous:prior.id};
+}
 export async function enqueueDomain(owner:string,domain:ProtectedDomain,id:string,change:DomainChange):Promise<string>{
  if(offlineOwner()!==owner)throw new Error('Account changed');
  const opId=uuid();
@@ -28,8 +41,7 @@ export async function enqueueDomain(owner:string,domain:ProtectedDomain,id:strin
  const work=async()=>{
   await outbox.hydrate();
   const queue=await pendingDomain(owner,domain),prior=queue.filter(q=>q.entityId===id).at(-1);
-  if(prior?.blocked)throw new Error('Review the earlier saved change first.');
-  if(prior)change={...change,previous:prior.id};
+  change=chainDomainChange(change,prior);
   const cipher=await seal(owner,'operation:'+opId,change);
   if(offlineOwner()!==owner||!await outbox.pushDomain({kind:'domain.change',domain,entityId:id,cipher},opId))throw new Error('Could not save the change on this device.');
   return opId;

@@ -3,6 +3,7 @@ import {
   Query, ServiceUnavailableException, UseGuards,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { isDeepStrictEqual } from 'node:util';
 import { patchOf } from '../common/zod-patch';
 import { SupabaseService } from '../common/supabase.service';
 import { AuthGuard, CurrentUser, type AuthUser } from '../common/auth.guard';
@@ -12,6 +13,28 @@ const offlineAnnotation = z.discriminatedUnion('action', [
   z.object({ action:z.literal('edit'), expected:z.string().datetime({offset:true}), body:z.string().max(50_000) }).strict(),
   z.object({ action:z.literal('delete'), expected:z.string().datetime({offset:true}) }).strict(),
 ]);
+const localRevisionPart = z.object({key:z.string().min(1).max(200),hash:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+export const localRevisionInput = z.object({
+  id:z.string().uuid(),source_type:z.enum(['book','podcast']),parent_id:z.string().uuid().nullable(),
+  model:z.string().min(1).max(120),model_version:z.string().min(1).max(120),format_version:z.number().int().min(1),
+  source_fingerprint:z.string().regex(/^[a-f0-9]{64}$/),
+  sections:z.array(z.object({parts:z.array(localRevisionPart).min(1).max(100),text:z.string().min(1).max(1500)}).strict()).min(1).max(100),
+  content:z.string().min(1).max(100000),position:z.number().int().min(0).max(2147483647),
+  coverage:z.enum(['marks','pages']),generated_at:z.string().datetime({offset:true}),
+}).strict().superRefine((row,ctx)=>{
+  const pages=Math.max(1,row.source_type==='book'?row.position:Math.ceil(row.position/120));
+  const cap=pages<=50?250:pages<=100?600:pages<250?1000:1200;
+  const words=row.content.match(/[\p{L}\p{N}]+(?:[’'][\p{L}\p{N}]+)*/gu)?.length??0;
+  if(words===0||words>cap)ctx.addIssue({code:z.ZodIssueCode.custom,message:'Revision exceeds its word budget'});
+  const keys=row.sections.flatMap(s=>s.parts.map(p=>p.key));
+  if(new Set(keys).size!==keys.length||keys.length>1000||row.parent_id===row.id||JSON.stringify(row.sections).length>250000)ctx.addIssue({code:z.ZodIssueCode.custom,message:'Invalid revision manifest'});
+});
+type LocalRevisionRecord=z.infer<typeof localRevisionInput>&{library_item_id:string;created_at:string};
+function matchesLocalRevision(row:LocalRevisionRecord,itemId:string,input:z.infer<typeof localRevisionInput>){
+  if(row.library_item_id!==itemId)return false;
+  const {generated_at,...rest}=input;
+  return Date.parse(row.generated_at)===Date.parse(generated_at)&&Object.entries(rest).every(([k,v])=>isDeepStrictEqual(row[k as keyof LocalRevisionRecord],v));
+}
 const annotationKind = z.enum(['note', 'quote', 'summary', 'question', 'highlight']);
 
 /**
@@ -102,6 +125,27 @@ export async function insertOnce(
 @Injectable()
 export class ReaderService {
   constructor(private readonly supabase: SupabaseService) {}
+
+  async localRevisions(user: AuthUser,itemId:string) {
+    const db=this.supabase.forUser(user.token);
+    const result=await db.from('library_local_revisions').select('*').eq('library_item_id',itemId).order('created_at',{ascending:false}).limit(30);
+    if(result.error)throw new ServiceUnavailableException('Revision history is not available yet. Saved notes remain on your device.');
+    return many<LocalRevisionRecord>(result);
+  }
+  async saveLocalRevision(user:AuthUser,itemId:string,input:z.infer<typeof localRevisionInput>) {
+    const db=this.supabase.forUser(user.token);
+    const source=await db.from('library_items').select('id,type').eq('id',itemId).maybeSingle();
+    if(source.error)throw new ServiceUnavailableException('Cannot verify revision source; retry later.');
+    if(!source.data||source.data.type!==input.source_type)throw new ConflictException('Revision source is missing or no longer matches. The device copy is retained.');
+    const inserted=await db.from('library_local_revisions').insert({...input,user_id:user.id,library_item_id:itemId}).select('*').single();
+    if(inserted.error && inserted.error.code!=='23505')throw new ServiceUnavailableException('Revision upload unavailable; retry later.');
+    // A lost response is a retry of the same immutable ID. Read back the exact
+    // record rather than trusting the insert response or overwriting a collision.
+    const read=await db.from('library_local_revisions').select('*').eq('id',input.id).eq('library_item_id',itemId).maybeSingle();
+    if(read.error)throw new ServiceUnavailableException('Could not confirm revision upload; retry later.');
+    if(!read.data||!matchesLocalRevision(read.data as LocalRevisionRecord,itemId,input))throw new ConflictException('Revision receipt mismatch. Your device copy is retained.');
+    return read.data;
+  }
 
   // ---- annotations ----
   async listAnnotations(user: AuthUser, itemId: string) {
@@ -281,6 +325,18 @@ export class ReaderService {
 @UseGuards(AuthGuard)
 export class ReaderItemController {
   constructor(private readonly reader: ReaderService) {}
+
+  @Get('local-revisions')
+  localRevisions(@CurrentUser() user:AuthUser,@Param('itemId') itemId:string){
+    return this.reader.localRevisions(user,itemId);
+  }
+
+  @Post('local-revisions')
+  saveLocalRevision(@CurrentUser() user:AuthUser,@Param('itemId') itemId:string,@Body() body:unknown){
+    const parsed=localRevisionInput.safeParse(body);
+    if(!parsed.success)throw new BadRequestException('Invalid device revision: '+parsed.error.issues[0]?.message);
+    return this.reader.saveLocalRevision(user,itemId,parsed.data);
+  }
 
   @Get('annotations')
   listAnnotations(@CurrentUser() user: AuthUser, @Param('itemId') itemId: string) {

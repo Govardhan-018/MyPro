@@ -1,3 +1,6 @@
+import { readerLocalContext } from "../../lib/localAiContext";
+import { LocalAiAnswer } from "../settings/LocalAiAnswer";
+import { inShell as localAiShell, shellVersion as localAiShellVersion } from "../../lib/shell";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Loading } from "../ui";
@@ -514,6 +517,7 @@ export function MyProDarkReader({
   }, [book.annotations]);
 
   // Native selection drives the docked contextual toolbar.
+  const [localAiPassage, setLocalAiPassage] = useState<string | null>(null);
   const [selection, setSelection] = useState<{
     text: string;
     page: number;
@@ -2782,6 +2786,7 @@ const key = `${page}-${idx}`;
                 <HelpCircle size={15} />
                 <span>Question</span>
               </button>
+              {localAiShell && Number(localAiShellVersion) >= 1.6 && hasAttachedPdf && hasPdfText && !pdfText?.page(selection.page)?.reviewRequired && !["ocr", "extracting", "error", "unavailable", "scanned"].includes(pdfStatus) && <button onClick={() => { setLocalAiPassage(readerLocalContext({type:"book",title:book.title,creator:book.creator},selection.page,chapterForPage(selection.page),selection.text,getPageContent(selection.page).paragraphs[selection.paragraph])); setSelection(null); window.getSelection()?.removeAllRanges(); }} title="Explain on device"><Sparkles size={15} /><span>Local AI</span></button>}
               <button onClick={openAsk} title="Ask AI about this passage">
                 <Sparkles size={15} />
                 <span>Ask AI</span>
@@ -2791,6 +2796,7 @@ const key = `${page}-${idx}`;
         </div>
       )}
 
+      {localAiPassage !== null && <div data-no-tab-swipe className="reader-bottom-dock" style={{ zIndex: 30, display: 'block' }}><LocalAiAnswer task="reader" input={localAiPassage} onClose={() => setLocalAiPassage(null)} /></div>}
       {originalPage !== null && (
         <OriginalPdfPage page={originalPage} source={pdfText} onClose={() => setOriginalPage(null)} />
       )}

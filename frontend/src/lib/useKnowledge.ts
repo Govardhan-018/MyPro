@@ -10,6 +10,7 @@ export interface KnowledgeEntry {
   id: string;
   kind: KnowledgeKind;
   text: string;
+  anchorText?: string;
   heading?: string;
   bookTitle: string;
   /** A page number for a book, or a position in seconds for a podcast. */
@@ -83,6 +84,7 @@ function annotationToEntry(a: Record<string, unknown>): KnowledgeEntry {
     id: `an-${String(a.id)}`,
     kind: capitalize(kind),
     text: str(a.body) || str(a.anchor_text) || '',
+    anchorText: str(a.anchor_text),
     heading: str(a.title),
     bookTitle: bookTitle(a),
     page: numOr0(a.page),

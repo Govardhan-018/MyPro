@@ -31,6 +31,7 @@ declare global {
 
 /** A message the web posts out to the native shell. Keep the shapes narrow. */
 export type ShellMessage =
+  | { type: "local-ai"; id: string; owner: string; action: string; model?: string; target?: string; task?: string; input?: string; wordLimit?: number }
   /** The current auth session (or null when signed out), for the native clock. */
   | { type: 'session'; session: AuthSession | null }
   /** A short tactile tap on a meaningful action. */
@@ -65,6 +66,7 @@ export interface ShellNotificationStatus {
 
 /** Replies the shell sends back into the page. */
 export type ShellEvent =
+  | { type: "local-ai-event"; id: string; kind: "result" | "error" | "chunk" | "progress"; data?: unknown; error?: string }
   | { type: 'notification-status'; status: ShellNotificationStatus }
   | { type: 'test-notification'; result: { ok: boolean; reason?: string } };
 

@@ -1,3 +1,4 @@
+import { LocalAiModels } from "./LocalAiModels";
 import { useState, useEffect } from "react";
 import {
   Cloud,
@@ -189,6 +190,7 @@ export function StorageSyncView({
         </div>
       </header>
 
+      <LocalAiModels />
       {/* Storage Overview Cards */}
       <section className="storage-overview-grid">
         {/* Local Storage Card */}

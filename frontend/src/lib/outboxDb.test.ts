@@ -1,5 +1,5 @@
 import {describe,it,expect,vi,afterEach} from 'vitest';
-import {importQueue,settleQueue,mergeQueueSpool} from './outboxDb';
+import {importQueue,settleQueue,mergeQueueSpool,discardBlockedDomainChain} from './outboxDb';
 import type {OutboxOp} from './outbox';
 const op=(id:string):OutboxOp=>({id,kind:'habit.day',habitId:'h',date:'2027-01-02',done:true,before:false,at:'2027-01-02T00:00:00Z'});
 /** Transaction double: writes become visible only on commit. Not a browser. */
@@ -38,4 +38,13 @@ describe('transactional outbox',()=>{
    await expect(importQueue('a',[op('second')])).rejects.toThrow('quota');
    expect((await importQueue('a',[])).map(o=>o.id)).toEqual(['first']);
  });
+});
+
+it('atomically discards a blocked domain chain; an aborted transaction retains all changes',async()=>{
+ const d=dbDouble();vi.stubGlobal('indexedDB',d.idb);
+ const domain=(id:string,entityId:string,blocked=false):OutboxOp=>({id,kind:'domain.change',domain:'health',entityId,blocked,cipher:{iv:[],data:''},at:'2027-01-02T00:00:00Z'});
+ await importQueue('a',[domain('parent','episode',true),domain('child','episode'),domain('other','another')]);
+ d.fail();await expect(discardBlockedDomainChain('a','parent')).rejects.toThrow('quota');
+ expect((await importQueue('a',[])).map(o=>o.id)).toEqual(['parent','child','other']);
+ expect((await discardBlockedDomainChain('a','parent')).map(o=>o.id)).toEqual(['other']);
 });

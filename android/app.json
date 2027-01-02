@@ -37,7 +37,8 @@
           "color": "#b69af5"
         }
       ],
-      "./plugins/withPodcastMedia"
+      "./plugins/withPodcastMedia",
+      "./plugins/withLocalAi"
     ],
     "newArchEnabled": false
   }

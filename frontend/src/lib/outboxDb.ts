@@ -49,3 +49,13 @@ export const settleQueue=(owner:string,id:string,action:'block'|'retry'|'remove'
   }
   return row.ops.slice();
 });
+
+
+/** Explicit discard of a blocked protected mutation and its same-entity
+ * dependents is one transaction, including crash or quota failure. */
+export const discardBlockedDomainChain=(owner:string,id:string)=>change(owner,row=>{
+  const root=row.ops.find(op=>op.id===id&&op.kind==='domain.change'&&op.blocked);
+  if(root?.kind!=='domain.change')throw new Error('Earlier change no longer blocked');
+  row.ops=row.ops.filter(op=>op.kind!=='domain.change'||op.domain!==root.domain||op.entityId!==root.entityId);
+  return row.ops.slice();
+});

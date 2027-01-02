@@ -1314,3 +1314,19 @@ Ledger/Health working caches, and explicit native draft alarm ownership handoff.
 Real Chromium, disposable PostgreSQL-engine tests, automated suites and builds
 pass. Physical Android, production migration and broader unsupported edits remain
 release boundaries, not certified. See [verification handoff](OFFLINE_PHASES_2_5_PROGRESS.md).
+
+### Offline_maker reliability follow-up (2027-01-02)
+Separate offline-first roadmap: [Offline_maker](../Offline_maker.md). Re-audit and reliability fixes are on an isolated local branch; see [verification report](OFFLINE_REAUDIT_2027_01_02.md). The optional local LLM is at the [Phase 6 preflight gate](OFFLINE_PHASE_6_PREFLIGHT.md); real device benchmark and remaining offline release gates are mandatory before integration.
+
+### Offline_maker Phase 6 — Android on-device AI (implementation candidate)
+Owner authorized integrating after running Gemma 4 E2B in Gallery. Optional
+model catalog/download/select/remove and restricted native Reader/Habit Coach
+implemented locally; [evidence and gates](OFFLINE_PHASE_6_IMPLEMENTATION.md).
+APK/runtime and physical acceptance pending, no production merge authorized.
+
+### Offline Revise extension (owner-authorized)
+Implement device-generated revision versions in the existing Revise screen,
+using cached marks/pages, previous matching section outputs and word caps.
+Durable outbox upload to immutable owner-scoped history (0052), exact receipt,
+independent cloud version. [Details and gates](OFFLINE_REVISION_IMPLEMENTATION.md).
+APK and migration execution remain pending; implementation candidate only.

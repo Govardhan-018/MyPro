@@ -183,12 +183,12 @@ Only after offline foundation is stable and Phase 6 is either accepted or explic
 | 3 Sync engine | PARTIAL — GATES PENDING | Independent durable ops, retained failures, version/receipt paths; full transactional IDB migration and integration tests outstanding |
 | 4 Module offline support | PARTIAL — GATES PENDING | One-time Calendar, dated Habit logs, Knowledge mutations, existing Reader/Podcast paths, session snapshots; protected Ledger/Health and remaining edits deferred |
 | 5 Local reminders | PARTIAL — GATES PENDING | Native occurrence reconciliation; no draft-local alarm ownership handoff or physical-device proof yet |
-| 6 Local LLM | NOT STARTED | Benchmark phone; may defer |
+| 6 Local LLM | IMPLEMENTATION CANDIDATE — APK/DEVICE GATES PENDING | E2B/E4B download and selection, isolated runtime; see [implementation](docs/OFFLINE_PHASE_6_IMPLEMENTATION.md) |
 | 7 Storage settings | NOT STARTED | Safe cache/queue behavior |
 | 8 Reader AI | NOT STARTED | Offline foundation ready; Phase 6 decision |
 | 9 Release | NOT STARTED | Full acceptance and owner approval |
 
-**Resume point:** Review branch feature/offline-phases-2-5. The browser, database, and supported offline implementation slices now pass the automated checks documented in [implementation and exact evidence](docs/OFFLINE_PHASES_2_5_PROGRESS.md). Physical Android and live deployment gates remain, along with the explicitly bounded unsupported operations. Do not deploy or start Phase 6 without owner approval. No main merge or production SQL.
+**Resume point (historical; see latest session below):** Review branch feature/offline-phases-2-5. The browser, database, and supported offline implementation slices now pass the automated checks documented in [implementation and exact evidence](docs/OFFLINE_PHASES_2_5_PROGRESS.md). Physical Android and live deployment gates remain, along with the explicitly bounded unsupported operations. Do not deploy or start Phase 6 without owner approval. No main merge or production SQL.
 
 ### Session log template
 
@@ -246,3 +246,24 @@ Only after offline foundation is stable and Phase 6 is either accepted or explic
 
 ### 2027-01-02: offline reliability repair
 See [Offline reliability repair](docs/OFFLINE_RELIABILITY_FIX.md). It supersedes the earlier opt-in passphrase cache and read-only assumptions for normal Health, Ledger and Scheduler forms. Migration 0051 is required before deploying the new client and API; real Android verification remains a release gate.
+
+### Session — 2027-01-02 — Phase 1–5 re-audit / Phase 6 preflight
+- Current main inspected at b7d9c39f58167d870ac600d4d75cedce9845ff8e. Isolated local branch fix/offline-phase6-audit.
+- See [re-audit and test evidence](docs/OFFLINE_REAUDIT_2027_01_02.md). Corrected involuntary session-expiry deletion, protected local append blocked by network, stale cross-tab pending edit dependency, non-atomic conflict discard and cross-tab private snapshot freshness. Explicit logout retains pending encrypted operations for the original owner; clean private caches may be purged only after durable queue verification.
+- Baseline frontend 466/466, shared 125/125, Render 194 pass/1 skip. New auth regression failed before repair then passed. Post-repair frontend 474/474 (64 suites), final frontend typecheck and production build passed. No production SQL or migration required for these client repairs; prior 0049–0051 still require deployment-state verification. See report for final rerun and environment limitations.
+- Phases 1–5 are **not release-certified**. Chromium executable and PGlite package not present on this executor; physical APK and hosted verification outstanding, legacy Reader/Podcast conflict and broader offline gates not waived.
+- Phase 6 **started, benchmark gated**: [preflight plan](docs/OFFLINE_PHASE_6_PREFLIGHT.md). Owner reports OnePlus 12R with around 16 GB RAM and no model trial yet. Actual native runtime integration remains pending successful phone benchmark. No model downloaded, bundled or cloud data sent.
+- Next: complete actual browser/SQL/Android checks; owner tests Gemma 3 1B in Google AI Edge Gallery and supplies performance; only then select compatible native runtime and implement Phase 6. No commit, merge or deployment authorized in this turn.
+
+### Session — 2027-01-02 — Phase 6 implementation candidate
+- Owner confirmed OnePlus 12R ~16 GB RAM successfully ran Gemma-4-E2B-it in Gallery and explicitly authorized implementing Phase 6 with model downloading/selection. Performance not measured.
+- Implemented pinned E2B/E4B local model catalog, private verified downloads, selection/removal, isolated native LiteRT-LM service, bounded text-only reader/habit functions, cancellation, owner fencing and ephemeral cache. See [implementation and remaining gates](docs/OFFLINE_PHASE_6_IMPLEMENTATION.md).
+- Focused tests 16/16; full frontend 479/479, final frontend typecheck pass, Expo introspection and plugin fixture pass. Android build and physical runtime/download/thermal/airplane-mode checks pending. Phase 6 is not release-certified; previously reported Phase 1–5 gates are unchanged. No deployment or production SQL authorized.
+
+### Session — 2027-01-02 — Offline Revise extension
+- Owner extended Phase 6 to offline generation and subsequent cloud sync. See [offline revision implementation](docs/OFFLINE_REVISION_IMPLEMENTATION.md).
+- Local Reader/Habit AI plus on-device revision generation, incremental section reuse, local-only source input, bounded word allowance, durable outbox, immutable cloud history and exact receipt readback. Additive migration 0052 required; native shell 1.5 required. Existing cloud revision and other pending records are not overwritten.
+- Actual APK, physical inference and migration/hosted cross-device acceptance remain release gates. No production change or merge authorized.
+
+### Phase 6 quality follow-up
+System-role task-specific prompts, grounded source labels and bounded context for reader/habit/revision/synthesis, format 2 invalidation without losing old notes, structural rejection of incomplete drafts. Focused regression suite 21/21 passed; physical model quality and full sync gates remain pending. See docs/OFFLINE_REVISION_IMPLEMENTATION.md.

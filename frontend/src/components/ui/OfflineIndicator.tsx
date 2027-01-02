@@ -10,11 +10,12 @@ export function PendingDot({domain,id}:{domain:ProtectedDomain|'habits'|'calenda
 export function OfflineIndicator(){
  const connection=useConnectionStatus();const [status,setStatus]=useState<OutboxStatus>(()=>outbox.status());const [open,setOpen]=useState(false);
  useEffect(()=>outbox.subscribe(setStatus),[]);
- const label=connection==='offline'?'Offline':status.rejected?'Review':connection==='syncing'?'Syncing':null;
+ const label=connection==='offline'?'Offline':(status.rejected||status.lastError)?'Review':connection==='syncing'?'Syncing':null;
  if(!label)return null;
  return <div className="offline-indicator"><button type="button" className="offline-header-pill" aria-label={label+' — sync status'} aria-expanded={open} onClick={()=>setOpen(v=>!v)}><i/>{label}</button>
  {open&&<div className="offline-review-popover" role="dialog" aria-label="Sync status">
   <p>{status.pending?status.pending+' saved change(s) waiting to sync':connection==='offline'?'Showing data saved on this device.':'Syncing saved changes.'}</p>
+  {status.lastError&&status.rejected===0&&<p>Sync could not finish. Check your connection or device storage and try sync again.</p>}
   {status.rejected>0&&<p>Some changes need review. The server version is kept; your saved change has not been discarded.</p>}
   {outbox.blocked().map(op=><div key={op.id} className="offline-review-action"><span>{op.kind==='domain.change'?op.domain:op.kind.split('.')[0]} · review required</span>
    {(op.kind==='schedule.change'||op.kind==='domain.change'&&op.domain==='schedules')?<small>Open Schedules to choose a new time or discard.</small>:<button onClick={()=>{if(window.confirm('Discard this unsynced change and later edits to the same item? The cloud record stays unchanged.'))void outbox.discardBlocked(op.id);}}>Discard change</button>}

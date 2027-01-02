@@ -316,7 +316,7 @@ export function useSchedules(enabled:boolean):SchedulesState{
   if(action!=='create'&&!before?.revision)throw new Error('Refresh this schedule once while connected.');
   if(id&&legacy.some(op=>op.scheduleId===id))throw new Error('This older saved change needs to sync first.');
   const projection=action==='delete'?null:projectSchedule(input!,entity,before);
-  await state.change(entity,{action,payload:input??{},expected:action==='create'?undefined:before?.revision,projection});
+  await state.change(entity,{action,payload:input??{},expected:action==='create'?undefined:before?.revision,projection,before});
  };
  return {items,pending:[...prior,...state.pending],loading:state.loading,error:state.error,configured,reload:state.reload,
   create:input=>run('create',input),update:(id,input)=>run('edit',input,id),setEnabled:(row,next)=>run('edit',{...rowToInput(row),enabled:next},row.id),remove:id=>run('delete',undefined,id),
