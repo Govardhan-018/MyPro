@@ -75,9 +75,9 @@ public final class LocalAiService extends Service {
   private ActivityManager.MemoryInfo memory(){ActivityManager.MemoryInfo i=new ActivityManager.MemoryInfo();((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(i);return i;}
   private boolean capable(Model m){return memory().totalMem>=m.ram*GIB && Arrays.asList(Build.SUPPORTED_ABIS).contains("arm64-v8a");}
   private JSONObject status()throws JSONException{
-    JSONArray models=new JSONArray();for(Model m:models)models.put(new JSONObject().put("id",m.id).put("name",m.name).put("version",m.rev).put("bytes",m.bytes).put("license",m.license).put("installed",installed(m)).put("supported",capable(m)));
+    JSONArray entries=new JSONArray();for(Model m:this.models)entries.put(new JSONObject().put("id",m.id).put("name",m.name).put("version",m.rev).put("bytes",m.bytes).put("license",m.license).put("installed",installed(m)).put("supported",capable(m)));
     String selected=prefs.getString("selected","");
-    return new JSONObject().put("models",models).put("selected",selected).put("freeBytes",dir.getUsableSpace()).put("busy",active!=null);
+    return new JSONObject().put("models",entries).put("selected",selected).put("freeBytes",dir.getUsableSpace()).put("busy",active!=null);
   }
   private void handle(JSONObject q,Messenger reply)throws Exception{
     String id=q.getString("id"),action=q.getString("action");Job j=new Job(id,reply);
