@@ -203,7 +203,7 @@ describe("Schedules page interactions (real hook, mocked server)", () => {
     expect(container.querySelectorAll(".sched-row")).toHaveLength(4);
     await act(async () => reload.reject(new Error("Offline")));
     expect(find<HTMLButtonElement>(".sched-refresh").disabled).toBe(false);
-    expect(find('[role="alert"]').textContent).toContain("Offline");
+    expect(container.querySelector('[role="alert"]')).toBeNull(); // shared header owns network status; cards remain visible
     expect(container.querySelectorAll(".sched-row")).toHaveLength(4);
     const success = pendingList();
     await click(find(".sched-refresh"));

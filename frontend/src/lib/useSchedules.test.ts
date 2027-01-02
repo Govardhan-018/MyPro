@@ -139,3 +139,10 @@ describe('editing', () => {
     expect(isFormEditable(row({}))).toBe(true);
   });
 });
+
+it('previews the next weekly offline occurrence in the account timezone',async()=>{
+ const {pendingNextRun}=await import('./useSchedules');
+ const out=buildScheduleInput(form({text:'Weekly draft',mode:'chat_message',repeat:'weekly',days:[3],time:'08:00'}),TZ,NOW);
+ if(!('input' in out))throw new Error(out.error);
+ expect(pendingNextRun(out.input,NOW)).toBe('2026-11-25T13:00:00.000Z');
+});

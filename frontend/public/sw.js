@@ -27,26 +27,25 @@ const MAX_ASSETS = 80;
 /* Take over without waiting for every tab to close, so a fresh deploy's
  * worker is the one handling pushes. */
 async function precache() {
-  const shell = await caches.open(SHELL_CACHE);
-  await shell.add(new Request('/', { cache: 'reload' }));
-  // Every built file, so lazily-loaded parts (the reader, the PDF worker) work
-  // offline too. The manifest is written by the build (vite.config.ts).
-  const res = await fetch('/asset-manifest.json', { cache: 'reload' });
-  if (!res.ok) return;
-  const files = await res.json();
-  const assets = await caches.open(ASSET_CACHE);
-  await Promise.all(
-    files.map((file) =>
-      assets.match('/' + file, { ignoreVary: true }).then((hit) => hit || assets.add('/' + file).catch(() => undefined)),
-    ),
-  );
+  const shell=await caches.open(SHELL_CACHE);
+  const page=await fetch('/',{cache:'reload'});
+  if(!page.ok)throw new Error('Shell unavailable');
+  const res=await fetch('/asset-manifest.json',{cache:'reload'});
+  if(!res.ok)throw new Error('Asset manifest unavailable');
+  const files=await res.json();
+  const assets=await caches.open(ASSET_CACHE);
+  await Promise.all(files.map(async file=>{
+    const path='/'+file;
+    if(!await assets.match(path,{ignoreVary:true}))await assets.add(path);
+  }));
+  // Publish a new shell only when all matching assets are durable.
+  await shell.put('/asset-manifest.json',new Response(JSON.stringify(files)));
+  await shell.put('/',page);
 }
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    precache()
-      .catch(() => undefined)
-      .then(() => self.skipWaiting()),
+    precache().then(() => self.skipWaiting()),
   );
 });
 self.addEventListener('activate', (event) =>
@@ -60,8 +59,13 @@ self.addEventListener('activate', (event) =>
 
 async function trimAssets() {
   const cache = await caches.open(ASSET_CACHE);
-  const keys = await cache.keys();
-  for (const request of keys.slice(0, Math.max(0, keys.length - MAX_ASSETS))) await cache.delete(request);
+  const keys=await cache.keys();
+  const manifest=await (await caches.open(SHELL_CACHE)).match('/asset-manifest.json');
+  // Old installations can lack a manifest. Do not evict their only shell.
+  if(!manifest)return;
+  const keep=new Set((await manifest.json()).map(f=>'/'+f));
+  const old=keys.filter(r=>!keep.has(new URL(r.url).pathname));
+  for(const request of old.slice(0,Math.max(0,keys.length-MAX_ASSETS)))await cache.delete(request);
 }
 
 self.addEventListener('fetch', (event) => {
@@ -81,10 +85,9 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            void caches.open(SHELL_CACHE).then((cache) => cache.put('/', copy));
-          }
+          if(!response.ok) return caches.match('/',{ignoreVary:true}).then(hit=>hit||response);
+          // Install/update owns the atomic shell+manifest. A network navigation
+          // must not cache HTML for a half-downloaded deploy.
           return response;
         })
         .catch(async () => (await caches.match('/', { ignoreVary: true })) || Response.error()),

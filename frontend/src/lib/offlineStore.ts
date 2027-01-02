@@ -17,6 +17,7 @@ export function setOfflineOwner(next: string | null) {
   if (next !== owner) { owner = next; generation++; latestRefresh.clear(); }
 }
 export function offlineOwner() { return owner; }
+export function offlineGeneration(){return generation;}
 /** A ticket is invalidated on logout/account switch, including switch-away-and-back. */
 function ticket() { return { owner, generation }; }
 function valid(t: ReturnType<typeof ticket>) { return t.owner === owner && t.generation === generation; }

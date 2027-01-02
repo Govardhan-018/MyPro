@@ -11701,3 +11701,12 @@ button.agenda-row {
 .revision-progress-meter { width: 100%; height: 6px; border: 0; border-radius: 999px; overflow: hidden; accent-color: var(--accent); }
 .revision-progress-meter::-webkit-progress-bar { background: rgba(128, 128, 128, .18); border-radius: 999px; }
 .revision-progress-meter::-webkit-progress-value { background: var(--accent); border-radius: 999px; }
+
+/* A single, quiet connection signal; no per-page offline warnings. */
+.offline-indicator{position:relative;display:flex;align-items:center;margin-inline-start:auto;margin-inline-end:10px}
+.offline-header-pill{display:inline-flex;align-items:center;gap:5px;min-height:27px;border:1px solid var(--border,rgba(255,255,255,.14));background:rgba(255,255,255,.045);border-radius:999px;padding:4px 9px;font-size:11px;font-family:var(--font-ui);color:var(--muted,rgba(255,255,255,.72));white-space:nowrap}
+.offline-header-pill i,.offline-item-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:#c1a6f6;flex:none;vertical-align:middle}
+.offline-item-dot{margin-inline-start:6px}
+.offline-review-popover{position:absolute;top:calc(100% + 12px);right:0;width:min(270px,calc(100vw - 32px));z-index:120;background:#151515;border:1px solid rgba(255,255,255,.16);border-radius:15px;padding:12px;font-size:13px;color:#d9d9d9;box-shadow:0 12px 36px #0009}
+.offline-review-popover button{background:#282828;border-radius:8px;padding:6px 9px;margin:5px 4px 0 0}
+.offline-review-action{display:grid;gap:4px;margin:8px 0}

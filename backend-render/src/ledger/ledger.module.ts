@@ -45,6 +45,7 @@ function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
 function fail(e: { code?: string; message: string }): never {
   if (["PGRST202", "PGRST205", "42P01", "42883"].includes(e.code ?? ""))
     throw new ServiceUnavailableException("Ledger needs database migrations 0041 and 0042.");
+  if (e.code === "40001") throw new ConflictException("Entry changed; review the saved change.");
   if (e.code === "23505") throw new ConflictException("Duplicate entry or reference ID.");
   if (e.code === "P0002") throw new NotFoundException("Entry not found.");
   if (
@@ -87,6 +88,13 @@ export class LedgerService {
     if (r.error) fail(r.error);
     return { id: r.data as string };
   }
+  async offlineChange(u:AuthUser,id:string,body:unknown){
+    const v=parse(z.object({operation:uuid,action:z.enum(['create','edit','delete']),expected:z.string().optional(),previous:uuid.optional(),payload:z.unknown()}).strict(),body);
+    const payload=v.action==='delete'?parse(z.object({}).strict(),v.payload):parse(entry,v.payload);
+    const r=await this.supabase.forUser(u.token).rpc('offline_ledger_write',{p_operation:v.operation,p_action:v.action,p_id:parse(uuid,id),p_payload:payload,p_expected:v.expected??null,p_previous:v.previous??null});
+    if(r.error)fail(r.error);
+    return {id:r.data as string};
+  }
   async reminderAction(u: AuthUser, id: string, body: unknown) {
     const { action } = parse(z.object({ action: z.enum(["done", "snooze"]) }).strict(), body);
     const r = await this.supabase
@@ -120,6 +128,7 @@ class LedgerController {
   ) {
     return this.ledger.reminderAction(u, id, b);
   }
+  @Post(":id/offline-change") offlineChange(@CurrentUser() u: AuthUser,@Param("id") id:string,@Body() b:unknown){return this.ledger.offlineChange(u,id,b);}
   @Patch(":id") edit(@CurrentUser() u: AuthUser, @Param("id") id: string, @Body() b: unknown) {
     return this.ledger.edit(u, id, b);
   }

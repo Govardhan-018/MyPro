@@ -1,3 +1,6 @@
+import {PendingDot} from "../ui/OfflineIndicator";
+import {outbox} from "../../lib/outbox";
+import {useConnectionStatus} from "../../lib/networkStatus";
 import { AnimatedNumber } from "../ui/AnimatedNumber";
 import { useRowSwipe } from "../../lib/useRowSwipe";
 /**
@@ -218,6 +221,8 @@ function ScheduleCountdown({ next }: { next: string | null }) {
 
 export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void }) {
   const schedules = useSchedules(true);
+  const connection=useConnectionStatus();
+  const offline=connection==="offline"||navigator.onLine===false;
   const rowSwipe=useRowSwipe((el)=>{const toggle=el.querySelector<HTMLButtonElement>(".sched-card-toggle"); if(toggle&&toggle.getAttribute("aria-expanded")==="false")toggle.click();else el.querySelector<HTMLButtonElement>(".sched-row-actions button:not(:disabled)")?.click();});
   const gmail = useGmail(true);
   const canEmail = gmail.accounts.some((account) => gmailScopesGrantSend(account.scopes));
@@ -313,12 +318,12 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
 
   const submit = async () => {
     if (savingRef.current) return;
-    const offlineAtSubmit=!navigator.onLine;
-    if(offlineAtSubmit&&form.mode==="email"){setFormError({message:"Email schedules require a connection."});return;}
+    const offlineAtSubmit=offline;
+
     if (!offlineAtSubmit && form.mode === "notify" && (phoneBlocked || (inShell && phone.status?.push !== "ready") || browserBlocked)) {
       setFormError({message: "Enable and register push notifications in Settings before scheduling a reminder on this device."}); return;
     }
-    if (form.mode === "email" && !canEmail) {
+    if (!offlineAtSubmit && form.mode === "email" && !canEmail) {
       setFormError({ message: "Connect Gmail with send access first (Settings → Mail)." });
       return;
     }
@@ -333,7 +338,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
     try {
       if (editing && editing !== "new") await schedules.update(editing.id, built.input);
       else await schedules.create({ ...built.input, request_id: requestId.current ?? (requestId.current = crypto.randomUUID()) });
-      setSuccess(offlineAtSubmit?"Draft saved on this device; cloud schedule unchanged until sync.":editing && editing !== "new" ? "Schedule updated." : "Scheduled.");
+      setSuccess(null);
       setEditing(null);
     } catch (caught) {
       setFormError({
@@ -395,7 +400,8 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
             <ul className="sched-rows">
               {group.rows.map((row) => {
                 const meta = TYPE_META[row.action_type] ?? TYPE_META.notify;
-                const chip = status(row);
+                const waiting=schedules.pending?.some(op=>op.entityId===row.id);
+                const chip = waiting ? {tone:"muted",label:"Waiting to sync"} : status(row);
                 const rowRuns = runs[row.id];
                 const busy = busyId === row.id;
                 const finishedOnce = row.recurrence === "once" && !row.next_run_at;
@@ -409,7 +415,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
                       <meta.Icon size={20} />
                     </span>
                     <span className="sched-card-title">
-                      <span className="sched-type">{meta.label}</span>
+                      <span className="sched-type">{meta.label}<PendingDot domain="schedules" id={row.id}/></span>
                       {compact && (
                         <>
                           <span className="sched-card-preview">{summary(row)}</span>
@@ -670,32 +676,12 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
           Schedules need the backend configured — set VITE_API_URL.
         </div>
       )}
-      {schedules.savedAt && <div className="data-banner" role="status">Showing saved schedules. Pending edits do not change cloud execution until synced.</div>}
-      {!!schedules.pending?.length&&<div className="data-banner" role="status"><div>Saved changes waiting for cloud confirmation:</div>{schedules.pending.map(op=><div key={op.id}>{op.name} · {op.action} · {op.blocked?"Review required":"Pending"}</div>)}</div>}
-      {schedules.error && !editing && (
-        <div className="data-banner data-banner-error" role="alert">
-          {schedules.error}
-          <button
-            type="button"
-            className="sched-link"
-            onClick={() => void refresh()}
-            disabled={refreshing || schedules.loading}
-          >
-            Try again
-          </button>
-        </div>
-      )}
       {phoneBlocked && (
         <div className="data-banner data-banner-error" role="alert">
           Notifications are turned off for MyPro on this phone, so reminders can’t appear.
           <button type="button" className="sched-link" onClick={phone.fix}>
             {phone.status?.canAskAgain ? "Allow notifications" : "Open Android settings"}
           </button>
-        </div>
-      )}
-      {!phoneBlocked && phone.status?.lastArm?.error && (
-        <div className="data-banner data-banner-error" role="alert">
-          {phone.status.lastArm.error}
         </div>
       )}
       {success && (
@@ -725,7 +711,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
 
           <div className="sched-modes" role="radiogroup" aria-label="What should happen">
             {MODES.map((mode) => {
-              const locked = mode.id === "email" && !canEmail;
+              const locked = mode.id === "email" && !canEmail && !offline;
               const selected = form.mode === mode.id;
               return (
                 <button
@@ -759,7 +745,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
             })}
           </div>
 
-          {form.mode === "email" && !canEmail && !gmail.loading && (
+          {form.mode === "email" && !canEmail && !gmail.loading && !offline && (
             <div className="data-banner sched-inline-banner" role="status">
               Email schedules send from your Gmail, which isn’t connected with send access yet.
               {onOpenSettings && (
@@ -908,7 +894,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
             <button
               className="primary-button"
               onClick={submit}
-              disabled={saving || (form.mode === "email" && !canEmail)}
+              disabled={saving || (form.mode === "email" && !canEmail && !offline)}
             >
               {saving ? <Loading variant="inline" size={16} /> : <Check size={16} />}
               {saving ? "Saving…" : isEdit ? "Save" : "Schedule"}
@@ -931,6 +917,13 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
           </button>
         </div>
 
+        {schedules.pending?.filter(op=>op.blocked).map(op=><div key={op.id} className="sched-row glass-card" role="status">
+          <span className="sched-type">Review saved schedule <PendingDot domain="schedules" id={op.entityId}/></span>
+          <p className="sched-message">{(op.change.projection as ScheduleRow|null)?.name??"Schedule change"}</p>
+          <p className="page-meta">The time may have passed or the schedule changed elsewhere. Choose a new time or discard this change; nothing will be sent automatically.</p>
+          <button type="button" className="sched-link" onClick={async()=>{if(window.confirm("Discard this saved change and later edits to the same schedule, then choose a new time? The cloud schedule is unchanged.")){if(await outbox.discardBlocked(op.id)){const row=op.change.projection as ScheduleRow|null;if(row){const existing=schedules.items.find(r=>r.id===row.id);if(existing)openEdit(existing);else{openNew();setForm({...formFromRow(row),date:emptyScheduleForm().date,time:emptyScheduleForm().time});}}}}}}>Choose new time</button>
+          <button type="button" className="sched-link" onClick={()=>{if(window.confirm("Discard this unsynced change and later edits to the same schedule?"))void outbox.discardBlocked(op.id);}}>Discard</button>
+        </div>)}
         {loading ? (
           <div className="sched-group" role="status" aria-label="Loading your schedules">
             <div className="sched-section-head">

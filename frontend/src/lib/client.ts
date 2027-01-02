@@ -1,3 +1,4 @@
+import {connectionStatus} from './networkStatus';
 import { createClient, type AuthStorage } from '@mypro/shared';
 
 /**
@@ -48,10 +49,17 @@ const webStorage: AuthStorage = {
 const agentUrl =
   read('VITE_AGENT_URL') || (import.meta.env.DEV ? 'http://localhost:8787/api/v1' : '');
 
+export const observedFetch:typeof fetch=async(input,init)=>{
+  const backend=read('VITE_API_URL');
+  const isCore=!!backend&&String(input).startsWith(backend+'/');
+  try{const result=await globalThis.fetch(input,init);if(isCore)connectionStatus.succeeded();return result;}
+  catch(error){if(isCore&&!(error instanceof DOMException&&error.name==='AbortError'))connectionStatus.failed();throw error;}
+};
 export const client = createClient({
   env: {
     apiUrl: read('VITE_API_URL'),
     agentUrl,
   },
   storage: webStorage,
+  fetch: observedFetch,
 });

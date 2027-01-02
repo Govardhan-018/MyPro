@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, memo } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronRight, HeartPulse, MoreHorizontal, Pencil, Pill, Plus, Search, Stethoscope, Trash, X } from "lucide-react";
 import type { HealthRecordRow, HealthUpdateRow, HealthTrashRow } from "@mypro/shared";
+import {PendingDot} from "../ui/OfflineIndicator";
 import { useHealth } from "../../lib/useHealth";
 import { AnimatedNumber } from "../ui/AnimatedNumber";
 import { ProgressBar } from "../ui/Progress";
@@ -22,8 +23,6 @@ function chainRoot(record:HealthRecordRow, all:HealthRecordRow[]) {
 
 export function HealthView({timezone=""}:{timezone?:string}) {
   const health=useHealth();
-  const [healthPass,setHealthPass]=useState('');
-  const cache=health.privateCache;
   const [form,setForm]=useState<Form|null>(null);
   const [detailId,setDetailId]=useState<string|null>(null);
   const [newUpdateId,setNewUpdateId]=useState<string|null>(null);
@@ -66,27 +65,13 @@ export function HealthView({timezone=""}:{timezone?:string}) {
   return <div className="page-content health-view hl-view">
     <header className="page-heading hl-heading"><div>
       <div className="eyebrow muted-eyebrow">HEALTH</div><h1>How you’ve been.</h1>
-      <p className="page-meta">{health.loading?"Loading…":health.error&&!records.length?"Could not load episodes":records.length?`${ongoing} ongoing · ${records.length} logged`:"Log it while you’re unwell — fill the rest in later."}</p>
-    </div><button type="button" className="habits-add" onClick={()=>setForm({kind:"create"})} disabled={!health.configured||health.loading||!!health.error&&!cache.data} aria-label="Log a sickness"><Plus size={22} strokeWidth={2.4}/></button></header>
+      <p className="page-meta">{health.loading?"Loading…":!health.loaded&&!records.length?"Connect once to load Health records":records.length?`${ongoing} ongoing · ${records.length} logged`:"Log it while you’re unwell — fill the rest in later."}</p>
+    </div><button type="button" className="habits-add" onClick={()=>setForm({kind:"create"})} disabled={!health.configured||health.loading} aria-label="Log a sickness"><Plus size={22} strokeWidth={2.4}/></button></header>
     {!health.configured&&<div className="data-banner" role="status">Health records need the backend configured — set VITE_API_URL.</div>}
-    <details className="data-banner" style={{display:"block"}}><summary>Private offline Health {cache.data?`· unlocked · ${cache.data.drafts.length} draft(s)`:cache.exists?"· locked":""}</summary>
-      {!cache.data?<div><p>Optional encrypted local working cache only. No cloud backup or AI access. Keep the passphrase safe.</p>
-        <input type="password" autoComplete="off" aria-label="Health offline passphrase" value={healthPass} onChange={e=>setHealthPass(e.target.value)} placeholder={cache.exists?"Unlock passphrase":"New passphrase (12+ characters)"}/>
-        <button disabled={cache.working||!healthPass} onClick={async()=>{await cache.unlock(healthPass);setHealthPass('');}}>{cache.exists?"Unlock":"Enable private cache"}</button>
-      </div>:<div><p>{cache.data.drafts.length} private draft(s). The confirmed timeline is unchanged until sync.</p>
-        <button disabled={cache.working||!cache.data.drafts.length} onClick={()=>void cache.sync()}>Sync drafts</button>
-        <button disabled={cache.working} onClick={()=>{cache.lock();setHealthPass('');setDetailId(null);setForm(null);}}>Lock cache</button>
-        {cache.data.drafts.map(d=><div key={d.id}><details><summary>{d.kind==="create"?"New episode":"Episode update"} · {d.state==="blocked"?"Review required":"Pending"}</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:160,overflow:"auto"}}>{JSON.stringify(d.input,null,2)}</pre></details><button disabled={cache.working} onClick={()=>{if(window.confirm("Discard this private draft? Confirmed cloud records are unchanged."))void cache.discard(d.id);}}>Discard draft</button></div>)}
-      </div>}
-      {cache.exists&&<button disabled={cache.working} onClick={()=>{if(window.confirm("Erase this device cache and any unsynced Health drafts? The cloud records are unchanged.")){setDetailId(null);setForm(null);setHealthPass('');void cache.erase();}}}>Erase device cache</button>}
-      {cache.error&&<p role="alert">{cache.error}</p>}
-    </details>
-    {!!cache.data?.drafts.length&&<div className="data-banner" role="status">{cache.data.drafts.length} encrypted draft(s) await cloud confirmation.</div>}
-    {cache.cachedAt&&<div className="data-banner" role="status">Saved confirmed Health timeline · {new Date(cache.cachedAt).toLocaleString()}.</div>}
-    {health.error&&<div className="data-banner data-banner-error habits-banner" role="alert"><span>{health.error}</span><button onClick={()=>void health.reload()} aria-label="Retry loading episodes">Retry</button></div>}
+
     {!detail&&!form&&undoBanner()}
     {!health.loading&&health.configured&&<button className="hl-trash-link" onClick={()=>setForm({kind:"trash"})}>Recently deleted</button>}
-    {health.loading?<div className="habits-skeleton" aria-label="Loading records">{[0,1,2].map(i=><i key={i} className="bar"/>)}</div>:health.error&&!records.length?null:!records.length?
+    {health.loading?<div className="habits-skeleton" aria-label="Loading records">{[0,1,2].map(i=><i key={i} className="bar"/>)}</div>:!records.length&&!health.loaded?<p className="page-meta">No saved episodes on this device yet.</p>:!records.length?
       <section className="habits-empty"><span className="habits-empty-mark"><HeartPulse size={26}/></span><h2>Nothing logged</h2><p>Log your symptom and start date. Add updates until you recover.</p><button className="hsheet-save" disabled={!health.configured} onClick={()=>setForm({kind:"create"})}>Log a sickness</button></section>:
       <>
         <section className="health-record-summary glass-card" aria-label="Episode status breakdown">
@@ -104,9 +89,9 @@ export function HealthView({timezone=""}:{timezone?:string}) {
       setUndo([]); // A manual restoration invalidates older transient undo actions.
     }}/>}
     {form?.kind==="create"&&<HealthWizard open record={null} recurrence={form.recurrence} records={records} today={today} onClose={closeTop}
-      onContinue={()=>{if(requestHealthClose())setForm({kind:"update"});}} onSave={async input=>{if(navigator.onLine===false){await cache.queue({id:input.request_id??crypto.randomUUID(),kind:"create",input,state:"pending"});setForm(null);return;}const row=await health.save(input);setForm(null);openDetail(row.id);}}/>}
+      onContinue={()=>{if(requestHealthClose())setForm({kind:"update"});}} onSave={async input=>{const row=await health.save(input);setForm(null);openDetail(row.id);}}/>}
     {form?.kind==="update"&&<EpisodeUpdateForm records={records} initialId={form.id} edit={form.edit} today={today} onClose={closeTop}
-      onContinue={async(id,input)=>{if(navigator.onLine===false){if(input.expected_revision==null)throw new Error("Refresh this episode online first.");await cache.queue({kind:"continue",episodeId:id,id:input.request_id??crypto.randomUUID(),input,state:"pending"});setForm(null);return;}const before=new Set(timeline(records.find(r=>r.id===id)!).map(u=>u.id));const row=await health.continueEpisode(id,input);setForm(null);setDetailId(id);setNewUpdateId(timeline(row).find(u=>!before.has(u.id))?.id??null);}}
+      onContinue={async(id,input)=>{const before=new Set(timeline(records.find(r=>r.id===id)!).map(u=>u.id));const row=await health.continueEpisode(id,input);setForm(null);setDetailId(id);setNewUpdateId(timeline(row).find(u=>!before.has(u.id))?.id??null);}}
       onEdit={async(id,input)=>{await health.save(input,id);setForm(null);openDetail(id);}}/>}
     {form?.kind==="episode"&&formRecord&&<EpisodeMetaForm record={formRecord} today={today} onClose={closeTop} onSave={async(title,start,revision)=>{await health.editEpisode(formRecord.id,{title,started_on:start,expected_revision:revision});setForm(null);openDetail(formRecord.id);}}/>}
     {form?.kind==="recovery"&&formRecord&&<RecoveryForm record={formRecord} today={today} onClose={closeTop}
@@ -128,7 +113,7 @@ function HealthCard({record:r,today,linked,onOpen,onEdit}:{record:HealthRecordRo
   return <article className={`hl-card ${r.ended_on?"":"ongoing"}`} data-severity={r.severity??"none"}>
     <button className="hl-open" onClick={onOpen} aria-label={`${r.name}: timeline`}>
       <span className="hl-badge" aria-hidden="true"><HeartPulse size={20}/></span>
-      <span className="hl-text"><span className="hl-title">{r.name}</span>
+      <span className="hl-text"><span className="hl-title">{r.name}<PendingDot domain="health" id={r.id}/></span>
         <span className="hl-meta">
           {r.severity&&<span className="hl-sev">{SEVERITY[r.severity].label}</span>}
           <span className="hl-status">{r.ended_on?"Recovered":"Ongoing"}</span>
@@ -161,7 +146,7 @@ function HealthDetail({record:r,today,newUpdateId,related,undoBanner,onRelated,o
     <div ref={motion.backdrop} className="hw-backdrop" onClick={motion.dismiss}/>
     <section ref={motion.sheet} className="hw-sheet hl-timeline-sheet" role="dialog" aria-modal="true" aria-label="Episode timeline" data-severity={r.severity??"none"}>
       <button className="hl-grip" type="button" aria-label="Drag to close" disabled={busy} {...motion.grip} onClick={e=>{if(e.detail===0)motion.dismiss();}}><span/></button>
-      <header className="hw-head hl-detail-head"><div><span className="hw-kicker">{r.ended_on?"Recovered":"Ongoing"} · {durationLabel(r.started_on,r.ended_on??today)}</span><h2>{r.name}</h2></div>
+      <header className="hw-head hl-detail-head"><div><span className="hw-kicker">{r.ended_on?"Recovered":"Ongoing"} · {durationLabel(r.started_on,r.ended_on??today)}</span><h2>{r.name}<PendingDot domain="health" id={r.id}/></h2></div>
         <button className="hw-close" aria-label="Edit episode" disabled={busy} onClick={onEditEpisode}><Pencil size={17}/></button>
         <div className="hl-menu-anchor"><button className="hw-close" aria-label="Episode options" aria-expanded={menu==="episode"} disabled={busy} onClick={()=>setMenu(menu==="episode"?null:"episode")}><MoreHorizontal size={20}/></button>
           {menu==="episode"&&<div className="hl-overflow"><button onClick={()=>confirm("Delete entire episode?",onDeleteEpisode)}><Trash size={15}/> Delete episode</button></div>}</div>

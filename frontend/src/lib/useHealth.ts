@@ -1,166 +1,46 @@
-/** Health episode data layer. Failed mutations leave the local record intact. */
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { HealthRecordInput, HealthRecordRow, HealthUpdateInput, HealthTrashRow } from '@mypro/shared';
-import { api, ApiError } from './api';
-import { isApiConfigured } from './env';
+/** Health uses the same encrypted snapshot and durable outbox as Ledger and
+ * schedules. Pending projections are marked, not confused with server truth. */
+import { useRef } from 'react';
+import type { HealthRecordInput,HealthRecordRow,HealthUpdateInput,HealthTrashRow } from '@mypro/shared';
+import {api} from './api';
+import {isApiConfigured} from './env';
 import {offlineOwner} from './offlineStore';
 import {apiForOwner} from './ownerApi';
-import {healthVaultExists,openHealthVault,eraseHealthVault,type HealthDraft,type HealthVault,type HealthPrivateData} from './healthVault';
-
-export interface HealthState {
-  configured: boolean;
-  loading: boolean;
-  error: string | null;
-  records: HealthRecordRow[];
-  reload: () => Promise<void>;
-  /** Create (no id) or edit (id). Throws with the server's message. */
-  save: (input: HealthRecordInput | (Partial<HealthRecordInput> & { update_id?: string; expected_update_id?: string }), id?: string) => Promise<HealthRecordRow>;
-  continueEpisode: (id: string, input: HealthUpdateInput) => Promise<HealthRecordRow>;
-  recover: (id: string, date: string, latestId: string, note?: string | null, revision?: number) => Promise<HealthRecordRow>;
-  reopen: (id:string, revision?:number) => Promise<HealthRecordRow>;
-  editEpisode: (id:string, input:{title:string; started_on:string; expected_revision?:number}) => Promise<HealthRecordRow>;
-  trash: () => Promise<HealthTrashRow[]>;
-  restore: (id:string) => Promise<HealthRecordRow>;
-  restoreUpdate: (id:string, updateId:string) => Promise<HealthRecordRow>;
-  removeUpdate: (id: string, updateId: string) => Promise<HealthRecordRow>;
-  remove: (id: string) => Promise<void>;
-  clearError: () => void;
-  privateCache: {exists:boolean;data:HealthPrivateData|null;error:string;working:boolean;cachedAt:string|null;unlock:(password:string)=>Promise<void>;lock:()=>void;erase:()=>Promise<void>;queue:(draft:HealthDraft)=>Promise<void>;sync:()=>Promise<void>;discard:(id:string)=>Promise<void>};
+import {useDomainRows} from './domainOffline';
+import {projectHealth} from './healthProjection';
+import {uuid} from './outbox';
+export function useHealth(){
+ const configured=isApiConfigured;
+ const remote=()=>{const owner=offlineOwner();return owner?apiForOwner(owner).health.records():api.health.records();};
+ const state=useDomainRows<HealthRecordRow>('health',remote,configured);
+ const deleted=useRef(new Map<string,HealthRecordRow>());
+ const mutate=async(action:string,id:string,input:Record<string,unknown>,fallback:()=>Promise<HealthRecordRow|unknown>):Promise<HealthRecordRow>=>{
+  // Preview / isolated component tests use the established service path.
+  if(!offlineOwner()){const value=await fallback();await state.reload();return value as HealthRecordRow;}
+  const priorDelete=state.pending.filter(p=>p.entityId===id&&p.change.action.startsWith('delete_')).at(-1)?.change.before as HealthRecordRow|undefined;
+  const before=state.rows.find(r=>r.id===id)??priorDelete??deleted.current.get(id);
+  if(before&&['delete_episode','delete_update'].includes(action))deleted.current.set(id,before);
+  if(action!=='create'&&before?.revision==null)throw new Error('Connect once to refresh this episode.');
+  const update=['create','continue'].includes(action)?uuid():undefined;
+  let projection=projectHealth(action,id,input,before,update);
+  if(action==='restore_update'&&projection){const prior=priorDelete??deleted.current.get(id);const entry=prior?.updates?.find(u=>u.id===input.update_id);if(entry&&!projection.updates?.some(u=>u.id===entry.id))projection={...projection,updates:[...(projection.updates??[]),entry]};}
+  await state.change(id,{action,payload:input,expected:action==='create'?undefined:String(before!.revision),update,projection,before});
+  return projection??before!;
+ };
+ return {configured,loading:state.loading,error:state.error,records:state.rows,pending:state.pending,loaded:state.loaded,
+  reload:state.reload,clearError:()=>{},save:(input:HealthRecordInput|Record<string,unknown>,id?:string)=>mutate(id?'edit':'create',id??uuid(),input as Record<string,unknown>,()=>id?api.health.update(id,input):api.health.create(input)),
+  continueEpisode:(id:string,input:HealthUpdateInput)=>mutate('continue',id,input as Record<string,unknown>,()=>api.health.continue(id,input)),
+  recover:(id:string,date:string,latest:string,note?:string|null,revision?:number)=>mutate('recover',id,{ended_on:date,expected_update_id:latest,recovery_note:note,expected_revision:revision},()=>api.health.recover(id,date,latest,note,revision)),
+  reopen:(id:string,revision?:number)=>mutate('reopen',id,{expected_revision:revision},()=>api.health.reopen(id,revision)),
+  editEpisode:(id:string,input:{title:string;started_on:string;expected_revision?:number})=>mutate('episode',id,input,()=>api.health.editEpisode(id,input)),
+  trash:async():Promise<HealthTrashRow[]>=>{
+   const local=state.pending.filter(p=>!p.blocked&&p.change.action.startsWith('delete_')).filter(p=>!state.pending.some(q=>q.entityId===p.entityId&&q.change.action===p.change.action.replace('delete_','restore_')&&(q.change.payload.update_id===p.change.payload.update_id))).map(p=>({id:String(p.change.payload.update_id??p.entityId),episode_id:p.entityId,name:(p.change.before as HealthRecordRow|undefined)?.name??'Deleted episode',deleted_at:new Date().toISOString(),kind:p.change.action==='delete_update'?'update' as const:'episode' as const}));
+   try{const remote=await api.health.trash();return [...local,...remote.filter(r=>!local.some(l=>l.id===r.id))];}catch{return local;}
+  },
+  restore:async(id:string)=>{if(!state.pending.some(p=>p.entityId===id)){const row=await api.health.restore(id);await state.reload();return row;}return mutate('restore_episode',id,{},()=>api.health.restore(id));},
+  restoreUpdate:async(id:string,updateId:string)=>{if(!state.pending.some(p=>p.entityId===id)){const row=await api.health.restoreUpdate(id,updateId);await state.reload();return row;}return mutate('restore_update',id,{update_id:updateId},()=>api.health.restoreUpdate(id,updateId));},
+  removeUpdate:(id:string,updateId:string)=>mutate('delete_update',id,{update_id:updateId},()=>api.health.removeUpdate(id,updateId)),
+  remove:async(id:string)=>{await mutate('delete_episode',id,{},()=>api.health.remove(id));}
+ };
 }
-
-const message = (err: unknown) =>
-  err instanceof ApiError || err instanceof Error ? err.message : 'Something went wrong';
-
-export function useHealth(): HealthState {
-  const configured = isApiConfigured;
-  const [records, setRecords] = useState<HealthRecordRow[]>([]);
-  const [loading, setLoading] = useState(configured);
-  const [error, setError] = useState<string | null>(null);
-  const handle=useRef<HealthVault|null>(null),active=useRef(true),confirmed=useRef<HealthRecordRow[]|null>(null);
-  const [exists,setExists]=useState(false),[privateData,setPrivateData]=useState<HealthPrivateData|null>(null);
-  const [privateError,setPrivateError]=useState(''),[working,setWorking]=useState(false),[cachedAt,setCachedAt]=useState<string|null>(null);
-  const privateBusy=useRef(false);
-  const refreshId=useRef(0);
-  const safe=(owner:string|null)=>active.current&&offlineOwner()===owner;
-  const refreshPrivate=async(rows:HealthRecordRow[])=>{const owner=offlineOwner(),vault=handle.current;if(vault)try{const value=await vault.update(d=>({...d,records:rows,savedAt:new Date().toISOString()}));if(safe(owner))setPrivateData(value);}catch{if(safe(owner))setPrivateError('Private cache could not be refreshed.');}};
-
-
-  const reload = useCallback(async () => {
-    if (!configured) return;
-    const generation=++refreshId.current;
-    try {
-      if(navigator.onLine===false)throw new Error('Offline — unlock your private device cache to see saved records.');
-      const owner=offlineOwner();
-      const rows=owner?await apiForOwner(owner).health.records():await api.health.records();
-      if(!safe(owner)||generation!==refreshId.current)return;
-      confirmed.current=rows;setRecords(rows);setCachedAt(null);setError(null);
-      await refreshPrivate(rows);
-    } catch (err) {
-      if(generation===refreshId.current)setError(message(err));
-    } finally {
-      if(generation===refreshId.current)setLoading(false);
-    }
-  }, [configured]);
-
-  useEffect(() => {
-    active.current=true;const owner=offlineOwner();
-    if(owner)void healthVaultExists(owner).then(value=>{if(safe(owner))setExists(value);}).catch(()=>{});
-    void reload();
-    const refresh=()=>void reload();window.addEventListener('online',refresh);
-    return()=>{active.current=false;handle.current?.close();handle.current=null;confirmed.current=null;window.removeEventListener('online',refresh);};
-  }, [reload]);
-
-  const store = useCallback(async (request: () => Promise<HealthRecordRow>) => {
-    try {
-      if(navigator.onLine===false)throw new Error('This Health action requires a connection. No change was made.');
-      const owner=offlineOwner(), row = await request();
-      if(!safe(owner))throw new Error('Account changed');
-      refreshId.current++;
-      const merge=(list:HealthRecordRow[])=>list.some(r=>r.id===row.id)?list.map(r=>r.id===row.id?row:r):[row,...list];
-      setRecords(merge);
-      if(confirmed.current){const next=merge(confirmed.current);confirmed.current=next;await refreshPrivate(next);}
-      else void reload();
-      return row;
-    } catch (err) {
-      if (err instanceof ApiError && [403, 409].includes(err.status)) void reload();
-      throw err;
-    }
-  }, [reload]);
-
-  const save: HealthState['save'] = (input, id) =>
-    store(() => id ? api.health.update(id, input) : api.health.create(input));
-  const continueEpisode: HealthState['continueEpisode'] = (id,input) =>
-    store(() => api.health.continue(id,input));
-  const recover: HealthState['recover'] = (id,date,latest,note,revision) =>
-    store(() => api.health.recover(id,date,latest,note,revision));
-  const removeUpdate: HealthState['removeUpdate'] = (id,updateId) =>
-    store(() => api.health.removeUpdate(id,updateId));
-  const remove = useCallback(async (id: string) => {
-    if(navigator.onLine===false)throw new Error('Deleting Health records requires a connection.');
-    const owner=offlineOwner();if(owner)await apiForOwner(owner).health.remove(id);else await api.health.remove(id);
-    if(!safe(owner))throw new Error('Account changed');
-    refreshId.current++;setRecords(list=>list.filter(r=>r.id!==id));
-    if(confirmed.current){const next=confirmed.current.filter(r=>r.id!==id);confirmed.current=next;await refreshPrivate(next);}else void reload();
-  }, []);
-
-  const unlock=async(password:string)=>{
-    const owner=offlineOwner();if(!owner||privateBusy.current)return;
-    privateBusy.current=true;setWorking(true);setPrivateError('');
-    try{
-      const vault=await openHealthVault(owner,password,!exists);
-      if(!safe(owner)){vault.close();return;}
-      handle.current=vault;setExists(true);
-      let data=await vault.data();
-      if(confirmed.current&&navigator.onLine!==false&&!error)data=await vault.update(d=>({...d,records:confirmed.current,savedAt:new Date().toISOString()}));
-      else if(data.records){setRecords(data.records);setCachedAt(data.savedAt);setLoading(false);}
-      if(safe(owner))setPrivateData(data);
-    }catch{handle.current?.close();handle.current=null;setPrivateData(null);setPrivateError('Could not unlock protected Health storage.');}
-    finally{privateBusy.current=false;setWorking(false);}
-  };
-  const lock=()=>{handle.current?.close();handle.current=null;setPrivateData(null);if(cachedAt){setRecords([]);setCachedAt(null);}};
-  const erase=async()=>{const owner=offlineOwner();if(!owner||privateBusy.current)return;lock();try{await eraseHealthVault(owner);if(safe(owner))setExists(false);}catch{if(safe(owner))setPrivateError('Could not erase the device cache.');}};
-  const queueDraft=async(draft:HealthDraft)=>{
-    const vault=handle.current,owner=offlineOwner();if(!vault||!owner)throw new Error('Unlock private offline Health first.');
-    const data=await vault.update(d=>{
-      if(d.drafts.some(x=>x.id===draft.id))throw new Error('This update is already saved.');
-      if(draft.kind==='continue'&&d.drafts.some(x=>x.kind==='continue'&&x.episodeId===draft.episodeId))throw new Error('Sync the earlier update for this episode first.');
-      return {...d,drafts:[...d.drafts,draft]};
-    });if(safe(owner))setPrivateData(data);
-  };
-  const discard=async(id:string)=>{if(!handle.current||privateBusy.current)return;try{const data=await handle.current.update(d=>({...d,drafts:d.drafts.filter(x=>x.id!==id)}));setPrivateData(data);}catch{setPrivateError('Could not discard draft.');}};
-  const sync=async()=>{
-    const owner=offlineOwner(),vault=handle.current;if(!owner||!vault||privateBusy.current||navigator.onLine===false)return;
-    privateBusy.current=true;setWorking(true);setPrivateError('');
-    try{
-      const remote=apiForOwner(owner).health;
-      for(const draft of (await vault.data()).drafts){
-        if(draft.state==='blocked')break;
-        // Existing health RPC receives immutable request UUIDs and episode
-        // revisions. A lost response is safe to replay with the same ID.
-        await vault.update(d=>{if(!d.drafts.some(x=>x.id===draft.id&&x.state!=='blocked'))throw new Error('Draft no longer pending');return {...d,drafts:d.drafts.map(x=>x.id===draft.id?{...x,state:'attempted'}:x)};});
-        try{
-          const row=draft.kind==='create'?await remote.create({...draft.input,request_id:draft.id}):await remote.continue(draft.episodeId,{...draft.input,request_id:draft.id});
-          if(draft.kind==='continue'&&row.id!==draft.episodeId)throw new Error('Health receipt mismatch');
-          const rows=await remote.records();if(!safe(owner)||!rows.some(r=>r.id===row.id))throw new Error('Health receipt not confirmed');
-          const data=await vault.update(d=>({...d,records:rows,savedAt:new Date().toISOString(),drafts:d.drafts.filter(x=>x.id!==draft.id)}));
-          confirmed.current=rows;setRecords(rows);setCachedAt(null);setPrivateData(data);setError(null);
-        }catch(e){
-          if(e instanceof ApiError&&e.status>=400&&e.status<500&&![401,408,429].includes(e.status)){
-            const data=await vault.update(d=>({...d,drafts:d.drafts.map(x=>x.id===draft.id?{...x,state:'blocked'}:x)}));setPrivateData(data);
-          }
-          throw e;
-        }
-      }
-    }catch{if(safe(owner))setPrivateError('Sync paused. Private drafts are retained for review.');}
-    finally{privateBusy.current=false;setWorking(false);}
-  };
-  useEffect(()=>{const onHidden=()=>{if(document.visibilityState==='hidden'&&handle.current&&!privateBusy.current)lock();};document.addEventListener('visibilitychange',onHidden);return()=>document.removeEventListener('visibilitychange',onHidden);},[cachedAt]);
-  const privateCache={exists,data:privateData,error:privateError,working,cachedAt,unlock,lock,erase,queue:queueDraft,sync,discard};
-  return { configured, loading, error, records, reload, save, continueEpisode, recover,privateCache,
-    reopen: (id,revision)=>store(()=>api.health.reopen(id,revision)),
-    editEpisode: (id,input)=>store(()=>api.health.editEpisode(id,input)),
-    trash: api.health.trash,
-    restore: id=>store(()=>api.health.restore(id)),
-    restoreUpdate: (id,updateId)=>store(()=>api.health.restoreUpdate(id,updateId)),
-    removeUpdate, remove, clearError: () => setError(null) };
-}
+export type HealthState=ReturnType<typeof useHealth>;

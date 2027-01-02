@@ -170,3 +170,20 @@ describe('uuid', () => {
     expect(isUuid('an-1699999')).toBe(false);
   });
 });
+
+describe('protected domain conflict isolation',()=>{
+ const domainOp=(id:string,entityId:string,domain:'health'|'ledger'|'schedules'):OutboxOp=>({id,kind:'domain.change',domain,entityId,cipher:{iv:[],data:''},at:at()});
+ it('never sends dependent edits after a conflict, but drains other schedules and domains',async()=>{
+  const first=domainOp('first','email','schedules'),dependent=domainOp('dependent','email','schedules'),other=domainOp('other','ai','schedules'),health=domainOp('h','episode','health');
+  const q=memoryQueue([first,dependent,other,health]);const send=vi.fn(async(op:OutboxOp)=>{if(op.id==='first')throw new ApiError('missed run',409);});
+  await drain(q.load,q.save,send);
+  expect(send.mock.calls.map(([op])=>op.id)).toEqual(['first','other','h']);
+  expect(q.get().map(op=>op.id)).toEqual(['first','dependent']);expect(q.get()[0].blocked).toBe(true);
+ });
+ it('holds other ledger changes when a potentially linked entry needs review',async()=>{
+  const first=domainOp('first','principal','ledger'),payment=domainOp('payment','repayment','ledger'),other=domainOp('other','episode','health');
+  const q=memoryQueue([first,payment,other]);const send=vi.fn(async(op:OutboxOp)=>{if(op.id==='first')throw new ApiError('stale',409);});
+  await drain(q.load,q.save,send);
+  expect(send.mock.calls.map(([op])=>op.id)).toEqual(['first','other']);expect(q.get().map(op=>op.id)).toEqual(['first','payment']);
+ });
+});

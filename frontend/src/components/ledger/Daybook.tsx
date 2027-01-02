@@ -1,3 +1,4 @@
+import {PendingDot} from "../ui/OfflineIndicator";
 import { useMemo, useState, useId } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
@@ -226,7 +227,7 @@ export function Daybook({
           )}
         </span>
         <span className="daybook-entry-main">
-          <strong>{ledgerTitle(r)}</strong>
+          <strong>{ledgerTitle(r)}<PendingDot domain="ledger" id={r.id}/></strong>
           <small>
             {title.trim().toLowerCase() !== label.trim().toLowerCase() ? label + " · " : ""}
             {istLocal(r.occurred_at).slice(11)}

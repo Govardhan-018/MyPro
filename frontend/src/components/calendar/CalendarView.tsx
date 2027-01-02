@@ -1,3 +1,5 @@
+import {PendingDot} from "../ui/OfflineIndicator";
+import {useConnectionStatus} from "../../lib/networkStatus";
 /**
  * The Calendar: one Month view, with the selected day's schedule beneath it.
  *
@@ -157,6 +159,7 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
   // useAgenda's existing non-blocking Schedules failure policy.
   const gridLoading = loading || schedules.loading;
   const gridError = !gridLoading && Boolean(error) && !calendar.savedAt;
+  const connection=useConnectionStatus();
   const todayIso = isoDate(new Date());
   const [selectedIso, setSelectedIso] = useState(todayIso);
   const byDate = useMemo(() => groupByDate(items), [items]);
@@ -420,9 +423,6 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
         </button>
       </div>
 
-      {Boolean(calendar.pending) && <div className="data-banner" role="status">Calendar changes saved on this device. Supported Android drafts may have a local alarm; other reminders change only after sync.</div>}
-      {Boolean(calendar.needsReview) && <div className="data-banner data-banner-error" role="alert">A calendar change needs review. It is retained on this device.</div>}
-      {(calendar.savedAt || schedules.savedAt) && <div className="data-banner" role="status">Showing saved agenda. Refresh when connected.</div>}
       <div className="cal-layout">
         <MonthDeck
           year={year}
@@ -437,7 +437,7 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
               selectedIso={selectedIso}
               onSelect={setSelectedIso}
               loading={y === year && m === month && gridLoading}
-              failed={y === year && m === month && gridError}
+              failed={y === year && m === month && gridError && connection!=="offline"}
               onRetry={calendar.reload}
             />
           )}

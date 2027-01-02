@@ -84,6 +84,9 @@ function Shell() {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const [cacheFallback,setCacheFallback]=useState(false);
+  const failedAttempt=useRef(false);
+  const fallbackTried=useRef(false);
   const canGoBack = useRef(false);
   /** A deep-link requested before the page was ready; applied once it loads. */
   const pendingDeepLink = useRef<string | null>(null);
@@ -297,6 +300,8 @@ function Shell() {
   }, []);
 
   const onLoadEnd = useCallback(() => {
+    if(failedAttempt.current)return;
+    setCacheFallback(false);
     setLoaded(true);
     loadedRef.current = true;
     setFailed(false);
@@ -315,7 +320,21 @@ function Shell() {
     }
   }, []);
 
+  // Keep the same HTTPS origin (and therefore IndexedDB/session) when
+  // Android WebView cannot reach the initial document. A single retry may
+  // use its HTTP cache in addition to the service-worker shell.
+  const onInitialError=useCallback(()=>{
+    if(failedAttempt.current)return;
+    failedAttempt.current=true;
+    if(!fallbackTried.current&&Platform.OS==='android'){
+      fallbackTried.current=true;setCacheFallback(true);setLoaded(false);loadedRef.current=false;
+      setReloadKey(k=>k+1);
+    }else setFailed(true);
+  },[]);
+  useEffect(()=>{failedAttempt.current=false;},[reloadKey]);
+
   const reload = useCallback(() => {
+    fallbackTried.current=false;setCacheFallback(false);
     setFailed(false);
     setLoaded(false);
     loadedRef.current = false;
@@ -356,11 +375,13 @@ function Shell() {
           onNavigationStateChange={onNavChange}
           onShouldStartLoadWithRequest={onShouldStart}
           onLoadEnd={onLoadEnd}
-          onError={() => setFailed(true)}
+          onError={onInitialError}
+          cacheEnabled
+          cacheMode={cacheFallback ? "LOAD_CACHE_ELSE_NETWORK" : "LOAD_DEFAULT"}
           onHttpError={(e) => {
             // A 4xx/5xx on the top-level document means the app did not load;
             // in-page API calls that 401 are the web app's own concern.
-            if (e.nativeEvent.url === WEB_URL) setFailed(true);
+            if (e.nativeEvent.url === WEB_URL) onInitialError();
           }}
           // Persist the web app's session storage across launches, and keep
           // `_blank` navigations in-frame so they pass through the filter above.

@@ -135,7 +135,9 @@ import { outbox } from "./lib/outbox";
 import { setOfflineOwner } from "./lib/offlineStore";
 import { overlayKnowledgeAnnotations,overlayReaderBookmarks } from "./lib/readerCache";
 import { useOfflineBooks } from "./lib/offlineBooks";
-import { SyncStatus } from "./components/library/SyncStatus";
+import {OfflineIndicator,PendingDot} from "./components/ui/OfflineIndicator";
+import {clearProtected} from "./lib/protectedOffline";
+import {offlineOwner} from "./lib/offlineStore";
 import {
   entrySource,
   useKnowledge,
@@ -192,6 +194,7 @@ const VIEWS: View[] = [
   "ledger",
   "schedules",
   "assistant",
+  "settings",
 ];
 
 /**
@@ -641,8 +644,6 @@ function TodayView({
             </button>
           </div>
           <div className="agenda-list">
-            {agendaSaved && <p className="data-banner" role="status">Showing saved agenda. Some items may have changed.</p>}
-            {Boolean(calendar.pending) && <p className="data-banner" role="status">Calendar changes awaiting confirmation.</p>}
             {todaysEvents.length === 0 ? (
               <p style={{ color: "rgba(255,255,255,0.45)", fontSize: "13px", padding: "8px 2px" }}>
                 {agendaLoading || schedules.loading ? "Loading your agenda…" : agendaUnknown ? "Your agenda is unavailable. Reconnect to check it." : "Nothing scheduled today. Enjoy the open day."}
@@ -1395,17 +1396,12 @@ function LibraryView({
         </button>
       </header>
 
-      {error && (
-        <div className="data-banner data-banner-error" role="alert">
-          {error}
-        </div>
-      )}
       {loading && !error && (
         <div className="data-banner" aria-live="polite">
           <Loading variant="inline" size={18} text="Loading your library…" />
         </div>
       )}
-      <SyncStatus showingSaved={showingSaved} />
+
 
       <div className={`library-toolbar filter-toolbar ${showSearch ? "" : "no-search"}`}>
         <div className="filter-row">
@@ -2417,18 +2413,7 @@ function KnowledgeView({
         </header>
       )}
 
-      {knowledge.pending > 0 && <div className="data-banner" role="status">Knowledge changes saved on this device, awaiting confirmation.</div>}
-      {knowledge.needsReview > 0 && <div className="data-banner data-banner-error" role="alert">A note changed elsewhere. Your saved edit is retained for review in Settings.</div>}
-      {(knowledge.error || editError) && (
-        <div className="data-banner data-banner-error" role="alert">
-          <span>{knowledge.error ?? editError}</span>
-          {knowledge.error && (
-            <button type="button" onClick={knowledge.retry} disabled={knowledge.refreshing}>
-              <RefreshCw size={13} /> {knowledge.refreshing ? "Retrying…" : "Retry"}
-            </button>
-          )}
-        </div>
-      )}
+      {editError && <p className="page-meta" role="alert">Could not save that change. Please review it and try again.</p>}
 
       {knowledge.loading && <KnowledgeSkeleton />}
 
@@ -2762,13 +2747,8 @@ function SettingsView({
         </div>
       </header>
 
-      <SyncStatus general />
-      {profile.savedAt && <div className="data-banner" role="status">Showing saved profile. Account changes require a connection.</div>}
-      {profile.error && (
-        <div className="data-banner data-banner-error" role="alert">
-          {profile.error}
-        </div>
-      )}
+
+
 
       <div className="glass-card settings-card">
         {/* ---- Profile & preferences ---- */}
@@ -3966,7 +3946,7 @@ function AppShell({
     // rather than a hash assignment: this records where you are, it does not
     // add a history entry per tab press.
     if (typeof window !== "undefined") {
-      const hash = next === "settings" ? "" : `#${next}`;
+      const hash = `#${next}`;
       window.history.replaceState(null, "", `${window.location.pathname}${hash}`);
       // The new hash carries no focus: drop the old one, so pressing Habits
       // from a habit's page lands on the list rather than staying put. A
@@ -4449,6 +4429,7 @@ function AppShell({
         />
         <header className="mobile-header">
           <Brand compact colorMode={colorMode} />
+          <OfflineIndicator/>
           <div className="mobile-header-actions">
             <button
               className={`mobile-header-button ${colorMode ? "active" : ""}`}
@@ -4765,13 +4746,13 @@ export default function App() {
   }, [rootProfile.loaded]);
 
   const handleSignOut = useCallback(() => {
-    if (outbox.status().pending && !window.confirm("You have changes waiting to sync. Sign out and keep them on this device for this account?")) return;
+    const owner=offlineOwner();
+    const protectedPending=['health','ledger','schedules'].some(domain=>outbox.pendingDomain(domain as 'health'|'ledger'|'schedules').length);
+    if(protectedPending&&!window.confirm("Signing out clears private device data and unsynced Health, Ledger and Schedule changes. Continue?"))return;
+    if(!protectedPending&&outbox.status().pending&&!window.confirm("You have changes waiting to sync. Sign out and keep other changes on this device?"))return;
     setOfflineOwner(null);
     setPreviewEntered(false);
-    // Release this device's push channel first (needs the live token), then
-    // clear the session. The native shell is told via the session bridge and
-    // cancels its own armed reminders and push token.
-    void releasePushOnSignOut().finally(() => void signOut());
+    void (async()=>{try{if(owner){await clearProtected(owner);await outbox.clearProtectedQueue(owner);}}finally{await releasePushOnSignOut().finally(()=>signOut());}})();
   }, []);
 
   if (loading) return <AuthSplash colorMode={colorMode} />;

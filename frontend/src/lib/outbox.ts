@@ -20,7 +20,11 @@
  */
 import { ApiError } from './api';
 import { createApi } from '@mypro/shared';
-import { client } from './client';
+import { client,observedFetch } from './client';
+import {connectionStatus} from './networkStatus';
+import {unseal,putProtected,type ProtectedDomain,type Cipher} from './protectedOffline';
+import {requestShellRearm as requestScheduleRearm} from './shell';
+import type {DomainChange} from './domainOffline';
 import { isApiConfigured } from './env';
 import { readReaderCache, writeReaderCache, overlayKnowledgeAnnotations } from './readerCache';
 import { importQueue, settleQueue } from './outboxDb';
@@ -28,6 +32,7 @@ import {releaseDraftAlarm,finishDraftAlarm,DraftAlarmElapsed} from './draftAlarm
 import { applyCalendarReceipt, offlineOwner, putSnapshot } from './offlineStore';
 
 export type OutboxOp = (
+  | { id:string;kind:'domain.change';domain:ProtectedDomain;entityId:string;cipher:Cipher;at:string }
   | { id: string; kind: 'knowledge.edit'; itemId: string; annotationId: string; expected: string; body: string; at: string }
   | { id: string; kind: 'knowledge.delete'; itemId: string; annotationId: string; expected: string; at: string }
   | { id:string; kind:'calendar.change'; eventId:string; expected:string; action:'edit'|'delete'|'complete'|'uncomplete'; body?:Record<string,unknown>; base:import('./useCalendar').CalEvent; at:string }
@@ -142,8 +147,12 @@ export async function drain(
 ): Promise<DrainResult> {
   const result: DrainResult = { sent: 0, dropped: [], stoppedOn: null };
   for (;;) {
-    const op = load()[0];
-    if (!op) return result;
+    const queue=load();
+    // If one protected domain conflicts, preserve its causal chain but allow
+    // unrelated domains to sync. Legacy queue ordering remains strict.
+    const blocked=queue.filter((q):q is Extract<OutboxOp,{kind:'domain.change'}>=>!!q.blocked&&q.kind==='domain.change');
+    const op=queue.find(q=>q.kind!=='domain.change'||!blocked.some(b=>b.domain===q.domain&&(q.domain==='ledger'||b.entityId===q.entityId)));
+    if (!op) {if(queue.length)result.stoppedOn='A saved change needs review';return result;}
     if (op.blocked) { result.stoppedOn = 'A saved change needs review'; return result; }
     let verdict: Verdict = 'done';
     let outcome: unknown;
@@ -160,6 +169,7 @@ export async function drain(
         if (preserveRejected) {
           if (settle) await settle(op, true); else save(load().map(q => q.id === op.id ? { ...q, blocked: true } : q));
           result.stoppedOn = 'A saved change needs review';
+          if(op.kind==='domain.change')continue;
           return result;
         }
       }
@@ -331,8 +341,29 @@ async function sendOp(op: OutboxOp, uid: string): Promise<unknown> {
       return renewed;
     },
     async getSession(){assertOwner();const session=await client.auth.getSession();assertOwner();return session?.user.id===uid?session:null;},
-  });
+  },observedFetch);
   switch (op.kind) {
+    case 'domain.change': {
+      const change=await unseal<DomainChange>(uid,'operation:'+op.id,op.cipher);
+      assertOwner();
+      const base={operation:op.id,expected:change.expected,previous:change.previous};
+      let result:{id:string};let rows:unknown[];
+      if(op.domain==='health'){
+        result=await api.health.offlineChange(op.entityId,{...base,action:change.action,payload:change.payload,update:change.update});
+        assertOwner();rows=await api.health.records();
+      }else if(op.domain==='ledger'){
+        result=await api.ledger.offlineChange(op.entityId,{...base,action:change.action,payload:change.payload});
+        assertOwner();rows=await api.ledger.list();
+      }else{
+        result=await api.schedules.offlineChange(op.entityId,{...base,action:change.action as 'create'|'edit'|'delete',input:change.action==='delete'?undefined:change.payload,queued_at:op.at});
+        assertOwner();rows=await api.schedules.list();
+        requestScheduleRearm();
+      }
+      assertOwner();
+      if(result.id!==op.entityId)throw new ApiError('Mutation receipt mismatch',409);
+      if(!await putProtected(uid,op.domain,rows))throw new Error('Device receipt storage raced; retry');
+      return result;
+    }
     case 'knowledge.edit':
     case 'knowledge.delete': {
       const receipt=await api.reader.mutateOfflineAnnotation(op.annotationId,op.kind==='knowledge.edit'
@@ -373,12 +404,12 @@ async function sendOp(op: OutboxOp, uid: string): Promise<unknown> {
       return row;
     }
     case 'schedule.change': {
-      const result=await api.schedules.offlineChange(op.scheduleId,{operation:op.id,action:op.action,expected:op.expected,input:op.input});
+      const result=await api.schedules.offlineChange(op.scheduleId,{operation:op.id,action:op.action,expected:op.expected,input:op.input,legacy_queued_at:op.at});
       assertOwner();
       if(result.id!==op.scheduleId||op.action==='delete'&&(!('deleted' in result)||!result.deleted))throw new ApiError('Schedule receipt not confirmed',409);
       const list=await api.schedules.list();assertOwner();
       if(op.action==='delete'?list.some(s=>s.id===op.scheduleId):!list.some(s=>s.id===op.scheduleId))throw new ApiError('Schedule changed during sync',409);
-      if(!await putSnapshot('schedules',list))throw new Error('Could not persist schedule receipt');
+      if(!await putProtected(uid,'schedules',list))throw new Error('Could not persist schedule receipt');
       return result;
     }
     case 'habit.metadata': {
@@ -453,15 +484,16 @@ let retryDelay = 5_000;
 function publish(patch: Partial<OutboxStatus>) {
   const queue = readQueue(currentUserId());
   status = { ...status, ...patch, pending: queue.length, rejected: queue.filter(q => q.blocked).length };
+  connectionStatus.syncing(status.pending>status.rejected);
   for (const l of listeners) l(status);
 }
 
 export const outbox = {
   /** Queue a change and try to send it shortly. */
-  push(op: NewOutboxOp): boolean {
+  push(op: NewOutboxOp, operationId?:string): boolean {
     const uid = currentUserId();
     if (!uid || offlineOwner() !== uid || !isApiConfigured) return false;
-    const full = { ...op, id: uuid(), at: new Date().toISOString() } as OutboxOp;
+    const full = { ...op, id: operationId??uuid(), at: new Date().toISOString() } as OutboxOp;
     // Atomic append. The optimistic projection is derived from precisely this
     // record; no separate mutable projection needs to be committed.
     try {
@@ -475,6 +507,32 @@ export const outbox = {
     return true;
   },
 
+  /** A protected form is acknowledged only after its IndexedDB transaction
+   * commits. Never depend on an asynchronous spool import after process death. */
+  async pushDomain(op: Extract<NewOutboxOp,{kind:'domain.change'}>,id:string):Promise<boolean>{
+    const uid=currentUserId();if(!uid||!owned(uid)||!isApiConfigured)return false;
+    const full={...op,id,at:new Date().toISOString()} as OutboxOp;
+    const work=async()=>{if(!owned(uid))return false;
+      const saved=await importQueue(uid,[full]);if(!owned(uid))return false;
+      mirrorOwner=uid;mirror=saved;signalQueueChange(uid);publish({});return true;
+    };
+    try{const locks=queueLocks();if(!locks)return false;
+      const ok=await locks.request(transportLock(uid),work);if(ok)outbox.flushSoon();return ok;
+    }catch{return false;}
+  },
+
+  async clearProtectedQueue(uid:string):Promise<void>{
+    const work=async()=>{
+      // Purge encrypted operations only; existing reader/habit journals are
+      // retained for this account. No decryption or transport on logout.
+      const legacy=readLegacy(uid);writeQueue(uid,legacy.filter(op=>op.kind!=='domain.change'));
+      for(const op of readSpool(uid))if(op.kind==='domain.change')localStorage.removeItem(opKey(uid,op.id));
+      if(globalThis.indexedDB){const rows=await importQueue(uid,[]);for(const op of rows)if(op.kind==='domain.change')await settleQueue(uid,op.id,'remove');}
+      if(mirrorOwner===uid){mirror=[];mirrorOwner=null;}
+    };
+    const locks=queueLocks();if(locks)await locks.request(transportLock(uid),work);else await work();publish({});
+  },
+  pendingDomain(domain:ProtectedDomain){return readQueue(currentUserId()).filter((op):op is Extract<OutboxOp,{kind:'domain.change'}>=>op.kind==='domain.change'&&op.domain===domain);},
   pendingKnowledge(): OutboxOp[] { return readQueue(currentUserId()).filter(op=>op.kind==='knowledge.edit'||op.kind==='knowledge.delete'); },
   pendingCalendar(): OutboxOp[] { return readQueue(currentUserId()).filter(op => op.kind === 'calendar.create' || op.kind === 'calendar.change'); },
   pendingSchedules(): Extract<OutboxOp,{kind:'schedule.change'}>[] {return readQueue(currentUserId()).filter((op):op is Extract<OutboxOp,{kind:'schedule.change'}>=>op.kind==='schedule.change');},
@@ -556,7 +614,7 @@ export const outbox = {
         });
         // Never log personal payloads or discard a permanently rejected write.
         window.clearTimeout(retryTimer);
-        if (result.stoppedOn && !offline && !readQueue(uid).some(q => q.blocked)) {
+        if (result.stoppedOn && !offline && readQueue(uid).some(q => !q.blocked)) {
           // Back off while the server is unhappy; "online" retries at once.
           retryTimer = window.setTimeout(() => void outbox.flush(), retryDelay);
           retryDelay = Math.min(retryDelay * 2, 5 * 60_000);
@@ -588,7 +646,7 @@ export const outbox = {
 };
 
 async function resolveBlocked(id:string,action:'remove'|'retry'):Promise<boolean>{
-  const uid=currentUserId();if(!uid||!owned(uid)||running)return false;
+  const uid=currentUserId();if(!uid||!owned(uid))return false;
   const locks=queueLocks();
   try{
     const work=async()=>{
@@ -597,7 +655,13 @@ async function resolveBlocked(id:string,action:'remove'|'retry'):Promise<boolean
       else if(localStorage.getItem(migrationMarker(uid)))return false;
       const op=readQueueStrict(uid).find(q=>q.id===id&&q.blocked);if(!op||!owned(uid))return false;
       if(op.kind==='calendar.create'&&action==='remove'){await releaseDraftAlarm(uid,op.body.id,true);if(!owned(uid))return false;}
-      if(useDb){const saved=await settleQueue(uid,id,action);if(!owned(uid))return false;mirrorOwner=uid;mirror=saved;signalQueueChange(uid);}
+      if(useDb){let saved=await settleQueue(uid,id,action);
+        if(action==='remove'&&op.kind==='domain.change'){
+          // Later same-record changes depend on this immutable receipt. Never
+          // replay a chain whose parent the user deliberately discarded.
+          for(const dependent of saved.filter(q=>q.kind==='domain.change'&&q.domain===op.domain&&q.entityId===op.entityId))saved=await settleQueue(uid,dependent.id,'remove');
+        }
+        if(!owned(uid))return false;mirrorOwner=uid;mirror=saved;signalQueueChange(uid);}
       else if(action==='remove')settleRuntime(uid,op,false);
       else {const key=opKey(uid,id);if(localStorage.getItem(key)!==null)localStorage.setItem(key,JSON.stringify({...op,blocked:false}));else if(!writeQueue(uid,readLegacy(uid).map(q=>q.id===id?{...q,blocked:false}:q)))return false;}
       if(op.kind==='calendar.create'&&action==='remove')finishDraftAlarm(uid,op.body.id);

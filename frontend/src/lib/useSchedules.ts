@@ -1,4 +1,6 @@
-import {readSnapshotFirst, onOfflineResume} from './offlineStore';
+import {offlineOwner} from './offlineStore';
+import {useDomainRows,projectDomain,type PendingDomain} from './domainOffline';
+import {apiForOwner} from './ownerApi';
 /**
  * The schedules data layer (Roadmap Phase 5).
  *
@@ -259,7 +261,7 @@ function message(error: unknown, fallback: string): string {
 export interface SchedulesState {
   savedAt?: string | null;
   items: ScheduleRow[];
-  pending?: Extract<OutboxOp,{kind:'schedule.change'}>[];
+  pending?: PendingDomain[];
   loading: boolean;
   error: string | null;
   configured: boolean;
@@ -271,90 +273,52 @@ export interface SchedulesState {
   runs: (id: string) => Promise<ScheduleRunRow[]>;
 }
 
-export function useSchedules(enabled: boolean): SchedulesState {
-  const configured = isApiConfigured;
-  const active = configured && enabled;
-  const [items, setItems] = useState<ScheduleRow[]>([]);
-  const [pending,setPending]=useState(()=>outbox.pendingSchedules());
-  const [savedAt,setSavedAt] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(active);
-  const [error, setError] = useState<string | null>(null);
+/** Local preview only; backend checks the actual first occurrence against
+ * the original queued timestamp before allowing cloud execution. */
+export function pendingNextRun(input:ScheduleInput,now=new Date()):string|null{
+ if(!input.enabled)return null;
+ if(input.recurrence==='once')return input.run_at??null;
+ if(!input.time_of_day||!['weekly','daily'].includes(input.recurrence))return null;
+ try{
+  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:input.timezone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now).map(p=>[p.type,p.value]));
+  const base=Date.parse(parts.year+'-'+parts.month+'-'+parts.day+'T00:00:00Z');
+  for(let i=0;i<=7;i++){const day=new Date(base+i*86400000);if(input.recurrence==='weekly'&&!input.days?.includes(day.getUTCDay()))continue;
+   const at=zonedInstant(day.toISOString().slice(0,10),input.time_of_day.slice(0,5),input.timezone);
+   if(at&&at>now)return at.toISOString();
+  }
+ }catch{/* backend validates zone */}
+ return null;
+}
 
-  const load = useCallback(async () => {
-    if (!active) return;
-    setError(null);
-    try {
-      setItems(await readSnapshotFirst("schedules", () => api.schedules.list(), ({value,savedAt}) => { setItems(value);setSavedAt(savedAt);setLoading(false); }));
-      setSavedAt(null);
-    } catch (caught) {
-      setError(message(caught, 'Could not load your schedules.'));
-    } finally {
-      setLoading(false);
-    }
-  }, [active]);
-
-  useEffect(() => {
-    if (!active) {
-      setLoading(false);
-      return;
-    }
-    void load();
-    // A run just happened (its notification arrived), or the app came back to
-    // the foreground: statuses may have moved on.
-    const refresh = () => void load();
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') void load();
-    };
-    const stopResume = onOfflineResume(refresh);
-    window.addEventListener('mypro:schedules-updated', refresh);
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      stopResume();
-      window.removeEventListener('mypro:schedules-updated', refresh);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [active, load]);
-
-  useEffect(()=>{const off=outbox.subscribe(()=>setPending(outbox.pendingSchedules()));const applied=outbox.onApplied(op=>{if(op.kind==='schedule.change')void load();});return()=>{off();applied();};},[load]);
-
-  const run = async (work: () => Promise<unknown>, fallback: string) => {
-    setError(null);
-    try {
-      await work();
-      // A reminder created/edited/removed must reach the phone's clock now,
-      // not on its next launch — or a reminder set for ten minutes from now,
-      // with the app then closed, never fires.
-      requestShellRearm();
-      await load();
-    } catch (caught) {
-      setError(message(caught, fallback));
-      throw caught;
-    }
-  };
-
-  const queue=(action:'create'|'edit'|'delete',input?:ScheduleInput,id?:string)=>{
-    const before=id?items.find(s=>s.id===id):undefined;
-    const valid=(r:Pick<ScheduleRow,'action_type'|'channel'>)=>['notify','chat_message'].includes(r.action_type)&&['push','in_app'].includes(r.channel);
-    if(input&&!valid(input)||before&&!valid(before))throw new Error('This schedule requires a connection.');
-    if(action!=='create'&&!before?.revision)throw new Error('Refresh this schedule online first.');
-    const scheduleId=id??input?.request_id??uuid();
-    if(outbox.pendingSchedules().some(op=>op.scheduleId===scheduleId))throw new Error('This schedule already has a change waiting for sync.');
-    if(!outbox.push({kind:'schedule.change',scheduleId,action,expected:before?.revision,input,name:input?.name??before?.name??'Schedule'}))
-      throw new Error('Could not store this change on your device.');
-  };
-  const ensureNoPending=(id:string)=>{if(outbox.pendingSchedules().some(op=>op.scheduleId===id))throw new Error('This schedule already has a change waiting for sync.');};
-  return {
-    savedAt,
-    items,
-    pending,
-    loading,
-    error,
-    configured,
-    reload: load,
-    create: async(input) => {if(navigator.onLine===false){queue('create',input);return;}return run(() => api.schedules.create(input), 'Could not create that schedule.');},
-    update: async(id,input) => {ensureNoPending(id);if(navigator.onLine===false){queue('edit',input,id);return;}return run(() => api.schedules.update(id,input), 'Could not update that schedule.');},
-    setEnabled: async(row,next) => {ensureNoPending(row.id);const input={...rowToInput(row),enabled:next};if(navigator.onLine===false){queue('edit',input,row.id);return;}return run(()=>api.schedules.update(row.id,input),'Could not change that schedule.');},
-    remove: async(id) => {ensureNoPending(id);if(navigator.onLine===false){queue('delete',undefined,id);return;}return run(() => api.schedules.remove(id), 'Could not delete that schedule.');},
-    runs: async (id) => (await api.schedules.runs(id)) as ScheduleRunRow[],
-  };
+function projectSchedule(input:ScheduleInput,entity:string,before?:ScheduleRow):ScheduleRow{
+ return {...before,id:entity,revision:before?.revision??entity,name:input.name,action_type:input.action_type,action_payload:input.action_payload,
+  description:input.description,channel:input.channel,recurrence:input.recurrence,timezone:input.timezone,enabled:input.enabled,requires_confirmation:input.requires_confirmation,
+  run_at:input.run_at??null,time_of_day:input.time_of_day??null,day_of_month:input.day_of_month??null,cron_expr:input.cron_expr??null,
+  next_run_at:input.enabled?(pendingNextRun(input)??before?.next_run_at??null):null,last_run_at:before?.last_run_at??null,
+  assistant_schedule_days:input.days?.map(day_of_week=>({day_of_week}))};
+}
+export function useSchedules(enabled:boolean):SchedulesState{
+ const configured=isApiConfigured,active=configured&&enabled;
+ const state=useDomainRows<ScheduleRow>('schedules',()=>{const owner=offlineOwner();return owner?apiForOwner(owner).schedules.list():api.schedules.list();},active);
+ useEffect(()=>{if(!active)return;window.addEventListener('mypro:schedules-updated',state.reload);return()=>window.removeEventListener('mypro:schedules-updated',state.reload);},[active,state.reload]);
+ const [legacy,setLegacy]=useState(()=>outbox.pendingSchedules());
+ useEffect(()=>outbox.subscribe(()=>setLegacy(outbox.pendingSchedules())),[]);
+ const prior:PendingDomain[]=legacy.map(op=>({id:op.id,entityId:op.scheduleId,blocked:op.blocked,change:{action:op.action,payload:op.input??{},projection:op.action==='delete'||!op.input?null:projectSchedule(op.input as ScheduleInput,op.scheduleId,state.rows.find(r=>r.id===op.scheduleId))}}));
+ const items=projectDomain(state.rows,prior);
+ const run=async(action:'create'|'edit'|'delete',input?:ScheduleInput,id?:string)=>{
+  if(!offlineOwner()){
+   if(action==='create')await api.schedules.create(input!);
+   else if(action==='edit')await api.schedules.update(id!,input!);
+   else await api.schedules.remove(id!);
+   requestShellRearm();await state.reload();return;
+  }
+  const entity=id??input?.request_id??uuid(),before=id?state.rows.find(r=>r.id===id):undefined;
+  if(action!=='create'&&!before?.revision)throw new Error('Refresh this schedule once while connected.');
+  if(id&&legacy.some(op=>op.scheduleId===id))throw new Error('This older saved change needs to sync first.');
+  const projection=action==='delete'?null:projectSchedule(input!,entity,before);
+  await state.change(entity,{action,payload:input??{},expected:action==='create'?undefined:before?.revision,projection});
+ };
+ return {items,pending:[...prior,...state.pending],loading:state.loading,error:state.error,configured,reload:state.reload,
+  create:input=>run('create',input),update:(id,input)=>run('edit',input,id),setEnabled:(row,next)=>run('edit',{...rowToInput(row),enabled:next},row.id),remove:id=>run('delete',undefined,id),
+  runs:async id=>(await api.schedules.runs(id)) as ScheduleRunRow[]};
 }

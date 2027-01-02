@@ -42,9 +42,11 @@ import {
   paiseDecimal,
   parsePaise,
 } from "@mypro/shared";
-import { api, ApiError } from "../../lib/api";
+import { api } from "../../lib/api";
 import {offlineOwner} from "../../lib/offlineStore";
-import {ledgerVaultExists,openLedgerVault,matchesLedgerDraft,ledgerApiForOwner,type LedgerVault,type VaultData} from "../../lib/ledgerVault";
+import {ledgerApiForOwner} from "../../lib/ledgerVault";
+import {useDomainRows} from "../../lib/domainOffline";
+import {PendingDot} from "../ui/OfflineIndicator";
 import { usePreference } from "../../lib/preferences";
 import { useSheetTabs } from "../../lib/useSheetTabs";
 import "./ledger.css";
@@ -191,115 +193,24 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
     [flying, setFlying] = useState<string | null>(null),
     [arriving, setArriving] = useState<string | null>(null),
     [celebrate, setCelebrate] = useState(false);
-  const vault=useRef<LedgerVault|null>(null);
-  const [vaultExists,setVaultExists]=useState(false),[vaultData,setVaultData]=useState<VaultData|null>(null);
-  const [vaultError,setVaultError]=useState(""),[vaultPass,setVaultPass]=useState("");
-  const [vaultWorking,setVaultWorking]=useState(false),[cachedAt,setCachedAt]=useState<string|null>(null);
-  const [confirmedLoaded,setConfirmedLoaded]=useState(false);
-  const lock = useRef(false),
-    request = useRef(0),
-    handledFocus = useRef<number | null>(null),
-    mounted = useRef(true);
-  const reload = useCallback(async (initial = false) => {
-    const token = ++request.current;
-    if (initial) setLoading(true);
-    setError("");
-    try {
-      if(navigator.onLine===false)throw new Error("Offline — showing saved confirmed data when available.");
-      const owner=offlineOwner();
-      const data = owner ? await ledgerApiForOwner(owner).list() : await api.ledger.list();
-      if(owner!==offlineOwner())throw new Error("Account changed");
-      if (token === request.current && mounted.current) {
-        setRows(sortedRows(data));setConfirmedLoaded(true);setCachedAt(null);
-        if(vault.current)try{setVaultData(await vault.current.update(v=>({...v,rows:data,savedAt:new Date().toISOString()})));}catch{setVaultError("Could not refresh private cache.");}
-      }
-      return data;
-    } catch (e) {
-      if (token === request.current && mounted.current) setError(errorText(e));
-      throw e;
-    } finally {
-      if (token === request.current && mounted.current) setLoading(false);
+  const lock = useRef(false), request=useRef(0),handledFocus=useRef<number|null>(null);
+  const domain=useDomainRows<LedgerRow>('ledger',()=>{const owner=offlineOwner();return owner?ledgerApiForOwner(owner).list():api.ledger.list();});
+  const confirmedLoaded=domain.loaded;
+  useEffect(()=>{setRows(sortedRows(domain.rows));setLoading(domain.loading);setError(domain.error??"");},[domain.rows,domain.loading,domain.error]);
+  const reload=useCallback(async()=>{await domain.reload();},[domain.reload]);
+  const writeLedger=async(action:'create'|'edit'|'delete',id:string,body?:LedgerInput)=>{
+    if(!offlineOwner()){
+      if(action==='create')return api.ledger.create({...body!,id});
+      if(action==='edit')return api.ledger.edit(id,body!);
+      return api.ledger.remove(id);
     }
-  }, []);
-  useEffect(()=>{
-    const owner=offlineOwner();
-    if(owner)void ledgerVaultExists(owner).then(exists=>{if(mounted.current&&offlineOwner()===owner)setVaultExists(exists);}).catch(()=>{});
-    return()=>{vault.current?.close();vault.current=null;};
-  },[]);
-  const unlockVault=async()=>{
-    const owner=offlineOwner();if(!owner||vaultWorking)return;
-    setVaultWorking(true);setVaultError("");
-    try{
-      const handle=await openLedgerVault(owner,vaultPass,!vaultExists);
-      if(!mounted.current||offlineOwner()!==owner){handle.close();return;}
-      vault.current=handle;setVaultExists(true);
-      let data=await handle.data();
-      if(confirmedLoaded&&!cachedAt&&!error)data=await handle.update(v=>({...v,rows,savedAt:new Date().toISOString()}));
-      else if(data.rows){setRows(sortedRows(data.rows));setConfirmedLoaded(true);setCachedAt(data.savedAt);setLoading(false);}
-      setVaultData(data);setVaultPass("");
-    }catch{vault.current?.close();vault.current=null;setVaultData(null);setVaultError("Could not unlock private storage. Check your passphrase and device support.");}
-    finally{setVaultWorking(false);}
+    const before=rows.find(r=>r.id===id);
+    if(action!=='create'&&!before)throw new Error("The entry is not available on this device.");
+    if(action==='delete'&&rows.some(r=>r.iou_id===id))throw new Error("Delete or unlink the repayments first.");
+    const projection=action==='delete'?null:{...localRow(body!,id,offlineOwner()!),...(before?{created_at:before.created_at}:{} )};
+    await domain.change(id,{action,payload:body?{...body}:{},expected:action==='create'?undefined:before?.updated_at,projection});
+    return {id};
   };
-  const lockVault=()=>{
-    vault.current?.close();vault.current=null;setVaultData(null);setVaultPass("");
-    if(cachedAt){setRows([]);setConfirmedLoaded(false);setCachedAt(null);}
-  };
-  const saveDraft=async(id:string,body:LedgerInput)=>{
-    const handle=vault.current;if(!handle)throw new Error("Unlock private offline Ledger first.");
-    const data=await handle.update(v=>{
-      const existing=v.drafts.find(d=>d.id===id);
-      if(existing&&JSON.stringify(existing.body)!==JSON.stringify(body))throw new Error("Draft ID already in use");
-      return {...v,drafts:existing?v.drafts:[...v.drafts,{id,body,state:"pending"}]};
-    });
-    setVaultData(data);notify("Draft saved privately — not included in totals");
-  };
-  const syncDrafts=async()=>{
-    const handle=vault.current,owner=offlineOwner();
-    if(!handle||!owner||navigator.onLine===false||vaultWorking||!begin())return;
-    setVaultWorking(true);setVaultError("");
-    try{
-      const remote=ledgerApiForOwner(owner);
-      let data=await handle.data();
-      for(const draft of data.drafts){
-        if(offlineOwner()!==owner)throw new Error("Account changed");
-        const current=await remote.list();
-        const match=current.find(r=>r.id===draft.id);
-        if(match&&matchesLedgerDraft(match,draft)){
-          data=await handle.update(v=>({...v,rows:current,savedAt:new Date().toISOString(),drafts:v.drafts.filter(d=>d.id!==draft.id)}));setVaultData(data);continue;
-        }
-        // Never replay a create with an unknown outcome when the ID is absent:
-        // it might have been committed and deleted on another device.
-        if(match||draft.state!=="pending"){
-          data=await handle.update(v=>({...v,drafts:v.drafts.map(d=>d.id===draft.id?{...d,state:"blocked"}:d)}));setVaultData(data);break;
-        }
-        data=await handle.update(v=>{
-          if(v.drafts.find(d=>d.id===draft.id)?.state!=="pending")throw new Error("Draft already claimed");
-          return {...v,drafts:v.drafts.map(d=>d.id===draft.id?{...d,state:"attempted"}:d)};
-        });setVaultData(data);
-        try{
-          await remote.create({...draft.body,id:draft.id});
-          const confirmed=await remote.list();
-          if(!confirmed.some(r=>matchesLedgerDraft(r,draft)))throw new Error("Unconfirmed write");
-          data=await handle.update(v=>({...v,rows:confirmed,savedAt:new Date().toISOString(),drafts:v.drafts.filter(d=>d.id!==draft.id)}));setVaultData(data);
-        }catch(e){
-          if(e instanceof ApiError&&e.status>=400&&e.status<500&&e.status!==408&&e.status!==429){
-            data=await handle.update(v=>({...v,drafts:v.drafts.map(d=>d.id===draft.id?{...d,state:"blocked"}:d)}));setVaultData(data);
-          }
-          throw e;
-        }
-      }
-      await reload();notify("Confirmed Ledger refreshed; remaining drafts are separate.");
-    }catch{setVaultError("Sync stopped. Drafts are retained; unknown outcomes are checked before any further submission.");}
-    finally{setVaultWorking(false);end();}
-  };
-  useEffect(() => {
-    mounted.current = true;
-    void reload(true).catch(() => {});
-    return () => {
-      mounted.current = false;
-      request.current++;
-    };
-  }, [reload]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(null), notice.undo ? 9000 : 4000);
@@ -361,6 +272,7 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
     setBusy(false);
   };
   const applyCreate = (id: string, body: LedgerInput) => {
+    if(offlineOwner())return;
     request.current++;
     setRows((prev) => sortedRows([...prev.filter((r) => r.id !== id), localRow(body, id, userId)]));
     setArriving(id);
@@ -368,7 +280,7 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
   const undoCreated = (id: string) => async () => {
     if (!begin()) throw new Error("Another entry is being saved.");
     try {
-      await api.ledger.remove(id);
+      await writeLedger("delete",id);
       request.current++;
       setRows((prev) => prev.filter((r) => r.id !== id));
       notify("Undone");
@@ -379,7 +291,7 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
   const undoDeleted = (r: LedgerRow) => async () => {
     if (!begin()) throw new Error("Another entry is being saved.");
     try {
-      await api.ledger.create({ ...toInput(r), id: r.id });
+      await writeLedger("create",r.id,toInput(r));
       applyCreate(r.id, toInput(r));
       notify("Entry restored");
     } finally {
@@ -389,8 +301,7 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
   async function createQuick(id: string, body: LedgerInput) {
     if (!begin()) throw new Error("Another entry is being saved.");
     try {
-      if(navigator.onLine===false){await saveDraft(id,body);setQuick(false);return;}
-      await api.ledger.create({ ...body, id });
+      await writeLedger("create",id,body);
       applyCreate(id, body);
       setQuick(false);
       if (isQuickKind(body.kind)) setLastKind(body.kind);
@@ -410,8 +321,7 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
     try {
       if (amount > remaining) throw new Error("Repayment exceeds the outstanding amount.");
       const body = repaymentPayload(iou, amount, occurred);
-      if(navigator.onLine===false){await saveDraft(requestId,body);setDetailId(null);return;}
-      await api.ledger.create({ ...body, id: requestId });
+      await writeLedger("create",requestId,body);
       if (amount === remaining) {
         setDetailId(null);
         setFlying(iou.id);
@@ -437,7 +347,7 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
   async function removeEntry(r: LedgerRow) {
     if (!begin()) return;
     try {
-      await api.ledger.remove(r.id);
+      await writeLedger("delete",r.id);
       request.current++;
       setRows((prev) => prev.filter((x) => x.id !== r.id));
       setDeleteId(null);
@@ -538,32 +448,9 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
           </span>
         </button>
       </header>
-      <details className="data-banner" style={{display:"block"}}>
-        <summary>Private offline Ledger {vaultData?"· unlocked":vaultExists?"· locked":""}</summary>
-        {!vaultData?<div>
-          <p>Optional encrypted device cache. Your passphrase is not stored; keep it safe. Drafts do not change confirmed totals.</p>
-          <input type="password" aria-label="Offline Ledger passphrase" value={vaultPass} onChange={e=>setVaultPass(e.target.value)} autoComplete="off" placeholder={vaultExists?"Unlock passphrase":"New passphrase (12+ characters)"}/>
-          <button disabled={!vaultPass||vaultWorking} onClick={()=>void unlockVault()}>{vaultExists?"Unlock":"Enable private cache"}</button>
-        </div>:<div>
-          <p>{vaultData.drafts.length} private draft(s) awaiting confirmation.</p>
-          <button disabled={vaultWorking||!vaultData.drafts.length} onClick={()=>void syncDrafts()}>Sync drafts</button>
-          <button disabled={vaultWorking} onClick={lockVault}>Lock cache</button>
-          {vaultData.drafts.map(d=><div key={d.id}>
-            <span>{LEDGER_KINDS[d.body.kind]} · {hidden?"••••":formatPaise(d.body.amount_paise)} · {d.state==="pending"?"Pending":"Review required"}</span>
-            <button disabled={vaultWorking} onClick={async()=>{if(!window.confirm("Discard this unsynced draft? This does not delete a confirmed server entry."))return;try{if(vault.current)setVaultData(await vault.current.update(v=>({...v,drafts:v.drafts.filter(x=>x.id!==d.id)})));}catch{setVaultError("Draft could not be discarded.");}}}>Discard draft</button>
-          </div>)}
-        </div>}
-        {vaultError&&<p role="alert">{vaultError}</p>}
-      </details>
-      {cachedAt&&<div className="data-banner" role="status">Showing confirmed values saved {new Date(cachedAt).toLocaleString()}. Pending drafts are excluded.</div>}
-      {error && (
-        <div className="data-banner data-banner-error" role="alert">
-          {error} <button onClick={() => void reload().catch(() => {})}>Retry</button>
-        </div>
-      )}
       {loading ? (
         page === "dashboard" ? <LedgerLoading /> : <div className="daybook-loading" role="status"><div className="daybook-loading-grid" aria-hidden="true">{Array.from({length:35},(_,i)=><i key={i} style={{"--i":i%7} as React.CSSProperties}/>)}</div><span><CalendarDays size={18}/> Loading your daybook…</span></div>
-      ) : !confirmedLoaded ? <div className="data-banner">Ledger balances unavailable. Reconnect or unlock a previously saved private cache.</div> : (
+      ) : !confirmedLoaded ? <p className="page-meta">Connect once to load your Ledger.</p> : (
         <>
           {page === "dashboard" && (
             <div className="pocket-dashboard">
@@ -729,7 +616,7 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
         />
       )}
       {member && !isIou(member) && <PocketDialog title="Entry details" onClose={()=>setDetailId(null)}>
-        <div className="daybook-receipt"><span>{LEDGER_KINDS[member.kind]}</span><strong><Amount value={member.amount_paise} hidden={hidden}/></strong><span>{ledgerTitle(member)}</span></div>
+        <div className="daybook-receipt"><span>{LEDGER_KINDS[member.kind]}</span><strong><Amount value={member.amount_paise} hidden={hidden}/></strong><span>{ledgerTitle(member)}<PendingDot domain="ledger" id={member.id}/></span></div>
         <div className="daybook-receipt-info">{[["Category",ledgerCategory(member)],["Date & time",dayLabel(ledgerDay(member.occurred_at))+" · "+istLocal(member.occurred_at).slice(11)],["Status",confirmed(member)?"Confirmed":"Needs review"],["Note",member.note||"None"]].map(([label,value])=><div key={label}><span>{label}</span><b>{value}</b></div>)}</div>
         {member.kind==="transfer"&&<p className="ledger-sheet-help">Excluded from income, spending and net.</p>}
         {member.kind==="expense"&&transferHint(ledgerTitle(member))&&<p className="ledger-sheet-help">This looks like a wallet top-up. If it moved money between your own accounts, edit the entry and select Transfer to exclude it from spending.</p>}
@@ -768,6 +655,7 @@ export function LedgerView({ focus }: { focus?: LedgerFocus } = {}) {
           rows={rows}
           onClose={() => setSheet(null)}
           onSaved={advancedSaved}
+          write={writeLedger}
         />
       )}
     </div>
@@ -1249,7 +1137,7 @@ function IouTicket({
           <span className="pocket-ticket-top">
             <span className="pocket-avatar">{initials || "?"}</span>
             <span className="pocket-ticket-person">
-              <strong>{r.person}</strong>
+              <strong>{r.person}<PendingDot domain="ledger" id={r.id}/></strong>
               <small className={overdue ? "late" : ""}>{relativeDue(r.due_on, today)}</small>
             </span>
             <ChevronRight size={17} />
@@ -1406,13 +1294,14 @@ function EntrySheet({
   rows,
   hidden,
   onClose,
-  onSaved,
+  onSaved,write,
 }: {
   state: SheetState;
   rows: LedgerRow[];
   hidden: boolean;
   onClose: () => void;
   onSaved: () => Promise<void>;
+  write:(action:"create"|"edit"|"delete",id:string,body?:LedgerInput)=>Promise<unknown>;
 }) {
   const edit = state.edit,
     iou = state.iou;
@@ -1497,8 +1386,7 @@ function EntrySheet({
         reference_id: reference.trim() || null,
         status,
       };
-      if (edit) await api.ledger.edit(id, body);
-      else await api.ledger.create({ ...body, id });
+      await write(edit?"edit":"create",id,body);
       await onSaved();
     } catch (e) {
       setError(errorText(e));
@@ -1513,7 +1401,7 @@ function EntrySheet({
     setBusy(true);
     setError("");
     try {
-      await api.ledger.remove(id);
+      await write("delete",id);
       await onSaved();
     } catch (e) {
       setError(errorText(e));

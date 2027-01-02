@@ -243,3 +243,6 @@ Only after offline foundation is stable and Phase 6 is either accepted or explic
 - Phase 4: offline habit metadata; safe non-email schedule create/edit/pause/delete; incremental reader annotation/bookmark persistence and pending overlays; existing offline podcast tested with a 115 MB synthetic clip; private, optional passphrase-encrypted Health cache and episode/continuation drafts, no AI access, no new Health backup. Ledger remains opt-in encrypted.
 - Phase 5: explicit one-time local calendar draft alarms only on supported updated Android bridge; native cancellation/readback before cloud ownership transfer. Near-due/elapsed ambiguity fails closed. Existing confirmed server alarm ownership unchanged.
 - Automated results and exact limits: see progress report. Real APK/phone, production reconciliation, complete cross-device legacy note conflicts, and broader unsafe unsupported edits remain outside verified scope. No phase 6, production SQL, or merge to main.
+
+### 2027-01-02: offline reliability repair
+See [Offline reliability repair](docs/OFFLINE_RELIABILITY_FIX.md). It supersedes the earlier opt-in passphrase cache and read-only assumptions for normal Health, Ledger and Scheduler forms. Migration 0051 is required before deploying the new client and API; real Android verification remains a release gate.

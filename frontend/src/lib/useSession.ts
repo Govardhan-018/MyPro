@@ -10,6 +10,8 @@ import {
 import { isApiConfigured } from './env';
 import { setOfflineOwner, offlineOwner } from './offlineStore';
 import { outbox } from './outbox';
+import {clearProtected,prewarmProtected} from './protectedOffline';
+import {apiForOwner} from './ownerApi';
 
 const SESSION_KEY = 'mypro.session';
 
@@ -56,12 +58,14 @@ export function useSession(): SessionState {
     let revision=0;
     const apply=async(next:AuthSession|null)=>{
       const version=++revision,uid=next?.user.id??null;
-      const changed=offlineOwner()!==uid;
+      const previous=offlineOwner(),changed=previous!==uid;
       setOfflineOwner(uid);
+      if(previous&&changed){void clearProtected(previous).then(()=>outbox.clearProtectedQueue(previous)).catch(()=>undefined);}
       if(changed){setSession(null);setLoading(!!next);}
       if(changed||version===1)await outbox.hydrate().catch(()=>undefined);
       if(!active||version!==revision||offlineOwner()!==uid)return;
       setSession(next);setLoading(false);if(next)setExpired(false);
+      if(uid&&(changed||version===1))void prewarmProtected(uid,apiForOwner(uid)).catch(()=>undefined);
     };
 
     getSession()
@@ -96,7 +100,6 @@ export function useSession(): SessionState {
       } catch {
         next = null;
       }
-      setOfflineOwner(null);
       void adoptSession(next);
     };
     document.addEventListener('visibilitychange', resume);

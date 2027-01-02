@@ -2,6 +2,7 @@ import { defineConfig, type HtmlTagDescriptor, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import fs from "node:fs";
+import {createHash} from "node:crypto";
 import path from "node:path";
 
 // .figma stays at the repo root (platform-managed); the app lives in frontend/.
@@ -88,6 +89,11 @@ function offlineAssetManifest(): Plugin {
     generateBundle(_options, bundle) {
       const files = Object.keys(bundle).filter((file) => file.startsWith("assets/")).sort();
       this.emitFile({ type: "asset", fileName: "asset-manifest.json", source: JSON.stringify(files) });
+      // Hashed asset names change every deploy. Changing the worker itself
+      // triggers install and atomic precaching even when its source is unchanged.
+      const fingerprint=createHash("sha256").update(JSON.stringify(files)).digest("hex");
+      this.emitFile({type:"asset",fileName:"sw.js",source:fs.readFileSync(path.resolve(__dirname,"public/sw.js"),"utf8")+"\n// build "+fingerprint+"\n"});
+
     },
   };
 }

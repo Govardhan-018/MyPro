@@ -1,3 +1,4 @@
+import {PendingDot} from "../ui/OfflineIndicator";
 /**
  * A habit as a full-width bar you swipe either way to toggle *today*.
  *
@@ -84,7 +85,7 @@ export function HabitSwipeBar({
               <Icon size={20} strokeWidth={2} />
             </span>
             <span className="hb-text">
-              <span className="hb-title">{habit.title}</span>
+              <span className="hb-title">{habit.title}<PendingDot domain="habits" id={habit.id}/></span>
               <span className="hb-meta">
                 <span className="hb-pill">{frequencyLabel(habit)}</span>
                 <span className={`hb-streak ${summary.current ? "live" : ""}`}>

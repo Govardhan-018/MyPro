@@ -138,6 +138,14 @@ export class HealthService {
     if (res.error) rpcError(res.error);
     return res.data as string;
   }
+  async offlineChange(user:AuthUser,id:string,body:unknown) {
+    const v=parse(z.object({operation:uuid,action:z.enum(['create','continue','edit','episode','recover','reopen','delete_episode','delete_update','restore_episode','restore_update']),expected:z.string().optional(),previous:uuid.optional(),update:uuid.optional(),payload:z.unknown()}).strict(),body);
+    const schema={create:createRecord,continue:followup,edit:editUpdate,episode:episodeEdit,recover:recovery,reopen,delete_episode:z.object({}).strict(),restore_episode:z.object({}).strict(),delete_update:z.object({update_id:uuid}).strict(),restore_update:z.object({update_id:uuid}).strict()}[v.action];
+    const parsed=schema.safeParse(v.payload??{});if(!parsed.success)throw new BadRequestException('Invalid Health change');
+    const result=await this.supabase.forUser(user.token).rpc('offline_health_write',{p_operation:v.operation,p_action:v.action,p_id:parse(uuid,id),p_payload:parsed.data,p_expected:v.expected??null,p_previous:v.previous??null,p_update:v.update??null});
+    if(result.error)rpcError(result.error);
+    return {id:result.data as string};
+  }
   async create(user: AuthUser, body: unknown) {
     const fields = parse(createRecord, body);
     return this.get(user, await this.mutate(user, 'create', null, fields));
@@ -243,6 +251,7 @@ export class HealthRecordsController {
     return this.health.update(u, id, b);
   }
 
+  @Post(':id/offline-change') offlineChange(@CurrentUser() u:AuthUser,@Param('id') id:string,@Body() b:unknown){return this.health.offlineChange(u,id,b);}
   @Post(':id/updates') continue(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: unknown) {
     return this.health.continue(u, id, b);
   }

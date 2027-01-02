@@ -396,6 +396,7 @@ export function createApi(
 
     ledger: {
       list: () => get<LedgerRow[]>('/ledger'),
+      offlineChange:(id:string,body:Record<string,unknown>)=>post<{id:string}>(`/ledger/${id}/offline-change`,body),
       reminderAction: (id:string,action:'done'|'snooze') => post<{status:'settled'|'snoozed'|'obsolete';repayment_id?:string}>(`/ledger/reminders/${id}/action`,{action}),
       create: (body: LedgerInput & {id:string}) => post<{id:string}>('/ledger', body),
       edit: (id:string, body:LedgerInput) => patch<{id:string}>(`/ledger/${id}`,body),
@@ -403,6 +404,7 @@ export function createApi(
     },
     health: {
       records: () => get<HealthRecordRow[]>('/health/records'),
+      offlineChange:(id:string,body:Record<string,unknown>)=>post<{id:string}>(`/health/records/${id}/offline-change`,body),
       trash: () => get<HealthTrashRow[]>('/health/trash'),
       /** Only `name` and `started_on` are required; medications ride along. */
       create: (body: HealthRecordInput | Record<string, unknown>) =>
@@ -517,8 +519,8 @@ export function createApi(
       update: (id: string, body: Record<string, unknown>) =>
         patch<ScheduleRow>(`/schedules/${id}`, body),
       remove: (id: string) => del(`/schedules/${id}`),
-      offlineChange: (id:string,body:{operation:string;action:'create'|'edit'|'delete';expected?:string;input?:Record<string,unknown>})=>
-        post<ScheduleRow|{id:string;deleted:true}>(`/schedules/${id}/offline-change`,body),
+      offlineChange: (id:string,body:{operation:string;action:'create'|'edit'|'delete';expected?:string;previous?:string;queued_at?:string;legacy_queued_at?:string;input?:Record<string,unknown>})=>
+        post<ScheduleRow|{id:string;deleted?:true}>(`/schedules/${id}/offline-change`,body),
       runs: (id: string) => get<Record<string, unknown>[]>(`/schedules/${id}/runs`),
       /**
        * Flattened firing times for the next `hours` (Phase 11.2). The phone

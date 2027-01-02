@@ -256,17 +256,6 @@ export function HabitsView({
           Habits need the backend configured — set VITE_API_URL.
         </div>
       )}
-      {habits.pending > 0 && <div className="data-banner" role="status">{habits.pending} habit change(s) saved on this device, awaiting confirmation.</div>}
-      {habits.needsReview > 0 && <div className="data-banner data-banner-error" role="alert">A habit change was refused and is retained for review. Past dates stay locked.</div>}
-      {habits.savedAt && <div className="data-banner" role="status">Showing saved habits. Today’s completion can be saved locally; habit edits require a connection.</div>}
-      {habits.error && (
-        <div className="data-banner data-banner-error habits-banner" role="alert">
-          <span>{habits.error}</span>
-          <button type="button" onClick={habits.clearError} aria-label="Dismiss">
-            ×
-          </button>
-        </div>
-      )}
       {notice && (
         <DoneNote
           notice={notice}
