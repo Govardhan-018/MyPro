@@ -105,6 +105,9 @@ jobs:
           printf '%s' "$GOOGLE_SERVICES_JSON_CONTENT" > google-services.json
           echo "GOOGLE_SERVICES_JSON=./google-services.json" >> "$GITHUB_ENV"
 
+      - name: Verify local AI prebuild configuration
+        run: node --test android/plugins/withLocalAi.test.cjs
+
       - name: Generate native Android project
         working-directory: android
         run: npx expo prebuild --platform android --no-install

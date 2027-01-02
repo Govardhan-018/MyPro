@@ -1,6 +1,10 @@
 // Native model runtime is isolated from the WebView and never bundled with weights.
-const {withAndroidManifest,withMainApplication,withAppBuildGradle,withDangerousMod}=require('expo/config-plugins');
+const {withAndroidManifest,withMainApplication,withAppBuildGradle,withProjectBuildGradle,withGradleProperties,withDangerousMod}=require('expo/config-plugins');
 const fs=require('node:fs'),path=require('node:path');
+// LiteRT-LM 0.16.0 resolves Kotlin 2.2.21. Pin a compatible toolchain rather
+// than downgrading its runtime stdlib or suppressing metadata errors.
+// AGP 8.10 uses a D8/R8 that supports Kotlin 2.2 and needs Gradle 8.11.1.
+const KOTLIN='2.2.21',AGP='8.10.1',GRADLE='8.11.1';
 module.exports=function(config){
   config=withAndroidManifest(config,c=>{
     const m=c.modResults.manifest;
@@ -19,14 +23,38 @@ module.exports=function(config){
       c.modResults.contents=c.modResults.contents.replace(marker,marker+'\n            packages.add('+c.android.package+'.localai.LocalAiPackage())');
     }return c;
   });
+  config=withGradleProperties(config,c=>{
+    const key='android.kotlinVersion';
+    c.modResults=c.modResults.filter(p=>p.type!=='property'||p.key!==key);
+    c.modResults.push({type:'property',key,value:KOTLIN});
+    return c;
+  });
+  config=withProjectBuildGradle(config,c=>{
+    if(c.modResults.language!=='groovy')throw Error('Local AI: expected Expo Groovy root build.gradle');
+    for(const [coordinate,version] of [['com.android.tools.build:gradle',AGP],['org.jetbrains.kotlin:kotlin-gradle-plugin',KOTLIN]]){
+      // Expo 52 normally gets these versions transitively from the RN Gradle
+      // plugin. Pin the root classpath explicitly so all application and
+      // Expo-library Kotlin compilation uses the same compiler.
+      const pattern=new RegExp(String.raw`classpath\(\s*['"]${coordinate.replaceAll('.','\\.')}(?::[^'"]+)?['"]\s*\)`,'g');
+      const before=c.modResults.contents;
+      if(!pattern.test(before))throw Error('Local AI: root Gradle classpath missing '+coordinate);
+      c.modResults.contents=before.replace(pattern,"classpath('"+coordinate+":"+version+"')");
+    }
+    return c;
+  });
   config=withAppBuildGradle(config,c=>{
-    // Runtime-only: Expo 52 Kotlin must not compile against newer LiteRT Kotlin metadata.
+    // Runtime-only because the Java bridge accesses LiteRT via reflection.
     if(!c.modResults.contents.includes('litertlm-android:0.16.0')){
       if(!c.modResults.contents.includes('dependencies {'))throw Error('Local AI: Gradle template changed');
       c.modResults.contents=c.modResults.contents.replace('dependencies {',"dependencies {\n    runtimeOnly 'com.google.ai.edge.litertlm:litertlm-android:0.16.0'");
     }return c;
   });
   return withDangerousMod(config,['android',async c=>{
+    const wrapper=path.join(c.modRequest.platformProjectRoot,'gradle/wrapper/gradle-wrapper.properties');
+    const properties=fs.readFileSync(wrapper,'utf8');
+    const pattern=/^distributionUrl=.*\/gradle-[^/\r\n]+-(all|bin)\.zip[ \t]*$/m;
+    if(!pattern.test(properties))throw Error('Local AI: Gradle wrapper template changed');
+    fs.writeFileSync(wrapper,properties.replace(pattern,(_line,kind)=>'distributionUrl=https\\://services.gradle.org/distributions/gradle-'+GRADLE+'-'+kind+'.zip'));
     const name=c.android.package,dest=path.join(c.modRequest.platformProjectRoot,'app/src/main/java',...name.split('.'),'localai');
     fs.mkdirSync(dest,{recursive:true});
     for(const file of fs.readdirSync(path.join(__dirname,'localai')))fs.writeFileSync(path.join(dest,file),fs.readFileSync(path.join(__dirname,'localai',file),'utf8').replaceAll('MYPRO_PACKAGE',name));

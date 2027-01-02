@@ -18,3 +18,6 @@ Owner reports OnePlus 12R ~16 GB RAM and successfully running Gemma-4-E2B-it in 
 - Prior offline release gates still apply: real Android sync lifecycle/notification reconciliation, disposable SQL/browser rerun if needed, live migration state, legacy conflicts, unsupported edits. No universal zero-loss or no-crash claim.
 
 Quality update: Android shell 1.6 uses actual system-role instructions and task-specific grounded prompts, bounded provenance-rich context and a separate revision synthesis task, with cache prompt version 2. See OFFLINE_REVISION_IMPLEMENTATION.md for the validation gate.
+
+### Android build repair
+Production Android job 164934842281 failed in compileReleaseKotlin: LiteRT-LM resolved kotlin-stdlib 2.2.21 (metadata 2.2), while Expo 52's build compiler was Kotlin 1.9. The config plugin now pins Kotlin Gradle plugin 2.2.21, Android Gradle Plugin 8.10.1 and Gradle wrapper 8.11.1 (JDK 17 unchanged). LiteRT remains runtime-only and the Java reflection bridge remains unchanged; no metadata-skip flags or stdlib downgrades. Native prebuild fixture test verifies generated pins, wrapper setting, idempotency and retained runtime/catalog/service; CI runs it before generating Android. A new APK build is required to establish native compile success; physical inference remains unverified.
