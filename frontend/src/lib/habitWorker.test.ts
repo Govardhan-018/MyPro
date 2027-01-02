@@ -11,12 +11,21 @@ function worker(client?:{url:string;focus:()=>Promise<void>;postMessage:(v:unkno
   return {listeners,showNotification,openWindow,fetch};
 }
 describe('habit push worker',()=>{
-  it('uses system notification with monochrome badge and exactly two actions',async()=>{
+  it('uses category artwork and exactly two actions',async()=>{
     const {listeners,showNotification}=worker();
     let pending:Promise<unknown>|undefined;
     listeners.push({data:{json:()=>({kind:'habit_nudge',id:'job',habit_id:id,date:'2026-12-27',title:'Read',body:'3 days streak',deeplink:'/habits?habit='+id})},waitUntil:(p:Promise<unknown>)=>{pending=p;}});
     await pending;
-    expect(showNotification).toHaveBeenCalledWith('Read',expect.objectContaining({badge:'/notification-badge.png',actions:[{action:'done',title:'Mark done'},{action:'snooze',title:'Snooze 10 min'}],data:expect.objectContaining({habit_id:id,date:'2026-12-27'})}));
+    expect(showNotification).toHaveBeenCalledWith('Read',expect.objectContaining({badge:expect.stringMatching(/^data:image\/png;base64,/),actions:[{action:'done',title:'Mark done'},{action:'snooze',title:'Snooze 10 min'}],data:expect.objectContaining({habit_id:id,date:'2026-12-27'})}));
+  });
+  it('preserves the action buttons and ID when native artwork is rejected',async()=>{
+    const {listeners,showNotification}=worker();
+    showNotification.mockRejectedValueOnce(new Error('Artwork unsupported'));
+    let pending:Promise<unknown>|undefined;
+    listeners.push({data:{json:()=>({kind:'habit_nudge',id:'job',habit_id:id,date:'2026-12-27',title:'Read'})},waitUntil:(p:Promise<unknown>)=>{pending=p;}});
+    await pending;
+    expect(showNotification).toHaveBeenCalledTimes(2);
+    expect(showNotification).toHaveBeenLastCalledWith('Read',expect.objectContaining({badge:'/notification-badge.png',tag:'mypro-job',actions:[{action:'done',title:'Mark done'},{action:'snooze',title:'Snooze 10 min'}]}));
   });
   it.each(['done','snooze'])('uses signed action without opening a window: %s',async(action)=>{
     const {listeners,openWindow,fetch}=worker();let pending:Promise<unknown>|undefined;

@@ -23,6 +23,7 @@ import { createApi } from '@mypro/shared';
 import { client } from './client';
 import { isApiConfigured } from './env';
 import { readReaderCache, writeReaderCache, overlayKnowledgeAnnotations } from './readerCache';
+import { importQueue, settleQueue } from './outboxDb';
 import { applyCalendarReceipt, offlineOwner, putSnapshot } from './offlineStore';
 
 export type OutboxOp = (
@@ -134,7 +135,7 @@ export async function drain(
   send: (op: OutboxOp) => Promise<unknown>,
   onSent?: (op: OutboxOp, result: unknown) => void,
   preserveRejected = true,
-  settle?: (op: OutboxOp, blocked: boolean) => void,
+  settle?: (op: OutboxOp, blocked: boolean) => void | Promise<void>,
 ): Promise<DrainResult> {
   const result: DrainResult = { sent: 0, dropped: [], stoppedOn: null };
   for (;;) {
@@ -154,14 +155,14 @@ export async function drain(
       if (verdict === 'drop') {
         result.dropped.push({ op, reason: error instanceof Error ? error.message : String(error) });
         if (preserveRejected) {
-          if (settle) settle(op, true); else save(load().map(q => q.id === op.id ? { ...q, blocked: true } : q));
+          if (settle) await settle(op, true); else save(load().map(q => q.id === op.id ? { ...q, blocked: true } : q));
           result.stoppedOn = 'A saved change needs review';
           return result;
         }
       }
     }
     // Remove exactly this op (by id) — not "the first", which may have changed.
-    if (settle) settle(op, false); else save(load().filter((q) => q.id !== op.id));
+    if (settle) await settle(op, false); else save(load().filter((q) => q.id !== op.id));
     if (verdict === 'done') {
       result.sent += 1;
       onSent?.(op, outcome);
@@ -219,7 +220,7 @@ function readLegacy(uid: string): OutboxOp[] {
 /** New ops are independent persistent records. Two tabs cannot overwrite each
  * other's appended ops, and receipt removal never rewrites unrelated ops.
  * The legacy array is drained in place before new ops; no copy or dual drain. */
-function readQueueStrict(uid: string): OutboxOp[] {
+function readSpool(uid: string): OutboxOp[] {
   const legacy = readLegacy(uid);
   const ops = new Map<string,OutboxOp>();
   const prefix = opPrefix(uid);
@@ -234,6 +235,53 @@ function readQueueStrict(uid: string): OutboxOp[] {
   for (const op of legacy) ops.delete(op.id);
   return [...legacy,...[...ops.values()].sort((a,b)=>(a.sequence??0)-(b.sequence??0)||a.id.localeCompare(b.id))];
 }
+// An in-memory view is only a projection. During startup or a power loss the
+// immutable localStorage journal is still authoritative until its IDB commit.
+let mirrorOwner:string|null=null;
+let mirror:OutboxOp[]=[];
+const migrationMarker=(uid:string)=>`mypro.outbox.migrated.${uid}`;
+function signalQueueChange(uid:string){try{localStorage.setItem(`mypro.outbox.changed.${uid}`,uuid());}catch{/* already committed */}}
+const transportLock=(_uid:string)=>'mypro-outbox';
+function queueLocks():LockManager|undefined{return typeof navigator==='undefined'?undefined:navigator.locks;}
+function owned(uid:string){return currentUserId()===uid&&offlineOwner()===uid;}
+function readQueueStrict(uid:string):OutboxOp[]{
+  const spool=readSpool(uid), persisted=mirrorOwner===uid?mirror:[];
+  const ids=new Set(persisted.map(op=>op.id));
+  return [...persisted,...spool.filter(op=>!ids.has(op.id))];
+}
+async function importSpool(uid:string):Promise<void>{
+  if(!owned(uid))throw new Error('Account changed');
+  // Capture the precise journal version. Do not remove newly appended or
+  // changed records after the asynchronous transaction commits.
+  const old=localStorage.getItem(keyFor(uid));
+  const raw=new Map<string,string>();
+  for(const k of Object.keys(localStorage))if(k.startsWith(opPrefix(uid))){
+    const value=localStorage.getItem(k);if(value!==null)raw.set(k,value);
+  }
+  const spool=readSpool(uid);
+  // Mark before the first transaction: a crash immediately after IDB commits
+  // must not allow a subsequent startup to fall back to the partial spool.
+  localStorage.setItem(migrationMarker(uid),'1');
+  const saved=await importQueue(uid,spool);
+  if(!owned(uid))throw new Error('Account changed');
+  mirrorOwner=uid;mirror=saved;
+  if(old!==null&&localStorage.getItem(keyFor(uid))===old)localStorage.removeItem(keyFor(uid));
+  for(const [k,value]of raw)if(localStorage.getItem(k)===value)localStorage.removeItem(k);
+  // Never transport while any migrated journal item is still present.
+  const persisted=new Set(saved.map(op=>op.id));
+  if(readSpool(uid).some(op=>persisted.has(op.id)))throw new Error('Sync journal cleanup incomplete');
+}
+async function refreshDurableQueue():Promise<void>{
+  const uid=currentUserId();if(!uid||!owned(uid))return;
+  const locks=queueLocks();
+  if(!locks||!globalThis.indexedDB){
+    if(localStorage.getItem(migrationMarker(uid)))publish({lastError:'Sync storage unavailable; saved changes retained'});
+    return;
+  }
+  try{await locks.request(transportLock(uid),()=>importSpool(uid));if(owned(uid))publish({});}
+  catch{if(owned(uid))publish({lastError:'Sync storage unavailable; saved changes retained'});}
+}
+
 function settleRuntime(uid: string, op: OutboxOp, blocked: boolean) {
   if (currentUserId() !== uid || offlineOwner() !== uid) throw new Error('Account changed');
   const key = opKey(uid,op.id), raw = localStorage.getItem(key);
@@ -397,6 +445,7 @@ export const outbox = {
       localStorage.setItem(opKey(uid,full.id),JSON.stringify({...full,sequence}));
     } catch { publish({lastError:'Device storage unavailable; change not queued'}); return false; }
     publish({});
+    if(globalThis.indexedDB&&queueLocks())void refreshDurableQueue();
     outbox.flushSoon();
     return true;
   },
@@ -405,26 +454,21 @@ export const outbox = {
   pendingCalendar(): OutboxOp[] { return readQueue(currentUserId()).filter(op => op.kind === 'calendar.create' || op.kind === 'calendar.change'); },
   pendingHabits(): OutboxOp[] { return readQueue(currentUserId()).filter(op => op.kind === 'habit.day'); },
   blocked(): OutboxOp[] { return readQueue(currentUserId()).filter(op => op.blocked); },
-  discardBlocked(id:string):boolean {
+  async discardBlocked(id:string):Promise<boolean>{return resolveBlocked(id,'remove');},
+  async retryBlocked(id:string):Promise<boolean>{return resolveBlocked(id,'retry');},
+  /** Hydrate the durable queue before opening authenticated views. */
+  async hydrate():Promise<void>{
     const uid=currentUserId();
-    if(!uid||offlineOwner()!==uid||running)return false;
-    try{
-      const op=readQueueStrict(uid).find(q=>q.id===id&&q.blocked);
-      if(!op)return false;
-      settleRuntime(uid,op,false);publish({lastError:null});outbox.flushSoon(0);return true;
-    }catch{return false;}
-  },
-  retryBlocked(id: string): boolean {
-    const uid = currentUserId();
-    if (!uid || offlineOwner()!==uid || running) return false;
-    try {
-      const op = readQueueStrict(uid).find(q=>q.id===id && q.blocked);
-      if (!op) return false;
-      const key=opKey(uid,id);
-      if (localStorage.getItem(key)!==null) localStorage.setItem(key,JSON.stringify({...op,blocked:false}));
-      else if (!writeQueue(uid,readLegacy(uid).map(q=>q.id===id?{...q,blocked:false}:q))) return false;
-      publish({lastError:null}); outbox.flushSoon(0); return true;
-    } catch { return false; }
+    if(!uid||!owned(uid)){mirrorOwner=null;mirror=[];return;}
+    mirrorOwner=null;mirror=[];
+    // Read the snapshot without waiting for a long network drain in another
+    // tab. Migration/transport still uses the cross-tab lock.
+    if(globalThis.indexedDB&&queueLocks()){
+      try{
+        const saved=await importQueue(uid,[]);
+        if(owned(uid)){mirrorOwner=uid;mirror=saved;publish({});void refreshDurableQueue();}
+      }catch{if(owned(uid))publish({lastError:'Sync storage unavailable; saved changes retained'});}
+    }else if(localStorage.getItem(migrationMarker(uid)))publish({lastError:'Sync storage unavailable; saved changes retained'});
   },
 
   /** Ops waiting for a given item (so a fresh load does not hide local edits). */
@@ -451,24 +495,31 @@ export const outbox = {
       return running;
     }
     const uid = currentUserId();
-    if (!uid || offlineOwner() !== uid || !isApiConfigured || navigator.onLine === false) return Promise.resolve();
+    if (!uid || offlineOwner() !== uid || !isApiConfigured) return Promise.resolve();
+    if(navigator.onLine===false)return refreshDurableQueue();
     running = (async () => {
       do {
         again = false;
         publish({ syncing: true });
-        const work = () =>
-          drain(
-            () => { if (currentUserId() !== uid || offlineOwner() !== uid) throw new Error('Account changed'); return readQueueStrict(uid); },
-            (ops) => { if (!writeQueue(uid, ops)) throw new Error('Could not persist sync receipt'); },
-            op => sendOp(op, uid),
-            (op, result) => { if (currentUserId() === uid && offlineOwner() === uid) appliedListeners.forEach((l) => l(op, result)); },
+        const locks=queueLocks(), useDb=!!locks&&!!globalThis.indexedDB;
+        const work = async () => {
+          if(!owned(uid))throw new Error('Account changed');
+          if(useDb)await importSpool(uid);
+          else if(localStorage.getItem(migrationMarker(uid)))throw new Error('Sync storage unavailable; saved changes retained');
+          return drain(
+            () => {if(!owned(uid))throw new Error('Account changed');return useDb?mirror:readSpool(uid);},
+            (ops) => {if(!writeQueue(uid,ops))throw new Error('Could not persist sync receipt');},
+            op => sendOp(op,uid),
+            (op,result)=>{if(owned(uid))appliedListeners.forEach(l=>l(op,result));},
             true,
-            (op,blocked)=>settleRuntime(uid,op,blocked),
+            async(op,blocked)=>{
+              if(!owned(uid))throw new Error('Account changed');
+              if(useDb){const saved=await settleQueue(uid,op.id,blocked?'block':'remove');if(!owned(uid))throw new Error('Account changed');mirror=saved;mirrorOwner=uid;signalQueueChange(uid);}
+              else settleRuntime(uid,op,blocked);
+            },
           );
-        const locks = (navigator as Navigator & { locks?: LockManager }).locks;
-        const result = locks
-          ? await locks.request('mypro-outbox', () => work())
-          : await work();
+        };
+        const result=locks?await locks.request(transportLock(uid),work):await work();
         const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
         publish({
           syncing: false,
@@ -510,6 +561,24 @@ export const outbox = {
   },
 };
 
+async function resolveBlocked(id:string,action:'remove'|'retry'):Promise<boolean>{
+  const uid=currentUserId();if(!uid||!owned(uid)||running)return false;
+  const locks=queueLocks();
+  try{
+    const work=async()=>{
+      const useDb=!!locks&&!!globalThis.indexedDB;
+      if(useDb)await importSpool(uid);
+      else if(localStorage.getItem(migrationMarker(uid)))return false;
+      const op=readQueueStrict(uid).find(q=>q.id===id&&q.blocked);if(!op||!owned(uid))return false;
+      if(useDb){const saved=await settleQueue(uid,id,action);if(!owned(uid))return false;mirrorOwner=uid;mirror=saved;signalQueueChange(uid);}
+      else if(action==='remove')settleRuntime(uid,op,false);
+      else {const key=opKey(uid,id);if(localStorage.getItem(key)!==null)localStorage.setItem(key,JSON.stringify({...op,blocked:false}));else if(!writeQueue(uid,readLegacy(uid).map(q=>q.id===id?{...q,blocked:false}:q)))return false;}
+      publish({lastError:null});outbox.flushSoon(0);return true;
+    };
+    return locks?await locks.request(transportLock(uid),work):await work();
+  }catch{return false;}
+}
+
 let started = false;
 
 /**
@@ -533,7 +602,7 @@ export function startOutbox(): void {
   // Another tab changed the queue (or this user's session arrived).
   window.addEventListener('storage', (event) => {
     if (event.key === SESSION_KEY) publish({ lastError:null,lastSyncedAt:null });
-    if (event.key?.startsWith('mypro.outbox.')) publish({});
+    if (event.key?.startsWith('mypro.outbox.')) {publish({});if(!running)void refreshDurableQueue();}
   });
   publish({});
   outbox.flushSoon(2_000);

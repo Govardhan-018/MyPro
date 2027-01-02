@@ -8,7 +8,8 @@ import {
   onSessionExpired,
 } from './supabase';
 import { isApiConfigured } from './env';
-import { setOfflineOwner } from './offlineStore';
+import { setOfflineOwner, offlineOwner } from './offlineStore';
+import { outbox } from './outbox';
 
 const SESSION_KEY = 'mypro.session';
 
@@ -52,13 +53,21 @@ export function useSession(): SessionState {
       return;
     }
     let active = true;
+    let revision=0;
+    const apply=async(next:AuthSession|null)=>{
+      const version=++revision,uid=next?.user.id??null;
+      const changed=offlineOwner()!==uid;
+      setOfflineOwner(uid);
+      if(changed){setSession(null);setLoading(!!next);}
+      if(changed||version===1)await outbox.hydrate().catch(()=>undefined);
+      if(!active||version!==revision||offlineOwner()!==uid)return;
+      setSession(next);setLoading(false);if(next)setExpired(false);
+    };
 
     getSession()
       .then((restored) => {
         if (!active) return;
-        setOfflineOwner(restored?.user.id ?? null);
-        setSession(restored);
-        setLoading(false);
+        if(revision===0)void apply(restored);
         // Validate a restored session immediately: an access token that
         // expired while the app was closed is refreshed now, and a refresh
         // token that died meanwhile ends here rather than on the first screen.
@@ -70,10 +79,7 @@ export function useSession(): SessionState {
 
     const unsubscribe = onAuthChange((next) => {
       if (!active) return;
-      setOfflineOwner(next?.user.id ?? null);
-      setSession(next);
-      if (next) setExpired(false);
-      setLoading(false);
+      void apply(next);
     });
     const unsubscribeExpired = onSessionExpired(() => {
       if (active) setExpired(true);

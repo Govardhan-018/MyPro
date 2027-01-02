@@ -229,3 +229,8 @@ Only after offline foundation is stable and Phase 6 is either accepted or explic
 - Additive 0049 receipt migration required for offline calendar sync; not executed in a database or production.
 - Focused frontend 89/89, shared 125/125, Render full 190 pass/1 skip and last RPC-focused 4/4. Full frontend still blocked by baseline worker badge mismatch plus missing nspell. Render/Android typecheck pass; frontend missing nspell. See [progress report](docs/OFFLINE_PHASES_2_5_PROGRESS.md).
 - Remaining: transactional IndexedDB write migration and full conflict/dependency/retry/retention validation, unfinished offline modules, native draft-local ownership handoff and actual device/cloud/DB gates. No new health backup, main merge or deployment. Next test disposable migration and Android network/restart/notification lifecycle before Phase 6.
+
+### Session — 2027-01-02 — transactional queue and Ledger follow-up
+- Implemented transactional owner-scoped IDB queue migration with synchronous crash-safe journal compatibility, exact receipts, owner-fenced hydration and visible storage failures.
+- Added opt-in encrypted Ledger confirmed snapshot and offline quick-entry/repayment drafts, owner-bound sync and exact readback. No provisional totals, no health backup/cache, no changes to existing server-owned alarm ownership.
+- Full frontend tests: 444 passed, one suite could not load (missing OCR dictionary). Build/typecheck blocked by missing OCR dependencies. No actual browser, Android or disposable Postgres verification. See the follow-up in [progress report](docs/OFFLINE_PHASES_2_5_PROGRESS.md). Remaining gates are not waived; do not merge/deploy or claim completion.

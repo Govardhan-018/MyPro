@@ -20,17 +20,18 @@ export function SyncStatus({ showingSaved, general = false }: { showingSaved?: b
         {outbox.blocked().map(op=><details key={op.id}>
           <summary>{op.kind} · {new Date(op.at).toLocaleString()}</summary>
           <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxHeight:180,overflow:"auto"}}>{JSON.stringify(op,null,2)}</pre>
-          <button type="button" className="sched-link" disabled={status.syncing} onClick={()=>{
-            if(window.confirm("Retry this saved change against the server? Conflicting version checks still apply.")&&!outbox.retryBlocked(op.id)) window.alert("Could not retry yet. Wait for sync to stop and try again.");
+          <button type="button" className="sched-link" disabled={status.syncing} onClick={async()=>{
+            if(window.confirm("Retry this saved change against the server? Conflicting version checks still apply.")&&!(await outbox.retryBlocked(op.id))) window.alert("Could not retry yet. Wait for sync to stop and try again.");
           }}>Retry saved change</button>
-          <button type="button" className="sched-link" disabled={status.syncing} onClick={()=>{
-            if(window.confirm("Discard only this unsynced change? The server record stays as it is. Copy the change above first if you need it.")&&!outbox.discardBlocked(op.id)) window.alert("Could not discard yet. Try again.");
+          <button type="button" className="sched-link" disabled={status.syncing} onClick={async()=>{
+            if(window.confirm("Discard only this unsynced change? The server record stays as it is. Copy the change above first if you need it.")&&!(await outbox.discardBlocked(op.id))) window.alert("Could not discard yet. Try again.");
           }}>Discard unsynced change</button>
         </details>)}
       </div>
     </div>;
   }
   if (status.lastError === 'Device storage unavailable; change not queued') return <div className="data-banner data-banner-error" role="alert">Device storage unavailable. The last change was not queued; keep the app open and free some space.</div>;
+  if (status.lastError?.includes('Sync storage unavailable')) return <div className="data-banner data-banner-error" role="alert">Saved changes are retained, but sync storage could not open. Restart the app before retrying.</div>;
   if (!status.online || showingSaved) {
     return (
       <div className="data-banner sync-status offline" role="status">
