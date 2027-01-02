@@ -80,10 +80,22 @@ self.addEventListener('fetch', (event) => {
   const isFont = url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
   if (!sameOrigin && !isFont) return;
 
-  // App navigations: network first, the last good page when offline.
+  // App navigations: network first, but do not wait indefinitely for a
+  // captive portal or radio with no internet. Keep the current HTTPS origin.
+
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      (async()=>{
+        const hit=await caches.match('/',{ignoreVary:true});
+        if(!hit)return fetch(request);
+        const controller=new AbortController();
+        const timeout=setTimeout(()=>controller.abort(),3500);
+        try{
+          const response=await fetch(request,{signal:controller.signal});
+          return response.ok?response:hit;
+        }catch{return hit;}
+        finally{clearTimeout(timeout);}
+      })()
         .then((response) => {
           if(!response.ok) return caches.match('/',{ignoreVary:true}).then(hit=>hit||response);
           // Install/update owns the atomic shell+manifest. A network navigation

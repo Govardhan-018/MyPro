@@ -1330,3 +1330,7 @@ using cached marks/pages, previous matching section outputs and word caps.
 Durable outbox upload to immutable owner-scoped history (0052), exact receipt,
 independent cloud version. [Details and gates](OFFLINE_REVISION_IMPLEMENTATION.md).
 APK and migration execution remain pending; implementation candidate only.
+
+**2 January 2027 follow-up:** see [offline AI and storage implementation review](OFFLINE_AI_STORAGE_2027_01_02.md) for new changes, tested browser/SQL cases, and explicit remaining release gates.
+
+- Expanded Android model catalog and verification: [LOCAL_AI_CATALOG_2027_01_02.md](LOCAL_AI_CATALOG_2027_01_02.md).

@@ -34,3 +34,15 @@ describe("selection and highlight rendering", () => {
     ]);
   });
 });
+
+it("uses full words in an AI passage without altering native highlight offsets", async()=>{
+  const {completePassageWords}=await import("./readerSelection");
+  const root=document.createElement("div");
+  root.innerHTML='<p data-page="77" data-para="0">An <mark>unseen</mark> idea counts for nothing.</p>';
+  const p=root.firstChild!;
+  const r=document.createRange();r.setStart(p.firstChild!,0);r.setEnd(p.lastChild!, " idea counts for nothin".length);
+  const exact=selectedPassages(r,root)[0];
+  expect(exact.text).toBe("An unseen idea counts for nothin");
+  expect(completePassageWords(exact,p.textContent!).text).toBe("An unseen idea counts for nothing");
+  expect(exact.start).toBe(0);
+});

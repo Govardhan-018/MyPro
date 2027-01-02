@@ -55,6 +55,9 @@ public final class LocalAiPackage implements ReactPackage {
       if(remote!=null)try{Message m=Message.obtain(null,2);remote.send(m);}catch(RemoteException ignored){}
       else disconnect();
     });}
+    @ReactMethod public void stopInference(){main.post(()->{
+      if(remote!=null)try{remote.send(Message.obtain(null,3));}catch(RemoteException ignored){}
+    });}
     private void send(String json){
       try{Message m=Message.obtain(null,1);Bundle b=new Bundle();b.putString("json",json);m.setData(b);m.replyTo=receiver;remote.send(m);}
       catch(Exception e){disconnect();}
@@ -72,8 +75,8 @@ public final class LocalAiPackage implements ReactPackage {
       pending.clear();
     }
     public void onHostResume(){}
-    public void onHostPause(){stopAll();}
-    public void onHostDestroy(){stopAll();main.post(()->disconnect());}
+    public void onHostPause(){stopInference();}
+    public void onHostDestroy(){stopInference();main.post(()->disconnect());}
     @Override public void invalidate(){context.removeLifecycleEventListener(this);onHostDestroy();super.invalidate();}
   }
 }

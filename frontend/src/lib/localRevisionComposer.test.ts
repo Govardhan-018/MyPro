@@ -10,6 +10,13 @@ const old:LocalRevisionInput={id:'v1',source_type:'book',parent_id:null,model:'m
 const item={id:'book',title:'Book',type:'Books',currentPage:3} as LibraryItem;
 const entry={id:'an-a',sourceId:'book',sourceType:'book',kind:'Note',text:'My note',anchorText:'Original sentence',page:1,bookTitle:'Book',tags:[],tone:'lavender',date:''} as KnowledgeEntry;
 describe('local revision incremental planning',()=>{
+ it('splits and groups material for a compact model context',async()=>{
+  const parts=await makeRevisionParts([{key:'page:1',text:'Page 1\n'+'Read closely. '.repeat(250)}],'',1050);
+  expect(parts.length).toBeGreaterThan(1);
+  expect(parts.every(p=>p.text.length<=1050)).toBe(true);
+  expect(planLocalRevision(parts,undefined,'tiny',false,1050).every(b=>b.parts.map(p=>p.text).join('\n\n').length<=1050)).toBe(true);
+  expect(synthesisBatches(['a'.repeat(650),'b'.repeat(650)],130,1050)).toHaveLength(2);
+ });
  it('reuses existing sections and writes only newly added reading',()=>{
   const plan=planLocalRevision([part('p1','one'),part('p2','two'),part('p3','three')],old,'rev1');
   expect(plan.map(x=>!!x.reused)).toEqual([true,true,false]);

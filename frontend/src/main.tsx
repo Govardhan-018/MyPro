@@ -12,6 +12,7 @@ import "./health.css";
 import "./styles/experience.css";
 import "./styles/sheet-tabs.css";
 import "./styles/flat-sections.css";
+import "./styles/offline-ai.css";
 import { installExperienceMotion } from "./lib/experienceMotion";
 
 // Adapt presentation when running inside the native shell (sets the .in-shell
@@ -29,9 +30,10 @@ startOutbox();
 // The service worker lets the app itself open offline (and delivers web push).
 // Production only: in `vite dev` it would cache modules mid-edit.
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => undefined);
-  });
+  // Register immediately: WebView may be killed or moved offline before
+  // the load event, especially while fonts/images are still loading.
+  void navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(error => console.warn("Offline shell not ready",error));
+
 }
 
 ReactDOM.createRoot(document.getElementById("root")!).render(

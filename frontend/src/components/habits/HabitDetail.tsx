@@ -1,5 +1,4 @@
-import { LocalAiAnswer } from "../settings/LocalAiAnswer";
-import { inShell as localAiShell, shellVersion as localAiShellVersion } from "../../lib/shell";
+import { routedAi,getAiMode,type AiSource } from "../../lib/aiRouting";
 /**
  * One habit: the streak (Strava-style), a coach line from the lightest model,
  * the month with every completed day circled, and the habit's own reminder.
@@ -25,7 +24,6 @@ import {
   frequencyLabel,
   type CycleState,
   type HabitInput,
-  type HabitInsight,
   type HabitRow,
   type HabitSummary,
 } from "@mypro/shared";
@@ -35,7 +33,7 @@ import { ReminderControl } from "./ReminderControl";
 import { dueLabel } from "./dates";
 
 /** Coach lines already fetched this session, by the same key the server caches on. */
-const insightMemo = new Map<string, HabitInsight>();
+
 
 const plural = (n: number, unit: string) => `${unit}${n === 1 ? "" : "s"}`;
 
@@ -59,7 +57,7 @@ export function HabitDetail({
   onRemove: () => Promise<void>;
 }) {
   const Icon = habitIcon(habit.icon);
-  const [localCoach, setLocalCoach] = useState(false);
+
 
   return (
     <div className="hdetail" data-accent={habit.accent_color}>
@@ -85,9 +83,7 @@ export function HabitDetail({
       </div>
 
       <StreakCard summary={summary} today={today} />
-      <CoachLine habitId={habit.id} cacheKey={`${habit.id}|${today}|${summary.current}|${habit.logs.length}`} />
-      {localAiShell && Number(localAiShellVersion) >= 1.6 && <button className="settings-inline-action" onClick={() => setLocalCoach(v => !v)}>{localCoach ? 'Close local coach' : 'Coach on device'}</button>}
-      {localCoach && <LocalAiAnswer key={habit.id} task="habit" input={JSON.stringify({ cycleUnit: summary.unit, current: summary.current, best: summary.best, doneToday: summary.doneToday, dueToday: summary.dueToday, targetMet: summary.targetMet, consistency30: summary.consistency30, week: summary.week, atRisk: summary.atRisk, nextDue: summary.nextDue })} onClose={() => setLocalCoach(false)} />}
+      <CoachLine habitId={habit.id} input={JSON.stringify({ cycleUnit: summary.unit, current: summary.current, best: summary.best, doneToday: summary.doneToday, dueToday: summary.dueToday, targetMet: summary.targetMet, consistency30: summary.consistency30, week: summary.week, atRisk: summary.atRisk, nextDue: summary.nextDue })} />
       <MonthCalendar logs={habit.logs} today={today} startDate={habit.start_date} />
       <ReminderCard habit={habit} timezone={timezone} onUpdate={onUpdate} />
     </div>
@@ -168,52 +164,29 @@ function cycleTitle(state: CycleState) {
 
 /* ------------------------------------------------------------------ */
 
-function CoachLine({ habitId, cacheKey }: { habitId: string; cacheKey: string }) {
-  const [insight, setInsight] = useState<HabitInsight | null>(() => insightMemo.get(cacheKey) ?? null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    const memo = insightMemo.get(cacheKey);
-    if (memo) {
-      setInsight(memo);
-      return;
-    }
-    let live = true;
-    setFailed(false);
-    api.habits
-      .insight(habitId)
-      .then((res) => {
-        if (!live) return;
-        // A fallback is shown but not remembered, so the real line replaces it.
-        if (res.source === "ai") insightMemo.set(cacheKey, res);
-        setInsight(res);
-      })
-      .catch(() => live && setFailed(true));
-    return () => {
-      live = false;
-    };
-  }, [habitId, cacheKey]);
-
-  return (
-    <section className="hcoach" aria-live="polite" aria-label="Coach">
-      <span className="hcoach-mark" aria-hidden="true">
-        <Sparkles size={15} />
-      </span>
-      <div className="hcoach-body">
-        <span className="hkicker">Coach</span>
-        {insight ? (
-          <p>{insight.text}</p>
-        ) : failed ? (
-          <p className="muted">Your coach is offline right now — the streak above is still exact.</p>
-        ) : (
-          <div className="hcoach-skeleton" aria-label="Thinking">
-            <i />
-            <i />
-          </div>
-        )}
-      </div>
-    </section>
-  );
+function CoachLine({ habitId,input }: {habitId:string;input:string}) {
+  const [text,setText]=useState('');
+  const [source,setSource]=useState<AiSource|'Rule-based'>();
+  const [error,setError]=useState('');
+  const [pending,setPending]=useState(false);
+  const [attempt,setAttempt]=useState(0);
+  const cancel=useRef<(()=>void)|null>(null);
+  useEffect(()=>{
+    let live=true,ruleBased=false;
+    setPending(true);setText('');setError('');
+    const req=routedAi({mode:getAiMode(),task:'habit',input,onSource:s=>{if(live)setSource(s);},onChunk:chunk=>{if(live)setText(t=>t+chunk);},
+      cloud:async()=>{const result=await api.habits.insight(habitId);ruleBased=result.source==='fallback';return result.text;}});
+    cancel.current=req.cancel;
+    void req.promise.then(result=>{if(live){setText(result.text);setSource(ruleBased&&result.source==='Cloud'?'Rule-based':result.source);}}).catch(e=>{if(live)setError(e instanceof Error?e.message:'Coach unavailable.');}).finally(()=>{if(live){setPending(false);cancel.current=null;}});
+    return()=>{live=false;req.cancel();};
+  },[habitId,input,attempt]);
+  return <section className="hcoach" aria-live="polite" aria-label="Coach">
+    <span className="hcoach-mark" aria-hidden="true"><Sparkles size={15}/></span>
+    <div className="hcoach-body"><span className="hkicker">Coach{source?' · '+source:''}</span>
+      {text&&<p>{text}</p>}{pending&&<p>{text?'Thinking…':'Preparing answer…'} <button onClick={()=>cancel.current?.()}>Stop</button></p>}
+      {error&&<p className="muted">{error}</p>}{!pending&&<button className="settings-inline-action" onClick={()=>setAttempt(n=>n+1)}>{error?'Retry':'Refresh coach'}</button>}
+    </div>
+  </section>;
 }
 
 /* ------------------------------------------------------------------ */

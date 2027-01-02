@@ -24,6 +24,13 @@ describe('offline AI source context',()=>{
     expect(input).toContain('Nearby paragraph excerpt');
     expect(input.length).toBeLessThanOrEqual(LOCAL_AI_INPUT_LIMIT);
   });
+  it('adapts nearby context to a small model without altering the selection',()=>{
+    const passage='Attention matters.';
+    const input=readerLocalContext(source,1,'Chapter',passage,'x'.repeat(1000)+passage+'y'.repeat(2000),1600);
+    expect(input).toContain('Selected passage:\n'+passage);
+    expect(input.length).toBeLessThanOrEqual(1600);
+    expect(readerLocalContext(source,1,undefined,'x'.repeat(1700),undefined,1600)).toContain('x'.repeat(1700));
+  });
   it('does not silently truncate an oversized selection',()=>{
     const passage='a'.repeat(2500);
     const input=readerLocalContext(source,1,undefined,passage,undefined);

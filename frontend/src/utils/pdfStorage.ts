@@ -4,6 +4,8 @@
  * and handles encrypted cross-device cloud sync with Supabase.
  */
 
+import {offlineOwner,offlineGeneration} from "../lib/offlineStore";
+
 const DB_NAME = "mypro_storage_vault";
 // v2 adds the extracted-text store (Phase 10.1) alongside the PDF blobs.
 // v3 adds the offline-download records (what was saved for offline reading).
@@ -15,6 +17,7 @@ const OFFLINE_STORE_NAME = "offline_books";
 
 export interface StoredPdfRecord {
   id: string; // book title or unique identifier
+  owner?:string; // new imports identify the account; legacy rows stay intact
   fileName: string;
   blob?: Blob;
   sizeBytes: number;
@@ -70,9 +73,12 @@ export async function storePdfLocally(
   file: File | Blob,
   fileName: string,
 ): Promise<StoredPdfRecord> {
+  const owner=offlineOwner(),generation=offlineGeneration();
   const db = await openDb();
+  if(offlineOwner()!==owner||offlineGeneration()!==generation){db.close();throw new Error("Account changed");}
   const record: StoredPdfRecord = {
     id: bookId,
+    ...(owner?{owner}:{}),
     fileName,
     blob: file,
     sizeBytes: file.size,
@@ -91,19 +97,27 @@ export async function storePdfLocally(
   });
 }
 
+/** Old UUID-keyed blobs are associated by the current account's library ID.
+ * Unowned title keys cannot safely be assigned to another signed-in account.
+ * Keep them on disk without auto-migrating or deleting. */
+export function canReadPdf(record:StoredPdfRecord,owner:string|null):boolean{
+  if(record.owner)return record.owner===owner;
+  return !owner||/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(record.id);
+}
 /**
  * Retrieves a locally stored PDF from IndexedDB.
  */
 export async function getPdfLocally(bookId: string): Promise<StoredPdfRecord | null> {
   try {
+    const owner=offlineOwner(),generation=offlineGeneration();
     const db = await openDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readonly");
       const store = tx.objectStore(STORE_NAME);
       const request = store.get(bookId);
 
-      request.onsuccess = () => resolve(request.result || null);
-      request.onerror = () => reject(request.error);
+      tx.oncomplete = () => { db.close(); const record=request.result as StoredPdfRecord|undefined; resolve(record&&owner===offlineOwner()&&generation===offlineGeneration()&&canReadPdf(record,owner)?record:null); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error ?? request.error); };
     });
   } catch {
     return null;
@@ -113,20 +127,20 @@ export async function getPdfLocally(bookId: string): Promise<StoredPdfRecord | n
 /**
  * Deletes a PDF record from IndexedDB.
  */
-export async function deletePdfLocally(bookId: string): Promise<void> {
-  try {
-    const db = await openDb();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      const store = tx.objectStore(STORE_NAME);
-      const request = store.delete(bookId);
-
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
-    });
-  } catch {
-    // Graceful fallback
-  }
+export async function deletePdfLocally(bookId: string): Promise<boolean> {
+  const owner=offlineOwner(),generation=offlineGeneration();
+  const db=await openDb();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(STORE_NAME,"readwrite"),store=tx.objectStore(STORE_NAME);
+    let deleted=false;const read=store.get(bookId);
+    read.onsuccess=()=>{
+      const row=read.result as StoredPdfRecord|undefined;
+      if(offlineOwner()!==owner||offlineGeneration()!==generation){tx.abort();return;}
+      if(row&&canReadPdf(row,owner)){store.delete(bookId);deleted=true;}
+    };
+    tx.oncomplete=()=>{db.close();resolve(deleted);};
+    tx.onabort=tx.onerror=()=>{db.close();reject(tx.error??read.error??new Error("Could not remove local PDF"));};
+  });
 }
 
 /**

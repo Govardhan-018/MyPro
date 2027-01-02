@@ -99,18 +99,19 @@ export function LocalRevisionPanel({group,item,renderNote}:{group:KnowledgeGroup
       const request=localAiRequest<LocalAiStatus>('status');current.cancel=request.cancel;
       const status=await request.promise;check();
       const model=status.models.find(m=>m.id===status.selected&&m.installed&&m.supported);
-      if(!model)throw new Error('Download and select a model in Settings → Storage & sync.');
+      if(!model)throw new Error('Download and select a model in Settings → On-device AI.');
       const doc=includePages&&group.sourceType==='book'?await loadExtractedText<PdfTextDoc>(sourceId):null;check();
       const marks=collectRevisionEntries(group.entries,item,outbox.pendingFor(sourceId),readReaderCache(sourceId)?.annotations??[]);
       const material=revisionUnits(marks,item,doc,includePages);
       const type=group.sourceType==='podcast'?'podcast' as const:'book' as const;
       const source={title:item.title,creator:item.creator,type};
-      const parts=await makeRevisionParts(material.units,sourceContextLabel(source));check();
+      const maxChars=Math.min(1750,(model.maxInputChars??2400)-Math.max(revisionContext(source,'','source').length,revisionContext(source,'','draft').length)-2);
+      const parts=await makeRevisionParts(material.units,sourceContextLabel(source),maxChars);check();
       const fingerprint=await revisionFingerprint(parts,material.position,material.coverage,model.version);check();
       if(!force&&previous?.source_fingerprint===fingerprint){
         setSelected(previous.id);setProgress('Nothing changed. Your saved revision is up to date.');return;
       }
-      const plan=planLocalRevision(parts,previous,model.version,force);
+      const plan=planLocalRevision(parts,previous,model.version,force,maxChars);
       const sections:LocalRevisionSection[]=[];
       const calls=plan.filter(p=>!p.reused).length;let completed=0;
       for(const section of plan){
@@ -133,9 +134,9 @@ export function LocalRevisionPanel({group,item,renderNote}:{group:KnowledgeGroup
       // or publish a partial answer. Two bounded compression passes maximum.
       // Join small multi-section notes too, when one model call can do so
       // without imposing a smaller word budget than the existing content.
-      const shouldJoin=()=>summaries.length>1&&summaries.join('\n\n').length<=1750&&localRevisionWordCount(summaries.join('\n\n'))<=Math.min(130,cap);
+      const shouldJoin=()=>summaries.length>1&&summaries.join('\n\n').length<=maxChars&&localRevisionWordCount(summaries.join('\n\n'))<=Math.min(130,cap);
       for(let pass=0;pass<2&&(localRevisionWordCount(summaries.join('\n\n'))>cap||(pass===0&&shouldJoin()));pass++){
-        const batches=synthesisBatches(summaries,pass?Math.floor(cap*.8):cap);
+        const batches=synthesisBatches(summaries,pass?Math.floor(cap*.8):cap,maxChars);
         const reduced:string[]=[];
         for(let index=0;index<batches.length;index++){
           check();setProgress('Connecting the revision · '+(index+1)+' of '+batches.length);

@@ -11,16 +11,16 @@ export function revisionContext(source:SourceContext,material:string,kind:'sourc
   if(input.length>LOCAL_AI_INPUT_LIMIT)throw new Error('Reading context exceeds the local model limit.');
   return input;
 }
-export function readerLocalContext(source:SourceContext,page:number,chapter:string|null|undefined,passage:string,paragraph:string|undefined){
+export function readerLocalContext(source:SourceContext,page:number,chapter:string|null|undefined,passage:string,paragraph:string|undefined,limit=LOCAL_AI_INPUT_LIMIT){
   // Preserve the selected passage exactly; throw through the caller's normal
   // length validation rather than silently dropping a portion of the selection.
   const core=sourceContextLabel(source)+'\nPage: '+page+'\nSelected passage:\n'+passage;
-  if(core.length>LOCAL_AI_INPUT_LIMIT)return core;
+  if(core.length>limit)return core;
   const heading=chapter?'\nChapter: '+chapter.slice(0,100):'';
-  let result=core+(core.length+heading.length<=LOCAL_AI_INPUT_LIMIT?heading:'');
+  let result=core+(core.length+heading.length<=limit?heading:'');
   if(paragraph&&paragraph!==passage){
     const label='\nNearby paragraph excerpt (context only):\n';
-    const room=LOCAL_AI_INPUT_LIMIT-result.length-label.length;
+    const room=limit-result.length-label.length;
     if(room>60){
       const index=paragraph.indexOf(passage);
       const start=index<0?0:Math.max(0,index-Math.floor(Math.max(0,room-passage.length)/2));

@@ -74,6 +74,7 @@ import { MyProDarkReader } from "./components/library/MyProDarkReader";
 import { MyProPodcastPlayer } from "./components/library/MyProPodcastPlayer";
 import { ArticleReaderModal } from "./components/library/ArticleReaderModal";
 import { BookOptionsModal } from "./components/library/BookOptionsModal";
+import { LocalAiModels } from "./components/settings/LocalAiModels";
 import { StorageSyncView } from "./components/settings/StorageSyncView";
 import { SchedulesView } from "./components/schedules/SchedulesView";
 import { HabitsView } from "./components/habits/HabitsView";
@@ -2652,6 +2653,7 @@ function SettingsView({
   profile: ProfileState;
 }) {
   const [showStorage, setShowStorage] = useState(false);
+  const [showAi,setShowAi]=useState(()=>{try{const v=sessionStorage.getItem("mypro.open-ai");sessionStorage.removeItem("mypro.open-ai");return v==="1";}catch{return false;}});
   const [librarySearch, setLibrarySearch] = usePreference("librarySearch");
   // Coming back from Google's consent screen lands here with Mail open, so the
   // result is shown where the user started.
@@ -2732,16 +2734,15 @@ function SettingsView({
     } catch { /* hook exposes failure; never acknowledge an unconfirmed save */ }
   };
 
+  if(showAi)return <LocalAiModels onBack={()=>setShowAi(false)}/>;
   if (showStorage) {
     return (
-      <div className="page-content foundation-view storage-sync-view">
         <StorageSyncView
           books={books.filter((item) => item.type === "Books")}
           onUpdateBookStorage={onUpdateBookStorage}
           onBack={() => setShowStorage(false)}
           colorMode={colorMode}
         />
-      </div>
     );
   }
 
@@ -3224,11 +3225,12 @@ function SettingsView({
 
         {/* ---- Storage ---- */}
         <button className="settings-row" onClick={() => setShowStorage(true)}>
-          <span>Storage &amp; sync</span>
+          <span className="settings-row-label"><Library size={19}/> Storage &amp; sync</span>
           <small>Manage</small>
           <ChevronRight size={17} />
         </button>
 
+        <button className="settings-row" onClick={()=>setShowAi(true)}><span className="settings-row-label"><Brain size={19}/> On-device AI</span><small>Models &amp; mode</small><ChevronRight size={17}/></button>
         {/* ---- Privacy ---- */}
         <SettingsSection
           id="privacy"
@@ -3245,10 +3247,10 @@ function SettingsView({
               <strong>Health needs consent.</strong> A time-boxed grant, enforced in the database.
             </li>
             <li>
-              <strong>The model key stays on the agent.</strong> Chat never runs in the browser.
+              <strong>Cloud AI runs on the agent.</strong> On-device mode for reader and habit coaching does not send prompts to cloud AI.
             </li>
             <li>
-              <strong>PDFs stay on your device.</strong> Only extracted text syncs.
+              <strong>PDF files stay on your device.</strong> Extracted text, annotations and reading progress can sync. PDF cloud upload is not available.
             </li>
           </ul>
         </SettingsSection>
@@ -3296,7 +3298,7 @@ function SettingsSection({
         aria-expanded={open}
         aria-controls={`settings-${id}`}
       >
-        <span>{title}</span>
+        <span className="settings-row-label">{id==="profile"?<Settings size={19}/>:id==="notifications"?<Bell size={19}/>:id==="mail"?<Mail size={19}/>:<EyeOff size={19}/>} {title}</span>
         <small>{summary}</small>
         <ChevronDown size={17} className={`settings-chevron ${open ? "rotated" : ""}`} />
       </button>
@@ -4651,6 +4653,7 @@ function AppShell({
               colorMode={colorMode}
               openAt={readerJump}
               onClose={closeReader}
+              onOpenAiSettings={()=>{try{sessionStorage.setItem("mypro.open-ai","1");}catch{}closeReader();navigate("settings");}}
               onFirstPageRendered={readerRendered}
               onLoadProgress={readerLoadProgress}
               onLoadError={readerFailed}

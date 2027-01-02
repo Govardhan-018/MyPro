@@ -1,6 +1,7 @@
 import { readerLocalContext } from "../../lib/localAiContext";
-import { LocalAiAnswer } from "../settings/LocalAiAnswer";
-import { inShell as localAiShell, shellVersion as localAiShellVersion } from "../../lib/shell";
+import { routedAi,getAiMode,setAiMode,type AiMode,type AiSource } from "../../lib/aiRouting";
+import type { ReaderAction } from "../../lib/localAi";
+import { appendAiHistory,readAiHistory,type ReaderAiEntry } from "../../lib/readerAiHistory";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Loading } from "../ui";
@@ -70,7 +71,7 @@ import { annotationsToMarkdown, exportFileName } from "../../lib/annotationExpor
 import { inShell } from "../../lib/shell";
 import { pageAtReadingLine } from "./readerNavigation";
 import { usePageSwipe } from "./usePageSwipe";
-import { selectedPassages, highlightSegments, type PassagePart } from "./readerSelection";
+import { selectedPassages, completePassageWords, highlightSegments, type PassagePart } from "./readerSelection";
 import { captureReadingAnchor, readReadingPositions, restoreReadingAnchor, saveReadingAnchor, type ReadingAnchor } from "../../lib/readingHabit";
 import { OriginalPdfPage } from "./OriginalPdfPage";
 import { normalizeExperience, appearanceFor, READER_EXPERIENCES, type ReaderExperience } from "./readerAppearance";
@@ -79,6 +80,7 @@ interface MyProDarkReaderProps {
   book: LibraryItem;
   isOpen: boolean;
   onClose: () => void;
+  onOpenAiSettings?:()=>void;
   onSaveProgress: (
     itemKey: string,
     currentPage: number,
@@ -175,13 +177,19 @@ function formatMinutes(minutes: number): string {
 const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
 /** The quick questions "Ask AI" offers before you type your own. */
-const ASK_ACTIONS: { id: Exclude<ReaderAskRequest["action"], "ask">; label: string }[] = [
+const ASK_ACTIONS: { id: Exclude<ReaderAction, "ask">; label: string }[] = [
   { id: "explain", label: "Explain" },
+  { id: "simpler", label: "Simpler" },
+  { id: "example", label: "Example" },
   { id: "summarize", label: "Summarize" },
   { id: "define", label: "Define" },
+  { id: "quiz", label: "Quiz me" },
 ];
-const ASK_LABEL: Record<ReaderAskRequest["action"], string> = {
+const ASK_LABEL: Record<ReaderAction, string> = {
   explain: "Explanation",
+  simpler:"Simpler explanation",
+  example:"Example",
+  quiz:"Recall question",
   summarize: "Summary",
   define: "Definition",
   ask: "Answer",
@@ -197,7 +205,12 @@ interface AskState {
   chapter?: string;
   question: string;
   /** What the shown answer (or the pending request) was for. */
-  action?: ReaderAskRequest["action"];
+  action?: ReaderAction;
+  source?: AiSource;
+  phase?: string;
+  historyWarning?: string;
+  anchorStart?:number;
+  followup?:string;
   loading: boolean;
   answer?: string;
   error?: string;
@@ -408,6 +421,7 @@ export function MyProDarkReader({
   book,
   isOpen,
   onClose,
+  onOpenAiSettings,
   onSaveProgress,
   colorMode = false,
   openAt = null,
@@ -517,7 +531,6 @@ export function MyProDarkReader({
   }, [book.annotations]);
 
   // Native selection drives the docked contextual toolbar.
-  const [localAiPassage, setLocalAiPassage] = useState<string | null>(null);
   const [selection, setSelection] = useState<{
     text: string;
     page: number;
@@ -530,6 +543,18 @@ export function MyProDarkReader({
   const [ask, setAsk] = useState<AskState | null>(null);
   /** Ignores an answer that arrives after its panel was closed or re-asked. */
   const askSeq = useRef(0);
+  const askCancel=useRef<(()=>void)|null>(null);
+  const [aiMode,setMode]=useState<AiMode>(getAiMode);
+  const [askFull,setAskFull]=useState(false);
+  const dragY=useRef<number|null>(null);
+  const dragged=useRef(false);
+  const askSheetRef=useRef<HTMLElement|null>(null);
+  const askResultRef=useRef<HTMLDivElement|null>(null);
+  const revealedResult=useRef(false);
+  const [aiHistory,setAiHistory]=useState<ReaderAiEntry[]>([]);
+  const [showAiHistory,setShowAiHistory]=useState(false);
+  const [recallEnabled,setRecallEnabled]=useState(()=>{try{return localStorage.getItem("mypro.reader-recall")!=="off";}catch{return true;}});
+  useEffect(()=>{let live=true;if(book.id)void readAiHistory(book.id).then(v=>{if(live)setAiHistory(v);}).catch(()=>{});return()=>{live=false;askSeq.current++;askCancel.current?.();};},[book.id]);
 
   // Open annotation editor (compact popover / mobile bottom-sheet).
   const [editor, setEditor] = useState<{
@@ -1203,60 +1228,65 @@ export function MyProDarkReader({
    * -------------------------------------------------------------------- */
   const openAsk = () => {
     if (!selection) return;
-    const context = getPageContent(selection.page).paragraphs[selection.paragraph];
+    // Read the final native range at tap time (selectionchange is RAF-batched).
+    const native=window.getSelection(),root=canvasRef.current;
+    const fresh=root&&native?.rangeCount&&!native.isCollapsed?selectedPassages(native.getRangeAt(0),root):[];
+    const parts=(fresh.length?fresh:selection.parts).map(part=>completePassageWords(part,getPageContent(part.page).paragraphs[part.paragraph]??part.text));
+    const first=parts[0];if(!first)return;
+    const context=getPageContent(first.page).paragraphs[first.paragraph];
     askSeq.current += 1;
-    setAsk({
-      passage: selection.text,
-      page: selection.page,
-      paragraph: selection.paragraph,
-      context,
-      chapter: chapterForPage(selection.page),
-      question: "",
-      loading: false,
+    setAskFull(false);setShowAiHistory(false);
+    setAsk({passage:parts.map(p=>p.text).join("\n"),page:first.page,paragraph:first.paragraph,anchorStart:first.start,context,chapter:chapterForPage(first.page),question:"",loading:false});
+    setSelection(null);window.getSelection()?.removeAllRanges();
+  };
+
+  const runAsk = async (action: ReaderAction, draft: AskState|null=ask) => {
+    if(!draft||draft.loading)return;
+    const question=draft.question.trim();
+    if(action==="ask"&&!question)return;
+    const seq=++askSeq.current;
+    revealedResult.current=false;
+    const previous=action==="ask"?draft.answer??draft.followup:undefined;
+    setAsk({...draft,action,loading:true,answer:undefined,error:undefined,saved:false,source:undefined,phase:"Choosing AI…",followup:previous});
+    const extra=action==="ask"?'\nReader question: '+question.slice(0,350)+(previous?'\nPrevious response (context): '+previous.slice(0,250):''):'';
+    // Reserve space for the follow-up without dropping the selected passage.
+    const inputForLimit=(limit:number)=>readerLocalContext({type:"book",title:book.title,creator:book.creator},draft.page,draft.chapter,draft.passage,draft.context,Math.max(0,limit-extra.length))+extra;
+    const input=inputForLimit(2400);
+    const cloudQuestions:Partial<Record<ReaderAction,string>>={simpler:"Explain in simpler words.",example:"Give one illustrative example, clearly labelled as hypothetical.",quiz:"Ask one recall question about this passage; do not reveal the answer."};
+    const cloudAction:ReaderAskRequest["action"]=cloudQuestions[action]?"ask":action as ReaderAskRequest["action"];
+    const cloudQuestion=cloudQuestions[action]??(question+(previous?"\nPrevious answer: "+previous.slice(0,600):""));
+    const req=routedAi({mode:aiMode,task:"reader",input,inputForLimit,readerAction:action,
+      onSource:source=>{if(seq===askSeq.current)setAsk(c=>c?{...c,source}:c);},
+      onPhase:phase=>{if(seq===askSeq.current)setAsk(c=>c?{...c,phase}:c);},
+      onChunk:text=>{if(seq===askSeq.current)setAsk(c=>c?{...c,answer:(c.answer??"")+text}:c);},
+      cloud:async()=>{const {answer}=await api.assistant.readerAsk({action:cloudAction,passage:draft.passage.slice(0,4000),
+        ...(cloudAction==="ask"?{question:cloudQuestion.slice(0,1000)}:{}),book:{title:book.title.slice(0,300),...(book.creator?{creator:book.creator.slice(0,200)}:{})},page:draft.page,
+        ...(draft.chapter?{chapter:draft.chapter.slice(0,300)}:{}),...(draft.context?{context:draft.context.slice(0,3000)}:{})});return answer;}
     });
-    setSelection(null);
-    window.getSelection()?.removeAllRanges();
-  };
-
-  const runAsk = async (action: ReaderAskRequest["action"]) => {
-    if (!ask || ask.loading) return;
-    const question = ask.question.trim();
-    if (action === "ask" && !question) return;
-    const seq = ++askSeq.current;
-    setAsk({ ...ask, action, loading: true, answer: undefined, error: undefined, saved: false });
-    try {
-      const { answer } = await api.assistant.readerAsk({
-        action,
-        passage: ask.passage.slice(0, 4000),
-        ...(action === "ask" ? { question: question.slice(0, 1000) } : {}),
-        book: {
-          title: book.title.slice(0, 300),
-          ...(book.creator ? { creator: book.creator.slice(0, 200) } : {}),
-        },
-        ...(ask.chapter ? { chapter: ask.chapter.slice(0, 300) } : {}),
-        page: ask.page,
-        ...(ask.context ? { context: ask.context.slice(0, 6000) } : {}),
-      });
-      if (seq !== askSeq.current) return;
-      setAsk((cur) => (cur ? { ...cur, loading: false, answer } : cur));
-    } catch (caught) {
-      if (seq !== askSeq.current) return;
-      let error = caught instanceof Error ? caught.message : "Something went wrong.";
-      if (caught instanceof AgentOfflineError) {
-        // Look the agent up afresh next time, as the chat does.
-        forgetAgentBase();
-        error = "Your assistant is offline right now, so it can’t answer. Try again in a minute.";
-      } else if (typeof navigator !== "undefined" && navigator.onLine === false) {
-        error = "You’re offline. Ask AI needs a connection.";
+    askCancel.current=req.cancel;
+    try{
+      const result=await req.promise;
+      if(seq!==askSeq.current)return;
+      setAsk(c=>c?{...c,loading:false,answer:result.text,source:result.source}:c);
+      if(book.id){
+        try{const history=await appendAiHistory(book.id,{id:uuid(),page:draft.page,paragraph:draft.paragraph,passage:draft.passage,chapter:draft.chapter,action,question,answer:result.text,source:result.source,at:new Date().toISOString()});if(seq===askSeq.current)setAiHistory(history);}
+        catch{if(seq===askSeq.current)setAsk(c=>c?{...c,historyWarning:"Answer history could not be saved on this device."}:c);}
       }
-      setAsk((cur) => (cur ? { ...cur, loading: false, error } : cur));
-    }
+    }catch(caught){
+      if(seq!==askSeq.current)return;
+      if(caught instanceof AgentOfflineError)forgetAgentBase();
+      setAsk(c=>c?{...c,loading:false,error:caught instanceof Error?caught.message:"AI could not answer. Retry."}:c);
+    }finally{if(seq===askSeq.current)askCancel.current=null;}
   };
-
-  const closeAsk = () => {
-    askSeq.current += 1;
-    setAsk(null);
-  };
+  useEffect(()=>{
+    if(askFull||!ask?.source||revealedResult.current||!askResultRef.current||!askSheetRef.current)return;
+    revealedResult.current=true;
+    const sheet=askSheetRef.current,result=askResultRef.current;
+    sheet.scrollTop+=result.getBoundingClientRect().top-sheet.getBoundingClientRect().top-65;
+  },[ask?.source,askFull]);
+  useEffect(()=>{if(askFull&&askSheetRef.current)askSheetRef.current.scrollTop=0;},[askFull]);
+  const stopAsk=()=>{askSeq.current++;askCancel.current?.();askCancel.current=null;setAsk(c=>c?{...c,loading:false,error:"Stopped."}:c);};
+  const closeAsk=()=>{askSeq.current++;askCancel.current?.();askCancel.current=null;setAsk(null);};
 
   /** File the answer as a note on the passage, where the sidebar can find it. */
   const saveAskAsNote = () => {
@@ -1266,6 +1296,7 @@ export function MyProDarkReader({
       page: ask.page,
       paragraph: ask.paragraph,
       anchorText: ask.passage,
+      anchorStart:ask.anchorStart,
       title: `AI · ${ASK_LABEL[ask.action ?? "explain"]}${
         ask.action === "ask" && ask.question.trim() ? `: ${ask.question.trim().slice(0, 80)}` : ""
       }`,
@@ -1278,8 +1309,8 @@ export function MyProDarkReader({
 
   const copyAskAnswer = () => {
     if (!ask?.answer) return;
-    navigator.clipboard?.writeText(ask.answer).catch(() => {});
-    triggerToast("Answer copied");
+    if(!navigator.clipboard){triggerToast("Clipboard unavailable");return;}
+    void navigator.clipboard.writeText(ask.answer).then(()=>triggerToast("Answer copied")).catch(()=>triggerToast("Could not copy answer"));
   };
 
   /* ----- Export ------------------------------------------------------- */
@@ -2786,7 +2817,6 @@ const key = `${page}-${idx}`;
                 <HelpCircle size={15} />
                 <span>Question</span>
               </button>
-              {localAiShell && Number(localAiShellVersion) >= 1.6 && hasAttachedPdf && hasPdfText && !pdfText?.page(selection.page)?.reviewRequired && !["ocr", "extracting", "error", "unavailable", "scanned"].includes(pdfStatus) && <button onClick={() => { setLocalAiPassage(readerLocalContext({type:"book",title:book.title,creator:book.creator},selection.page,chapterForPage(selection.page),selection.text,getPageContent(selection.page).paragraphs[selection.paragraph])); setSelection(null); window.getSelection()?.removeAllRanges(); }} title="Explain on device"><Sparkles size={15} /><span>Local AI</span></button>}
               <button onClick={openAsk} title="Ask AI about this passage">
                 <Sparkles size={15} />
                 <span>Ask AI</span>
@@ -2796,7 +2826,6 @@ const key = `${page}-${idx}`;
         </div>
       )}
 
-      {localAiPassage !== null && <div data-no-tab-swipe className="reader-bottom-dock" style={{ zIndex: 30, display: 'block' }}><LocalAiAnswer task="reader" input={localAiPassage} onClose={() => setLocalAiPassage(null)} /></div>}
       {originalPage !== null && (
         <OriginalPdfPage page={originalPage} source={pdfText} onClose={() => setOriginalPage(null)} />
       )}
@@ -2945,11 +2974,15 @@ const key = `${page}-${idx}`;
         </>
       )}
 
+      {recallEnabled&&!ask&&!selection&&(tocEntries.some(ch=>ch.page===currentPage+1)||currentPage===totalPages)&&pageContent.paragraphs.length>0&& !aiHistory.some(entry=>entry.action==="quiz"&&entry.page===currentPage)&&<button className="reader-chapter-recall" onClick={()=>{const paragraph=pageContent.paragraphs.length-1;const passage=pageContent.paragraphs[paragraph];setAskFull(false);void runAsk("quiz",{passage,page:currentPage,paragraph,chapter:chapterForPage(currentPage),question:"",loading:false});}}>Chapter end · Recall question</button>}
       {/* ================= ASK AI ================= */}
       {ask && (
         <>
           <div className="reader-ask-backdrop" onClick={closeAsk} />
-          <section className="reader-ask glass-card" role="dialog" aria-label="Ask AI about this passage">
+          <section ref={askSheetRef} data-no-tab-swipe className={`reader-ask glass-card ${askFull?'ai-full':'ai-half'}`} role="dialog" aria-label="Ask AI about this passage">
+            <button type="button" className="reader-ai-grip" aria-label={askFull?"Collapse AI sheet":"Expand AI sheet"} onClick={()=>{if(dragged.current){dragged.current=false;return;}setAskFull(v=>!v);}}
+              onPointerDown={e=>{dragged.current=false;dragY.current=e.clientY;e.currentTarget.setPointerCapture(e.pointerId);}}
+              onPointerUp={e=>{if(dragY.current!==null&&Math.abs(e.clientY-dragY.current)>30){dragged.current=true;setAskFull(e.clientY<dragY.current);}dragY.current=null;}} onPointerCancel={()=>{dragY.current=null;dragged.current=false;}}><i/></button>
             <div className="reader-ask-head">
               <span className="reader-ask-badge" aria-hidden="true">
                 <Sparkles size={13} />
@@ -2966,6 +2999,9 @@ const key = `${page}-${idx}`;
               </button>
             </div>
 
+            <div className="reader-ai-controls"><label>Mode <select className="reader-ai-mode" value={aiMode} onChange={e=>{if(ask.loading)stopAsk();const next=e.target.value as AiMode;setMode(next);setAiMode(next);}}><option value="auto">Auto</option><option value="device">On-device</option><option value="cloud">Cloud</option></select></label><button onClick={()=>setShowAiHistory(v=>!v)} aria-expanded={showAiHistory}>History ({aiHistory.length})</button></div>
+            {showAiHistory&&<div className="reader-ai-history">{aiHistory.length?aiHistory.map(entry=><button key={entry.id} onClick={()=>{stopAsk();setAsk({...entry,loading:false});setShowAiHistory(false);}}><strong>{ASK_LABEL[entry.action]} · Page {entry.page}</strong><small>{entry.source} · {entry.answer.slice(0,90)}</small></button>):<p>No saved answers yet.</p>}</div>}
+            <label className="reader-ai-recall"><input type="checkbox" checked={recallEnabled} onChange={e=>{setRecallEnabled(e.target.checked);try{localStorage.setItem("mypro.reader-recall",e.target.checked?"on":"off");}catch{}}}/> Chapter recall prompts</label>
             <blockquote className="reader-ask-passage">“{ask.passage}”</blockquote>
 
             <div className="reader-ask-actions" role="group" aria-label="Quick questions">
@@ -2992,7 +3028,7 @@ const key = `${page}-${idx}`;
               <input
                 value={ask.question}
                 maxLength={1000}
-                placeholder="Ask your own question…"
+                placeholder={ask.answer?"Ask a follow-up…":"Ask your own question…"}
                 aria-label="Your question about this passage"
                 onChange={(e) => setAsk({ ...ask, question: e.target.value })}
               />
@@ -3006,33 +3042,17 @@ const key = `${page}-${idx}`;
             </form>
 
             {(ask.loading || ask.answer || ask.error) && (
-              <div className="reader-ask-result" aria-live="polite">
-                {ask.loading ? (
-                  <span className="reader-ask-thinking">
-                    <Loading variant="inline" size={14} />
-                    Thinking about this passage…
-                  </span>
-                ) : ask.error ? (
-                  <p className="reader-ask-error" role="alert">
-                    {ask.error}
-                  </p>
-                ) : (
-                  <>
-                    <span className="reader-ask-kicker">{ASK_LABEL[ask.action ?? "explain"]}</span>
-                    <div className="reader-ask-answer">
-                      <Markdown text={ask.answer ?? ""} />
-                    </div>
-                    <div className="reader-ask-footer">
-                      <button type="button" onClick={copyAskAnswer}>
-                        <Copy size={13} /> Copy
-                      </button>
-                      <button type="button" onClick={saveAskAsNote} disabled={ask.saved}>
-                        {ask.saved ? <Check size={13} /> : <StickyNote size={13} />}
-                        {ask.saved ? "Saved" : "Save as note"}
-                      </button>
-                    </div>
-                  </>
-                )}
+              <div ref={askResultRef} className="reader-ask-result" aria-live="polite">
+                {ask.source&&<span className="reader-ask-kicker">{ask.source} · {ASK_LABEL[ask.action??"explain"]}</span>}
+                {ask.loading&&<div className="reader-ask-thinking"><Loading variant="inline" size={14}/>{ask.phase??"Thinking…"}<button onClick={stopAsk}>Stop</button></div>}
+                {ask.answer&&<div className="reader-ask-answer"><Markdown text={ask.answer}/></div>}
+                {ask.error&&<div role="alert" className="reader-ask-error"><p>{ask.error}</p><div className="reader-ask-footer"><button onClick={()=>void runAsk(ask.action??"explain")}>Retry</button>{onOpenAiSettings&&/download|model/i.test(ask.error)&&<button onClick={onOpenAiSettings}>Download model</button>}</div></div>}
+                {ask.historyWarning&&<p role="status">{ask.historyWarning}</p>}
+                {ask.answer&&!ask.loading&&!ask.error&&<div className="reader-ask-footer">
+                  <button type="button" onClick={copyAskAnswer}><Copy size={13}/> Copy</button>
+                  <button type="button" onClick={saveAskAsNote} disabled={ask.saved}>{ask.saved?<Check size={13}/>:<StickyNote size={13}/>} {ask.saved?"Saved":"Save as note"}</button>
+                  <button onClick={()=>void runAsk(ask.action??"explain")}>Retry</button>
+                </div>}
               </div>
             )}
           </section>

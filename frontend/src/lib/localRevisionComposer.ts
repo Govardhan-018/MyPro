@@ -72,7 +72,7 @@ export function revisionUnits(entries:KnowledgeEntry[],item:LibraryItem,doc:PdfT
 
 /** Deterministic source fragments; split on whitespace where possible, never
  * truncate text to fit the limited native context. */
-export async function makeRevisionParts(units:RevisionUnit[],sourceLabel=''):Promise<RevisionPart[]>{
+export async function makeRevisionParts(units:RevisionUnit[],sourceLabel='',maxChars=CHARS):Promise<RevisionPart[]>{
   const parts:RevisionPart[]=[];
   for(const unit of units){
     let text=unit.text.trim(),index=0;
@@ -80,7 +80,7 @@ export async function makeRevisionParts(units:RevisionUnit[],sourceLabel=''):Pro
     const firstLine=text.split('\n',1)[0].slice(0,100);
     while(text.length){
       const prefix=index?'Continuation — '+firstLine+'\n':'';
-      const capacity=CHARS-prefix.length;
+      const capacity=maxChars-prefix.length;
       let end=Math.min(capacity,text.length);
       if(end<text.length){const space=text.lastIndexOf(' ',end);if(space>capacity*.65)end=space;}
       const chunk=prefix+text.slice(0,end).trim();
@@ -97,7 +97,7 @@ export async function makeRevisionParts(units:RevisionUnit[],sourceLabel=''):Pro
 /** Reuse exact previous sections when every input fragment is still present
  * and identical. Editing/deleting a source invalidates that entire section;
  * new reading never forces a model call for unaffected older sections. */
-export function planLocalRevision(parts:RevisionPart[],previous:LocalRevisionInput|undefined,modelVersion:string,force=false):PlannedSection[]{
+export function planLocalRevision(parts:RevisionPart[],previous:LocalRevisionInput|undefined,modelVersion:string,force=false,maxChars=CHARS):PlannedSection[]{
   const byKey=new Map(parts.map(p=>[p.key,p]));
   const reused=new Map<string,{section:LocalRevisionSection;parts:RevisionPart[]}>();
   const claimed=new Set<string>();
@@ -116,7 +116,7 @@ export function planLocalRevision(parts:RevisionPart[],previous:LocalRevisionInp
   for(const part of parts){
     const old=reused.get(part.key);
     if(old){flush();if(!emitted.has(old.section)){emitted.add(old.section);plan.push({parts:old.parts,reused:old.section});}continue;}
-    if(size+part.text.length+2>CHARS)flush();
+    if(size+part.text.length+2>maxChars)flush();
     batch.push(part);size+=part.text.length+2;
   }
   flush();
@@ -144,11 +144,11 @@ export function validatedRevisionText(raw:string,allowance=130){
 }
 /** Bounded final synthesis takes only the existing section summaries, not the
  * entire PDF again. Allocate an explicit word budget to each batch. */
-export function synthesisBatches(texts:string[],cap:number){
+export function synthesisBatches(texts:string[],cap:number,maxChars=CHARS){
   const batches:string[]=[];let batch='';
   for(const text of texts){
-    if(text.length>1750)throw new Error('A model section exceeded the synthesis input limit.');
-    if(batch&&batch.length+text.length+2>1750){batches.push(batch);batch='';}
+    if(text.length>maxChars)throw new Error('A model section exceeded the synthesis input limit.');
+    if(batch&&batch.length+text.length+2>maxChars){batches.push(batch);batch='';}
     batch+=(batch?'\n\n':'')+text;
   }
   if(batch)batches.push(batch);

@@ -3,12 +3,12 @@
  * general HTTP cache. Health, finance, chat, Gmail and secret settings are
  * intentionally not admitted. Existing media/reader stores stay untouched.
  */
-export type SnapshotKey = 'habits' | 'schedules' | 'profile' | `calendar:${string}` | 'reading-sessions' | 'listening-sessions';
+export type SnapshotKey = 'habits' | 'schedules' | 'profile' | `calendar:${string}` | 'reading-sessions' | 'listening-sessions' | `reader-ai:${string}`;
 export interface Snapshot<T> { value: T; savedAt: string }
 interface StoredSnapshot<T> extends Snapshot<T> { owner: string; key: SnapshotKey }
 const DB = 'mypro-offline-v1';
 const STORE = 'snapshots';
-const allowed = (key: SnapshotKey) => ['habits','schedules','profile','reading-sessions','listening-sessions'].includes(key) || /^calendar:[^/]{1,100}$/.test(key);
+const allowed = (key: SnapshotKey) => ['habits','schedules','profile','reading-sessions','listening-sessions'].includes(key) || /^calendar:[^/]{1,100}$/.test(key) || /^reader-ai:[a-zA-Z0-9_-]{1,100}$/.test(key);
 function assertKey(key: SnapshotKey) { if (!allowed(key)) throw new Error('This data is not eligible for local snapshots'); }
 let owner: string | null = null;
 let generation = 0;

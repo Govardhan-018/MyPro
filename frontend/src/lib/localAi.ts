@@ -1,11 +1,13 @@
 import { inShell, onShellEvent, postToShell } from './shell';
 import { offlineOwner, offlineGeneration } from './offlineStore';
 
-export interface LocalModel { id: string; name: string; version: string; bytes: number; license?: string; installed: boolean; supported: boolean }
-export interface LocalAiStatus { models: LocalModel[]; selected: string; freeBytes: number; busy: boolean }
-export interface LocalAiResult { text: string; model: string; version: string }
-type Action = 'status' | 'download' | 'select' | 'remove' | 'infer' | 'cancel';
-type Params = { model?: string; task?: 'reader' | 'habit' | 'revision' | 'revision-synthesis'; input?: string; target?: string; wordLimit?: number };
+export type ModelState = "not downloaded"|"downloading"|"paused"|"verifying"|"ready"|"loading"|"active"|"failed";
+export type ReaderAction = "explain"|"simpler"|"example"|"summarize"|"define"|"quiz"|"ask";
+export interface LocalModel { id: string; name: string; version: string; bytes: number; license?: string; installed: boolean; supported: boolean; received?: number; state?: ModelState; resumeRequested?:boolean; description?:string; recommendedRamGB?:number; minimumRamGiB?:number; contextTokens?:number; maxInputChars?:number; experimental?:boolean; storedBytes?:number; hasFiles?:boolean }
+export interface LocalAiStatus { models: LocalModel[]; selected: string; freeBytes: number; busy: boolean; backend?: string; totalBytes?: number; modelStorageBytes?: number; canDownload?:boolean; deviceRamBytes?:number; availableRamBytes?:number }
+export interface LocalAiResult { text: string; model: string; version: string; backend?: string }
+type Action = 'status' | 'download' | 'select' | 'remove' | 'infer' | 'cancel' | 'pause';
+type Params = { model?: string; task?: 'reader' | 'habit' | 'revision' | 'revision-synthesis'; input?: string; target?: string; wordLimit?: number; readerAction?: ReaderAction };
 let counter = 0;
 export function localAiRequest<T>(action: Action, params: Params = {}, onUpdate?: (kind: string, data: unknown) => void) {
   const id = 'ai-' + Date.now().toString(36) + '-' + (++counter).toString(36) + '-' + Math.random().toString(36).slice(2, 10);
@@ -24,9 +26,11 @@ export function localAiRequest<T>(action: Action, params: Params = {}, onUpdate?
       if (offlineOwner() !== owner || offlineGeneration() !== generation) { finish(new Error('Account changed.')); return; }
       if (e.kind === 'error') finish(new Error(e.error || 'Local AI failed.'));
       else if (e.kind === 'result') finish(undefined, e.data as T);
-      else onUpdate?.(e.kind, e.data);
+      else { if(action==='download')watch(); onUpdate?.(e.kind, e.data); }
     });
-    const timer = setTimeout(() => { cancel(); }, action === 'download' ? 3600000 : action === 'infer' ? 150000 : 10000);
+    let timer: ReturnType<typeof setTimeout>;
+    const watch = () => { clearTimeout(timer); timer=setTimeout(() => cancel(), action === 'download' ? 300000 : action === 'infer' ? 150000 : 10000); };
+    watch();
     cancel = () => {
       if (ended) return;
       if (action === 'download' || action === 'infer') {
@@ -51,7 +55,7 @@ function checkOwner() {
 export async function localAiCacheKey(task: 'reader' | 'habit', input: string, status: LocalAiStatus) {
   const owner = checkOwner(), model = status.models.find(m => m.id === status.selected && m.installed);
   if (!owner || !model || !globalThis.crypto?.subtle) return null;
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([owner, task, input, model.version, 'prompt-v2-litert-0.16.0-cpu-2048-256'])));
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([owner, task, input, model.version, 'prompt-v3-litert-0.16.0-variable-context-256'])));
   return Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, '0')).join('');
 }
 export function readLocalAiCache(key: string | null) { checkOwner(); return key ? cache.get(key) : undefined; }

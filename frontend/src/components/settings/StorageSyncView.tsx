@@ -1,493 +1,108 @@
-import { LocalAiModels } from "./LocalAiModels";
 import { useState, useEffect } from "react";
-import {
-  Cloud,
-  HardDrive,
-  ArrowRight,
-  ArrowLeft,
-  Check,
-  CheckCircle2,
-  Download,
-  FileText,
-  Info,
-  MessageCircle as Sparkles,
-  Upload,
-  X,
-  AlertTriangle,
-  Lock,
-  Smartphone,
-  Laptop,
-} from "lucide-react";
+import { ArrowLeft, FileText, Ellipsis, Download, Trash2, RefreshCw } from "lucide-react";
 import type { LibraryItem } from "../../types/library";
-import {
-  getLocalDbUsage,
-  formatBytes,
-  performSupabaseUpload,
-  getPdfLocally,
-  getPdfBlobByAnyKey,
-  deletePdfLocally,
-} from "../../utils/pdfStorage";
+import { formatBytes, getPdfLocally, deletePdfLocally } from "../../utils/pdfStorage";
+import { localAiRequest, type LocalAiStatus } from "../../lib/localAi";
+import { inShell } from "../../lib/shell";
+import { offlineOwner } from "../../lib/offlineStore";
+import { outbox } from "../../lib/outbox";
 
 interface StorageSyncViewProps {
   books: LibraryItem[];
-  onUpdateBookStorage: (
-    title: string,
-    newStorageOption: "device" | "sync",
-    syncStatus: "local" | "synced",
-    lastSyncedAt?: string,
-  ) => void;
+  onUpdateBookStorage: (title:string, storage:"device"|"sync", status:"local"|"synced", time?:string)=>void;
   onBack: () => void;
   colorMode?: boolean;
 }
-
-export function StorageSyncView({
-  books,
-  onUpdateBookStorage,
-  onBack,
-  colorMode = false,
-}: StorageSyncViewProps) {
-  const [filter, setFilter] = useState<"all" | "local" | "cloud">("all");
-  const [localUsageBytes, setLocalUsageBytes] = useState<number>(0);
-  const [cloudUsageBytes, setCloudUsageBytes] = useState<number>(0);
-  const [syncingTitle, setSyncingTitle] = useState<string | null>(null);
-  const [syncProgress, setSyncProgress] = useState<number>(0);
-  const [toastMessage, setToastMessage] = useState<string>("");
-
-  // Confirmation Dialog State
-  const [confirmDialog, setConfirmDialog] = useState<{
-    isOpen: boolean;
-    book: LibraryItem | null;
-    targetMode: "device" | "sync";
-  }>({
-    isOpen: false,
-    book: null,
-    targetMode: "device",
-  });
-
-  // Calculate storage numbers
-  useEffect(() => {
-    // Read from IndexedDB
-    getLocalDbUsage().then(({ totalBytes }) => {
-      // If user has books marked local, ensure we reflect them
-      const localBooks = books.filter(
-        (b) => b.type === "Books" && (b.pdfStorageOption === "device" || b.syncStatus === "local"),
-      );
-      const calculatedLocal = localBooks.reduce((acc, b) => acc + (b.fileSizeBytes || 4800000), 0);
-      setLocalUsageBytes(Math.max(totalBytes, calculatedLocal));
-    });
-
-    const cloudBooks = books.filter(
-      (b) => b.type === "Books" && b.pdfStorageOption === "sync" && b.syncStatus === "synced",
-    );
-    const calculatedCloud = cloudBooks.reduce((acc, b) => acc + (b.fileSizeBytes || 8500000), 0);
-    setCloudUsageBytes(calculatedCloud);
-  }, [books]);
-
-  const triggerToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(""), 2800);
+type BookFile = {key:string; bytes:number; blob:Blob};
+export function StorageSyncView({books,onBack,colorMode=false}:StorageSyncViewProps){
+  const [files,setFiles]=useState<Record<string,BookFile>>({});
+  const [usage,setUsage]=useState<{usage:number;quota:number}|null>(null);
+  const [native,setNative]=useState<LocalAiStatus>();
+  const [sync,setSync]=useState(()=>outbox.status());
+  const [sort,setSort]=useState('title');
+  const [menu,setMenu]=useState<string|null>(null);
+  const [notice,setNotice]=useState('');
+  const [refresh,setRefresh]=useState(0);
+  const [persistent,setPersistent]=useState<boolean|null>(null);
+  const id=(book:LibraryItem)=>book.id??book.title;
+  const pdfBooks=books.filter(b=>b.pdfFileName||b.pdfStorageOption);
+  useEffect(()=>outbox.subscribe(setSync),[]);
+  useEffect(()=>{
+    let live=true;const owner=offlineOwner();
+    setFiles({});
+    void Promise.all(books.filter(b=>b.pdfFileName||b.pdfStorageOption).map(async book=>{
+      // Resolve real blobs using exact ID first. A title-only legacy file is
+      // not an account identifier and must never be offered for destructive action.
+      const key=book.id??(!owner?book.indexedDbKey??book.title:undefined);
+      if(!key)return;
+      const record=await getPdfLocally(key);
+      if(record?.blob)return [id(book),{key,bytes:record.blob.size,blob:record.blob}] as const;
+    })).then(rows=>{if(live&&owner===offlineOwner())setFiles(Object.fromEntries(rows.filter((r):r is NonNullable<typeof r>=>!!r)));});
+    void navigator.storage?.persisted?.().then(v=>{if(live)setPersistent(v);}).catch(()=>{});
+    void navigator.storage?.estimate?.().then(v=>{if(live&&v.usage!==undefined&&v.quota!==undefined)setUsage({usage:v.usage,quota:v.quota});}).catch(()=>{});
+    const request=inShell&&owner?localAiRequest<LocalAiStatus>('status'):null;
+    void request?.promise.then(v=>{if(live)setNative(v);}).catch(()=>{});
+    return()=>{live=false;request?.cancel();};
+  },[books,refresh]);
+  const bookBytes=Object.values(files).reduce((n,f)=>n+f.bytes,0);
+  const modelBytes=native?.modelStorageBytes??native?.models.reduce((n,m)=>n+(m.installed?m.bytes:m.received??0),0);
+  const webBytes=usage?.usage;
+  // Origin quota and physical disk capacity are different measures. Do not
+  // combine them into a fictional device-wide capacity.
+  const appBytes=webBytes===undefined?undefined:Math.max(0,webBytes-bookBytes);
+  const nativeCapacity=native?.totalBytes&&native.totalBytes>0?native.totalBytes:undefined;
+  const capacity=nativeCapacity??usage?.quota;
+  const free=nativeCapacity?Math.min(nativeCapacity,native!.freeBytes):usage?Math.max(0,usage.quota-usage.usage):undefined;
+  // Physical Android space includes other apps and reserved partitions. Never
+  // pretend the browser quota and physical capacity are additive.
+  const totalUsed=capacity!==undefined&&free!==undefined?Math.max(0,capacity-free):0;
+  const b=Math.min(totalUsed,bookBytes),m=Math.min(Math.max(0,totalUsed-b),nativeCapacity?(modelBytes??0):0);
+  const a=Math.min(Math.max(0,totalUsed-b-m),appBytes??0);
+  const remaining=Math.max(0,totalUsed-b-m-a);
+  const segments=capacity&&capacity>0?[b,m,a,remaining,free??0].map(v=>100*v/capacity):null;
+  const sorted=[...pdfBooks].sort((a,b)=>sort==='size'?(files[id(b)]?.bytes??-1)-(files[id(a)]?.bytes??-1):a.title.localeCompare(b.title));
+  const exportFile=async(book:LibraryItem)=>{
+    const file=files[id(book)]; if(!file)return;
+    const url=URL.createObjectURL(file.blob);const a=document.createElement('a');
+    a.href=url;a.download=book.pdfFileName??book.title+'.pdf';document.body.append(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),10000);setMenu(null);setNotice('Export requested. Check your downloads.');
   };
-
-  // Only display books with PDFs
-  const pdfBooks = books.filter((b) => b.type === "Books" && (b.pdfFileName || b.pdfStorageOption));
-
-  const filteredBooks = pdfBooks.filter((b) => {
-    const isCloud = b.pdfStorageOption === "sync" || b.syncStatus === "synced";
-    if (filter === "local") return !isCloud;
-    if (filter === "cloud") return isCloud;
-    return true;
-  });
-
-  // Trigger Confirmation
-  const promptStorageChange = (book: LibraryItem, targetMode: "device" | "sync") => {
-    setConfirmDialog({
-      isOpen: true,
-      book,
-      targetMode,
-    });
+  const remove=async(book:LibraryItem)=>{
+    const file=files[id(book)];if(!file||!window.confirm('Remove this local PDF? Keep the library record, reading progress, extracted text and notes. Export first if this is your only copy.'))return;
+    const removed=await deletePdfLocally(file.key).catch(()=>false);
+    setNotice(!removed?'Could not remove the PDF.':'Local PDF removed. Your book record and notes remain.');
+    setMenu(null);setRefresh(n=>n+1);
   };
+  return <div className={`page-content foundation-view storage-sync-view compact-storage ${colorMode?'color-mode':''}`}>
+    <header className="page-heading"><div><button className="settings-back-btn" onClick={onBack}><ArrowLeft size={18}/> Settings</button><h1>Storage &amp; sync</h1><p>PDF files and AI models stay on this device. Reading text, progress and supported records sync when connected.</p></div></header>
+    <section className="storage-summary">
+      <h2>On this device</h2>
+      <strong className="storage-total">{webBytes===undefined?'Storage unavailable':formatBytes(webBytes)}</strong>
+      <small>Web app storage{usage? ` · ${formatBytes(usage.quota)} estimated quota`:''}</small>
+      {segments&&<><div className="storage-overview-meter" aria-label={nativeCapacity?"Device storage breakdown (web app usage estimated)":"Estimated web storage breakdown"}>{segments.map((pct,i)=><i key={i} className={`storage-segment-${i}`} style={{width:pct+'%'}}/>)}</div><small>{nativeCapacity?`Device capacity ${formatBytes(nativeCapacity)} · Includes other apps and reserved space`:"Browser quota estimate · not total device capacity"}</small></>}
+      <dl className="storage-breakdown">
+        <div><dt><i className="storage-key storage-segment-0"/> PDFs on this account</dt><dd>{formatBytes(bookBytes)}</dd></div>
+        <div><dt><i className="storage-key storage-segment-2"/> Other web app data (estimate)</dt><dd>{appBytes===undefined?'Unknown':formatBytes(appBytes)}</dd></div>
+        <div><dt><i className="storage-key storage-segment-1"/> AI models (native)</dt><dd>{modelBytes===undefined?'Unknown':formatBytes(modelBytes)}</dd></div>
+        <div><dt><i className="storage-key storage-segment-4"/> {native?'Device free space':'Estimated web quota remaining'}</dt><dd>{native?formatBytes(native.freeBytes):usage?formatBytes(Math.max(0,usage.quota-usage.usage)):'Unknown'}</dd></div>
+      {nativeCapacity!==undefined&&<div><dt><i className="storage-key storage-segment-3"/> Other device / reserved</dt><dd>{formatBytes(remaining)}</dd></div>}
+      </dl>
+      {persistent!==null&&<div className="storage-sync-line"><small>{persistent?'Persistent storage granted':'Browser-managed storage may be evicted under pressure'}</small>{!persistent&&<button className="settings-inline-action" onClick={()=>void navigator.storage.persist().then(v=>{setPersistent(v);setNotice(v?'Persistent storage granted.':'This device did not grant persistent storage. Export important PDFs.');}).catch(()=>setNotice('Persistent storage unavailable.'))}>Protect storage</button>}</div>}
+      {native&&native.freeBytes<1024*1024*1024&&<p role="status">Device storage is low. Export important PDFs and free space before downloading models.</p>}
 
-  // Execute Confirmed Change
-  const executeStorageChange = async () => {
-    const { book, targetMode } = confirmDialog;
-    if (!book) return;
-
-    setConfirmDialog({ isOpen: false, book: null, targetMode: "device" });
-
-    if (targetMode === "sync") {
-      // Move from Local to Cloud — and only delete the local copy once the
-      // cloud really holds it. (It used to delete after a *simulated* upload,
-      // destroying the only copy of the book.)
-      setSyncingTitle(book.title);
-      setSyncProgress(0);
-      try {
-        await performSupabaseUpload(
-          book.pdfFileName || `${book.title}.pdf`,
-          book.fileSizeBytes || 0,
-          (pct) => setSyncProgress(pct),
-        );
-        await deletePdfLocally(book.title);
-        onUpdateBookStorage(book.title, "sync", "synced", "Just now");
-        triggerToast(`“${book.title}” moved to cloud storage.`);
-      } catch (error) {
-        triggerToast(error instanceof Error ? error.message : "Could not upload this PDF.");
-      } finally {
-        setSyncingTitle(null);
-      }
-    } else {
-      // Move from Cloud to Local. There is no cloud copy to download (see
-      // performSupabaseUpload), so never write a placeholder in its place —
-      // that used to store a fake "PDF" the reader could not open.
-      const existing = await getPdfLocally(book.title).catch(() => null);
-      if (existing) {
-        onUpdateBookStorage(book.title, "device", "local");
-        triggerToast(`“${book.title}” is stored on this device.`);
-      } else {
-        triggerToast(`There’s no cloud copy of “${book.title}” to download — import the PDF again on this device.`);
-      }
-    }
-  };
-
-  /**
-   * Save the PDF held on this device to the downloads folder. It used to show
-   * an "Exporting…" message and export nothing.
-   */
-  const exportPdf = async (book: LibraryItem) => {
-    const blob = await getPdfBlobByAnyKey([book.id, book.indexedDbKey, book.title]).catch(() => null);
-    if (!blob) {
-      triggerToast(`There’s no copy of “${book.title}” on this device to export.`);
-      return;
-    }
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = book.pdfFileName || `${book.title}.pdf`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    triggerToast(`“${book.title}” saved to your downloads.`);
-  };
-
-  const cloudLimitBytes = 5 * 1024 * 1024 * 1024; // 5 GB Supabase Free Tier
-  const cloudPercent = Math.min(100, Math.round((cloudUsageBytes / cloudLimitBytes) * 100));
-
-  return (
-    <div className={`page-content foundation-view storage-sync-view ${colorMode ? "color-mode" : ""}`}>
-      {/* Header */}
-      <header className="page-heading">
-        <div>
-          <button type="button" className="settings-back-btn" onClick={onBack}>
-            <ArrowLeft size={16} />
-            <span>Settings</span>
-          </button>
-          <div className="eyebrow muted-eyebrow">STORAGE & PRIVACY</div>
-          <h1>Storage & Sync Management</h1>
-          <p>
-            Choose where your PDF documents live. Store documents locally on this device
-            using IndexedDB or sync them across devices via your private Supabase bucket.
-          </p>
-        </div>
-      </header>
-
-      <LocalAiModels />
-      {/* Storage Overview Cards */}
-      <section className="storage-overview-grid">
-        {/* Local Storage Card */}
-        <div className="glass-card storage-stat-card">
-          <div className="stat-card-header">
-            <div className="stat-icon local-icon">
-              <HardDrive size={18} />
-            </div>
-            <div>
-              <span className="section-kicker">LOCAL STORAGE</span>
-              <h3>IndexedDB Device Storage</h3>
-            </div>
-            <span className="badge-local-pill">Offline Ready</span>
-          </div>
-
-          <div className="storage-capacity-display">
-            <strong>{formatBytes(localUsageBytes)}</strong>
-            <span>used on this laptop/browser</span>
-          </div>
-
-          <div className="storage-meter-track">
-            <div
-              className="storage-meter-fill local-fill"
-              style={{ width: `${Math.min(100, Math.max(8, (localUsageBytes / (50 * 1024 * 1024)) * 100))}%` }}
-            />
-          </div>
-
-          <p className="stat-card-note">
-            <Info size={13} />
-            Documents stored locally never leave your device and remain accessible without internet.
-          </p>
-        </div>
-
-        {/* Cloud Storage Card */}
-        <div className="glass-card storage-stat-card">
-          <div className="stat-card-header">
-            <div className="stat-icon cloud-icon">
-              <Cloud size={18} />
-            </div>
-            <div>
-              <span className="section-kicker">MYPRO CLOUD SYNC</span>
-              <h3>Private Supabase Vault</h3>
-            </div>
-            <span className="badge-sync-pill">Encrypted</span>
-          </div>
-
-          <div className="storage-capacity-display">
-            <strong>{formatBytes(cloudUsageBytes)}</strong>
-            <span>of 5.0 GB cloud quota used ({cloudPercent}%)</span>
-          </div>
-
-          <div className="storage-meter-track">
-            <div
-              className="storage-meter-fill cloud-fill"
-              style={{ width: `${Math.max(12, cloudPercent)}%` }}
-            />
-          </div>
-
-          <p className="stat-card-note">
-            <Lock size={13} />
-            Documents are encrypted at rest in your private Supabase Storage bucket and sync reading progress.
-          </p>
-        </div>
-      </section>
-
-      {/* Books Storage Table Section */}
-      <section className="glass-card storage-books-table-card">
-        <div className="table-card-header">
-          <div>
-            <span className="section-kicker">MANAGED DOCUMENTS</span>
-            <h2>PDF Books & Storage Mode</h2>
-          </div>
-
-          {/* Filter Pills */}
-          <div className="storage-filter-pills" role="tablist">
-            <button
-              type="button"
-              className={filter === "all" ? "active" : ""}
-              onClick={() => setFilter("all")}
-            >
-              All Books ({pdfBooks.length})
-            </button>
-            <button
-              type="button"
-              className={filter === "local" ? "active" : ""}
-              onClick={() => setFilter("local")}
-            >
-              <HardDrive size={13} />
-              Local Device ({pdfBooks.filter((b) => b.pdfStorageOption === "device" || b.syncStatus === "local").length})
-            </button>
-            <button
-              type="button"
-              className={filter === "cloud" ? "active" : ""}
-              onClick={() => setFilter("cloud")}
-            >
-              <Cloud size={13} />
-              Cloud Synced ({pdfBooks.filter((b) => b.pdfStorageOption === "sync" || b.syncStatus === "synced").length})
-            </button>
-          </div>
-        </div>
-
-        {/* Books List */}
-        <div className="storage-books-list">
-          {filteredBooks.map((book) => {
-            const isCloud = book.pdfStorageOption === "sync" || book.syncStatus === "synced";
-            const isCurrentlySyncing = syncingTitle === book.title;
-
-            return (
-              <div className="storage-book-row" key={book.title}>
-                {/* Book Artwork & Title */}
-                <div className="book-id-col">
-                  <div className="book-row-cover">
-                    {book.image ? <img src={book.image} alt={book.title} /> : <FileText size={20} />}
-                  </div>
-                  <div>
-                    <strong>{book.title}</strong>
-                    <span className="book-creator">{book.creator}</span>
-                    <span className="book-filename">{book.pdfFileName || `${book.title}.pdf`}</span>
-                  </div>
-                </div>
-
-                {/* Storage Badge & Size */}
-                <div className="storage-badge-col">
-                  {isCloud ? (
-                    <span className="badge-synced">
-                      <Cloud size={13} />
-                      Synced (Supabase)
-                    </span>
-                  ) : (
-                    <span className="badge-local">
-                      <HardDrive size={13} />
-                      Local (IndexedDB)
-                    </span>
-                  )}
-                  <span className="file-size-info">{book.fileSizeFormatted || "4.8 MB"}</span>
-                </div>
-
-                {/* Status Column */}
-                <div className="storage-status-col">
-                  {isCurrentlySyncing ? (
-                    <div className="syncing-status-box">
-                      <div className="syncing-header">
-                        <span>Uploading...</span>
-                        <strong>{syncProgress}%</strong>
-                      </div>
-                      <div className="syncing-bar">
-                        <div className="syncing-bar-fill" style={{ width: `${syncProgress}%` }} />
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="status-meta">
-                      <span className="status-label">
-                        {isCloud ? "Cross-device synced" : "Offline on this device"}
-                      </span>
-                      <small className="last-sync-time">
-                        {isCloud
-                          ? book.lastSyncedAt
-                            ? `Last synced ${book.lastSyncedAt}`
-                            : "Not synced yet"
-                          : "No cloud upload"}
-                      </small>
-                    </div>
-                  )}
-                </div>
-
-                {/* Actions Column */}
-                <div className="storage-actions-col">
-                  {isCloud ? (
-                    <>
-                      <button
-                        type="button"
-                        className="storage-action-btn move-btn"
-                        onClick={() => promptStorageChange(book, "device")}
-                        title="Move PDF from Supabase cloud to local IndexedDB"
-                      >
-                        <HardDrive size={14} />
-                        <span>Move to Local</span>
-                      </button>
-
-                    </>
-                  ) : (
-                    /* Cloud storage for PDFs doesn't exist yet, so this can only
-                       say so — it used to be a button that always failed. */
-                    <span className="storage-action-btn storage-soon" title="Cloud storage for PDFs isn’t available yet">
-                      <Cloud size={14} />
-                      <span>Cloud · soon</span>
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    className="storage-action-btn download-btn"
-                    onClick={() => void exportPdf(book)}
-                    title="Save this PDF to your downloads"
-                    aria-label={`Export ${book.title} PDF`}
-                  >
-                    <Download size={14} />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-
-          {filteredBooks.length === 0 && (
-            <div className="storage-empty-state">
-              <FileText size={24} />
-              <strong>No matching documents in this view</strong>
-              <span>Import PDFs into your Library to manage their storage.</span>
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Confirmation Dialog Before Changing Storage Modes */}
-      {confirmDialog.isOpen && confirmDialog.book && (
-        <div className="modal-backdrop" onMouseDown={() => setConfirmDialog({ isOpen: false, book: null, targetMode: "device" })}>
-          <div
-            className="confirmation-modal glass-card"
-            onMouseDown={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-          >
-            <div className="confirm-icon-wrap">
-              {confirmDialog.targetMode === "sync" ? (
-                <div className="confirm-icon cloud-icon">
-                  <Cloud size={24} />
-                </div>
-              ) : (
-                <div className="confirm-icon local-icon">
-                  <HardDrive size={24} />
-                </div>
-              )}
-            </div>
-
-            <div className="confirm-content">
-              <h3>
-                {confirmDialog.targetMode === "sync"
-                  ? "Move PDF to MyPro Cloud?"
-                  : "Move PDF to Local Device Only?"}
-              </h3>
-              <p>
-                {confirmDialog.targetMode === "sync" ? (
-                  <>
-                    This will encrypt and upload <strong>“{confirmDialog.book.title}”</strong> (
-                    {confirmDialog.book.fileSizeFormatted || "4.8 MB"}) to your private Supabase
-                    Storage bucket. Your bookmarks and reading position will synchronize across all
-                    your authenticated devices.
-                  </>
-                ) : (
-                  <>
-                    This will store <strong>“{confirmDialog.book.title}”</strong> exclusively in
-                    this browser’s local IndexedDB and remove the cloud copy from Supabase. Offline
-                    reading will remain fully functional, but reading progress will no longer sync to
-                    other devices.
-                  </>
-                )}
-              </p>
-
-              <div className="privacy-guarantee-pill">
-                <Lock size={13} />
-                <span>Zero automatic uploads. You maintain complete control over where files are stored.</span>
-              </div>
-            </div>
-
-            <div className="confirm-actions">
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() => setConfirmDialog({ isOpen: false, book: null, targetMode: "device" })}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="primary-button confirm-action-btn"
-                onClick={executeStorageChange}
-              >
-                {confirmDialog.targetMode === "sync" ? (
-                  <>
-                    <Upload size={15} /> Upload & Move to Cloud
-                  </>
-                ) : (
-                  <>
-                    <HardDrive size={15} /> Move to Local Device
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="app-toast" role="status">
-          <CheckCircle2 size={16} /> {toastMessage}
-        </div>
-      )}
-    </div>
-  );
+    </section>
+    <section className="storage-summary">
+      <h2>Sync</h2><div className="storage-sync-line"><div><strong>{sync.pending} waiting · {sync.rejected} to review</strong><small>{sync.lastSyncedAt?'Last sync '+new Date(sync.lastSyncedAt).toLocaleString():'No sync confirmed this session'}</small></div><button className="settings-inline-action" disabled={sync.syncing} onClick={()=>void outbox.flush()}><RefreshCw size={16}/> {sync.syncing?'Syncing…':'Sync now'}</button></div>
+    </section>
+    <section className="storage-summary">
+      <div className="storage-list-head"><h2>PDF books ({pdfBooks.length})</h2><select aria-label="Sort books" value={sort} onChange={e=>setSort(e.target.value)}><option value="title">Title</option><option value="size">Size</option></select></div>
+      {sorted.map(book=>{const k=id(book),file=files[k];return <div className="compact-book" key={k}>
+        <div className="compact-book-info"><FileText size={22}/><div><strong>{book.title}</strong><small title={book.pdfFileName}>{book.pdfFileName??book.title+'.pdf'}</small><small>{file?formatBytes(file.bytes)+' · On this device':book.fileSizeBytes!==undefined?formatBytes(book.fileSizeBytes)+' · Catalog size; local file not verified':'Local file not verified'}</small></div>
+        <button aria-label={`Options for ${book.title}`} className="icon-button" onClick={()=>setMenu(menu===k?null:k)} aria-expanded={menu===k}><Ellipsis size={20}/></button></div>
+        {menu===k&&<div className="compact-book-actions"><button className="settings-inline-action" disabled={!file} onClick={()=>void exportFile(book)}><Download size={16}/> Export PDF</button><button className="settings-inline-action" disabled={!file} onClick={()=>void remove(book)}><Trash2 size={16}/> Remove local PDF</button></div>}
+      </div>;})}
+      {!sorted.length&&<p className="muted">No PDF books in your library.</p>}
+    </section>
+    {notice&&<p role="status">{notice}</p>}
+  </div>;
 }

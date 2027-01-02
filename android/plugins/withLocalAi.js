@@ -13,6 +13,10 @@ module.exports=function(config){
       if(!m['uses-permission'].some(p=>p.$['android:name']===name))m['uses-permission'].push({$:{'android:name':name}});
     }
     const a=m.application[0];a.service??=[];
+    a['uses-native-library']??=[];
+    for(const name of ['libOpenCL.so','libvndksupport.so']){
+      if(!a['uses-native-library'].some(lib=>lib.$['android:name']===name))a['uses-native-library'].push({$:{'android:name':name,'android:required':'false'}});
+    }
     if(!a.service.some(s=>s.$['android:name']==='.localai.LocalAiService'))a.service.push({$:{'android:name':'.localai.LocalAiService','android:exported':'false','android:process':':localai'}});
     return c;
   });
@@ -93,9 +97,13 @@ allprojects { p ->
     // The public, pinned model catalog is build configuration, optionally
     // supplied via MYPRO_LOCAL_AI_CATALOG (JSON array), not a runtime input.
     const catalog=JSON.parse(process.env.MYPRO_LOCAL_AI_CATALOG || fs.readFileSync(path.join(__dirname,'localai-models.json'),'utf8'));
-    if(!Array.isArray(catalog)||catalog.length===0||new Set(catalog.map(x=>x.id)).size!==catalog.length)throw Error('Invalid local AI catalog');
+    if(!Array.isArray(catalog)||catalog.length===0||new Set(catalog.map(x=>x.id)).size!==catalog.length||new Set(catalog.map(x=>x.revision)).size!==catalog.length)throw Error('Invalid local AI catalog');
     for(const m of catalog){
       if(!/^[a-z0-9-]{1,60}$/.test(m.id)||!/^[a-f0-9]{40}$/.test(m.revision)||!/^[a-f0-9]{64}$/.test(m.sha256)||!Number.isSafeInteger(m.bytes)||m.bytes<=0||!Number.isInteger(m.minimumRamGiB)||m.minimumRamGiB<1||typeof m.name!=='string'||typeof m.license!=='string')throw Error('Invalid local AI artifact metadata');
+      // The engine context must fit the artifact's exported KV cache, not a global 2048-token assumption.
+      if(m.contextTokens!==undefined&&(!Number.isInteger(m.contextTokens)||m.contextTokens<1024||m.contextTokens>2048))throw Error('Invalid local AI context limit');
+      if(m.maxInputChars!==undefined&&(!Number.isInteger(m.maxInputChars)||m.maxInputChars<600||m.maxInputChars>2400))throw Error('Invalid local AI input limit');
+      if(m.recommendedRamGB!==undefined&&(!Number.isInteger(m.recommendedRamGB)||m.recommendedRamGB<m.minimumRamGiB))throw Error('Invalid local AI RAM recommendation');
       const url=new URL(m.url);
       if(url.origin!=='https://huggingface.co'||!url.pathname.includes('/resolve/'+m.revision+'/')||!url.pathname.endsWith('.litertlm')||url.search||url.hash)throw Error('Invalid local AI artifact URL');
     }

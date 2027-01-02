@@ -49,3 +49,14 @@ export function highlightSegments(text: string, highlights: readonly Annotation[
   }
   return out;
 }
+
+/** For AI questions only, include an incomplete edge word caused by the OS's
+ * character-based handles. Preserve the exact Range for saved highlights. */
+export function completePassageWords(part:PassagePart, paragraph:string):PassagePart {
+  if(paragraph.slice(part.start,part.start+part.text.length)!==part.text)return part;
+  const word=(c:string)=>/[\p{L}\p{M}\p{N}]/u.test(c);
+  let start=part.start,end=start+part.text.length;
+  while(start>0&&word(paragraph[start-1])&&word(paragraph[start]))start--;
+  while(end<paragraph.length&&word(paragraph[end-1])&&word(paragraph[end]))end++;
+  return {...part,start,text:paragraph.slice(start,end)};
+}

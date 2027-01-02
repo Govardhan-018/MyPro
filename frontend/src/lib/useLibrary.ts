@@ -4,6 +4,7 @@ import { api, ApiError } from './api';
 import { isApiConfigured } from './env';
 import { itemToCreateBody, itemToPatchBody, rowToItem } from './libraryMap';
 import { outbox } from './outbox';
+import { offlineGeneration } from './offlineStore';
 
 /**
  * The last library this device saw, per user, so the app opens with your
@@ -87,8 +88,11 @@ export function useLibrary(seed: LibraryItem[]): LibraryState {
   const [offline, setOffline] = useState(false);
 
   const load = useCallback(async () => {
+    const owner=userId(), generation=offlineGeneration();
+    const current=()=>userId()===owner&&offlineGeneration()===generation;
     try {
       const rows = await api.library.list();
+      if(!current())return;
       const fresh = rows.map(rowToItem);
       // An item with changes still waiting in the outbox keeps this device's
       // copy: the server has not seen them yet, and showing its older progress
@@ -103,6 +107,7 @@ export function useLibrary(seed: LibraryItem[]): LibraryState {
       setError(null);
       setOffline(false);
     } catch (caught) {
+      if(!current())return;
       const cached = readCache();
       if (cached && isNetworkFailure(caught)) {
         setItems(cached);
@@ -112,7 +117,7 @@ export function useLibrary(seed: LibraryItem[]): LibraryState {
         setError(message(caught));
       }
     } finally {
-      setLoading(false);
+      if(current())setLoading(false);
     }
   }, []);
 
@@ -128,7 +133,8 @@ export function useLibrary(seed: LibraryItem[]): LibraryState {
   // Keep the offline copy current with every local change.
   useEffect(() => {
     if (!configured || loading || error) return;
-    const timer = window.setTimeout(() => writeCache(items), 400);
+    const owner=userId(), generation=offlineGeneration();
+    const timer = window.setTimeout(() => {if(userId()===owner&&offlineGeneration()===generation)writeCache(items);}, 400);
     return () => window.clearTimeout(timer);
   }, [configured, loading, error, items]);
 
@@ -166,7 +172,7 @@ export function useLibrary(seed: LibraryItem[]): LibraryState {
       if (!configured || !item.id) return;
       const body = itemToPatchBody(item);
       if (positionChanged) body.position_at = new Date().toISOString();
-      outbox.push({ kind: 'library.patch', itemId: item.id, body });
+      if(!outbox.push({ kind: 'library.patch', itemId: item.id, body }))setError('Could not queue your library change. Keep this page open and retry when storage is available.');
     },
     [configured],
   );
@@ -192,6 +198,7 @@ export function useLibrary(seed: LibraryItem[]): LibraryState {
    */
   const updateItem = useCallback(
     (key: string, patch: (item: LibraryItem) => LibraryItem, cacheImmediately = false) => {
+      const owner=userId(),generation=offlineGeneration();
       setItems((current) => {
         const index = current.findIndex((item) => item.id === key);
         const target = index === -1 ? current.findIndex((item) => item.title === key) : index;
@@ -204,6 +211,7 @@ export function useLibrary(seed: LibraryItem[]): LibraryState {
         // reopen cannot lose the latest position. Other callers keep the
         // existing debounced cache path.
         queueMicrotask(() => {
+          if(userId()!==owner||offlineGeneration()!==generation)return;
           if (cacheImmediately && configured) writeCache(next);
           persist(updated, positionOf(previous) !== positionOf(updated));
         });
@@ -220,7 +228,9 @@ export function useLibrary(seed: LibraryItem[]): LibraryState {
         setItems((current) => [local, ...current]);
         return local;
       }
+      const owner=userId(),generation=offlineGeneration();
       const row = await api.library.create(itemToCreateBody(item));
+      if(userId()!==owner||offlineGeneration()!==generation)throw new Error("Account changed.");
       const mapped = rowToItem(row);
       setItems((current) => [mapped, ...current]);
       return mapped;
@@ -231,7 +241,9 @@ export function useLibrary(seed: LibraryItem[]): LibraryState {
   const removeItem = useCallback(
     async (item: LibraryItem) => {
       // Do not optimistically hide a book when its server deletion failed.
+      const owner=userId(),generation=offlineGeneration();
       if (configured && item.id) await api.library.remove(item.id);
+      if(userId()!==owner||offlineGeneration()!==generation)throw new Error("Account changed.");
       setItems((current) => current.filter((entry) => entry !== item && (!item.id || entry.id !== item.id)));
     },
     [configured],

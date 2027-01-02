@@ -16,6 +16,11 @@ test('Expo 52 prebuild aligns the Kotlin compiler and Gradle tools with LiteRT',
   }:require(name),__dirname,URL,process:{env:{}}};
   vm.runInNewContext(fs.readFileSync(pluginPath,'utf8'),context,{filename:pluginPath});
   context.module.exports({});
+  const manifest={modResults:{manifest:{application:[{}]}}};
+  mods.manifest(manifest);mods.manifest(manifest);
+  const libraries=manifest.modResults.manifest.application[0]['uses-native-library'];
+  assert.equal(libraries.length,2);
+  for(const lib of ['libOpenCL.so','libvndksupport.so'])assert.ok(libraries.some(x=>x.$['android:name']===lib&&x.$['android:required']==='false'));
   const root={modResults:{language:'groovy',contents:`buildscript {
     dependencies {
       classpath('com.android.tools.build:gradle')
@@ -54,6 +59,13 @@ test('Expo 52 prebuild aligns the Kotlin compiler and Gradle tools with LiteRT',
     assert.equal(fs.readFileSync(wrapper,'utf8'),generated);
     assert.match(generated,/gradle-8\.11\.1-all\.zip\nnetworkTimeout=10000/);
     assert.ok(fs.existsSync(path.join(temp,'app/src/main/java/com/mypro/app/localai/LocalAiService.java')));
-    assert.ok(fs.existsSync(path.join(temp,'app/src/main/assets/mypro_local_ai_catalog.json')));
+    assert.ok(fs.existsSync(path.join(temp,'app/src/main/java/com/mypro/app/localai/LocalAiTransfer.java')));
+    const catalog=JSON.parse(fs.readFileSync(path.join(temp,'app/src/main/assets/mypro_local_ai_catalog.json'),'utf8'));
+    assert.deepEqual(catalog,JSON.parse(fs.readFileSync(path.join(__dirname,'localai-models.json'),'utf8')));
+    assert.equal(catalog.length,5);
+    assert.equal(new Set(catalog.map(m=>m.id)).size,5);
+    assert.equal(catalog[0].bytes,347251840);
+    assert.equal(catalog.find(m=>m.id==='gemma-4-e2b').revision,'6e5c4f1e395deb959c494953478fa5cec4b8008f');
+    assert.equal(catalog.find(m=>m.id==='gemma-4-e4b').revision,'9695417f248178c63a9f318c6e0c56cb917cb837');
   }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });

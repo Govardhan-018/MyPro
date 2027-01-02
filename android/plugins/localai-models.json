@@ -1,5 +1,50 @@
 [
   {
+    "id": "qwen3-06b-int4",
+    "name": "Qwen3 0.6B INT4",
+    "revision": "6aa2daf8aba4aa456797fb8040b36a3948bcfda7",
+    "url": "https://huggingface.co/litert-community/Qwen3-0.6B-int4/resolve/6aa2daf8aba4aa456797fb8040b36a3948bcfda7/qwen3_0.6b_nothink_q4_block32_ekv1280.litertlm",
+    "bytes": 347251840,
+    "sha256": "2df6821ec12702dafd33915e7a1a1adc7c4b053f3672fd9555dfaf3a114c4139",
+    "minimumRamGiB": 3,
+    "recommendedRamGB": 4,
+    "license": "Apache-2.0",
+    "description": "Lightest \u00b7 short explanations and definitions",
+    "contextTokens": 1280,
+    "maxInputChars": 1600,
+    "experimental": false
+  },
+  {
+    "id": "qwen25-15b",
+    "name": "Qwen 2.5 1.5B Instruct",
+    "revision": "19edb84c69a0212f29a6ef17ba0d6f278b6a1614",
+    "url": "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/19edb84c69a0212f29a6ef17ba0d6f278b6a1614/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm",
+    "bytes": 1597931520,
+    "sha256": "faa60663b333290c1496c499828b21d3e3254a788cacd8cce917ce0f761a2dc9",
+    "minimumRamGiB": 5,
+    "recommendedRamGB": 6,
+    "license": "Apache-2.0",
+    "description": "Balanced \u00b7 reader and habit coaching",
+    "contextTokens": 2048,
+    "maxInputChars": 2400,
+    "experimental": false
+  },
+  {
+    "id": "deepseek-r1-15b",
+    "name": "DeepSeek R1 Distill 1.5B",
+    "revision": "e34bb88632342d1f9640bad579a45134eb1cf988",
+    "url": "https://huggingface.co/litert-community/DeepSeek-R1-Distill-Qwen-1.5B/resolve/e34bb88632342d1f9640bad579a45134eb1cf988/DeepSeek-R1-Distill-Qwen-1.5B_multi-prefill-seq_q8_ekv4096.litertlm",
+    "bytes": 1833451520,
+    "sha256": "69b35f01759eed765641ab4af589bbe98131fd2825662a086d9037409b8c1295",
+    "minimumRamGiB": 5,
+    "recommendedRamGB": 6,
+    "license": "MIT",
+    "description": "Reasoning model \u00b7 may answer more slowly",
+    "contextTokens": 2048,
+    "maxInputChars": 2400,
+    "experimental": true
+  },
+  {
     "id": "gemma-4-e2b",
     "name": "Gemma 4 E2B IT",
     "revision": "6e5c4f1e395deb959c494953478fa5cec4b8008f",
@@ -7,7 +52,12 @@
     "bytes": 2588147712,
     "sha256": "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
     "minimumRamGiB": 7,
-    "license": "Apache-2.0"
+    "license": "Apache-2.0",
+    "recommendedRamGB": 8,
+    "description": "More capable \u00b7 detailed explanations",
+    "contextTokens": 2048,
+    "maxInputChars": 2400,
+    "experimental": false
   },
   {
     "id": "gemma-4-e4b",
@@ -17,6 +67,11 @@
     "bytes": 3654467584,
     "sha256": "f335f2bfd1b758dc6476db16c0f41854bd6237e2658d604cbe566bcefd00a7bc",
     "minimumRamGiB": 10,
-    "license": "Apache-2.0"
+    "license": "Apache-2.0",
+    "recommendedRamGB": 12,
+    "description": "Largest \u00b7 more demanding reasoning and context",
+    "contextTokens": 2048,
+    "maxInputChars": 2400,
+    "experimental": false
   }
 ]
