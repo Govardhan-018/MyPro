@@ -926,3 +926,12 @@ edit/delete uses a compare-and-set updated_at check on the existing RLS table.
 No Ledger/Health changes. Verify 0049 on disposable Postgres after 0048
 including RLS, conflicts, concurrent retries, rollback and deletion before
 any production SQL or rollout. Production migration/deployment not approved.
+
+### Offline schedule receipts (0050, review only)
+0049 parser fix and 0050 service-only schedule mutation RPC have passed disposable
+PGlite engine tests after 0048. 0050 records owner/operation identity, stable
+request fingerprint, and authority revision, with a transaction wrapping the
+existing schedule save/delete RPC. Only explicitly supported push/in-app
+notify/chat_message drafts are accepted. Email/report schedules remain online.
+Apply 0049 then 0050 before deploying the new clients and Render endpoints;
+production migration/merge is not authorized. No new cloud Health backup.

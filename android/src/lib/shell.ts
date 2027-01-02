@@ -24,7 +24,7 @@ export const WEB_URL = stripSlash(process.env.EXPO_PUBLIC_WEB_URL);
 export const isWebConfigured = Boolean(WEB_URL);
 
 /** The marker this build announces itself with. Bump on a breaking shell change. */
-export const SHELL_VERSION = '1.2';
+export const SHELL_VERSION = '1.3';
 
 /**
  * Injected before the page's own scripts run, so `window.__MYPRO_SHELL__` is
@@ -35,7 +35,7 @@ export const SHELL_VERSION = '1.2';
  * The trailing `true;` is required: react-native-webview warns when injected
  * JavaScript does not end in a literal value.
  */
-export const INJECTED_BEFORE = `window.__MYPRO_SHELL__ = '${SHELL_VERSION}'; true;`;
+export const INJECTED_BEFORE = `window.__MYPRO_SHELL__ = '${SHELL_VERSION}'; window.__MYPRO_DRAFT_ALARMS__ = true; true;`;
 
 /**
  * Whether to run as the WebView shell (the default) or the legacy native

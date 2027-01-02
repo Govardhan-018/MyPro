@@ -420,7 +420,7 @@ export function CalendarView({ focus }: { focus?: DeepLinkFocus }) {
         </button>
       </div>
 
-      {Boolean(calendar.pending) && <div className="data-banner" role="status">Calendar changes saved on this device. New or changed reminders take effect after sync.</div>}
+      {Boolean(calendar.pending) && <div className="data-banner" role="status">Calendar changes saved on this device. Supported Android drafts may have a local alarm; other reminders change only after sync.</div>}
       {Boolean(calendar.needsReview) && <div className="data-banner data-banner-error" role="alert">A calendar change needs review. It is retained on this device.</div>}
       {(calendar.savedAt || schedules.savedAt) && <div className="data-banner" role="status">Showing saved agenda. Refresh when connected.</div>}
       <div className="cal-layout">

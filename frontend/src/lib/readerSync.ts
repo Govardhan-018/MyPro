@@ -10,8 +10,8 @@ import { readHighlightOffset } from './highlightOffsets';
  * and auto-saves a full snapshot on every change. Rather than round-trip server
  * ids back into the reader mid-session, we:
  *   - load the saved annotations/bookmarks when a book opens, and
- *   - reconcile the final snapshot against that loaded state when it closes
- *     (create the new ones, delete the removed ones) + record a reading session.
+ *   - reconcile each snapshot against the loaded state and durably queue changes,
+ *     then record a reading session on close.
  * Each open reloads from the server, so ids never need to flow backwards.
  */
 
@@ -101,6 +101,9 @@ interface ServerState {
   bookmarkIdByPage: Map<number, string>;
   annotations: AnnotationRow[];
   bookmarks: Record<string, unknown>[];
+  /** Stable UUID for any legacy non-UUID UI id. */
+  localIds:Map<string,string>;
+  tagsById:Map<string,string>;
 }
 
 export interface ReaderSync {
@@ -108,7 +111,7 @@ export interface ReaderSync {
   begin: (itemId: string) => void;
   /** Record the loaded server annotations/bookmarks for later diffing. */
   setServer: (itemId: string, annotations: AnnotationRow[], bookmarks: Record<string, unknown>[]) => void;
-  /** Stash the reader's latest snapshot (overwrites). */
+  /** Persist incremental changes and retain the latest snapshot. */
   snapshot: (snap: ReaderSnapshot) => void;
   /** Reconcile the final snapshot to the server and log the session. */
   flush: (itemId: string) => void;
@@ -124,7 +127,7 @@ export function useReaderSync(configured: boolean): ReaderSync {
   const begin = useCallback((itemId: string) => {
     startedAt.current = new Date().toISOString();
     startPage.current = null;
-    server.current = { itemId, baselineKnown: false, annotationIds: new Set(), bookmarkIdByPage: new Map(), annotations: [], bookmarks: [] };
+    server.current = { itemId, baselineKnown: false, annotationIds: new Set(), bookmarkIdByPage: new Map(), annotations: [], bookmarks: [], localIds:new Map(),tagsById:new Map() };
     snap.current = null;
   }, []);
 
@@ -142,101 +145,70 @@ export function useReaderSync(configured: boolean): ReaderSync {
     [],
   );
 
+  /** Save the diff on each reader snapshot, not just on close. The local
+   * baseline advances only for successfully journaled operations. The close
+   * still records exactly one reading session. */
+  const persist=useCallback((state:ServerState,latest:ReaderSnapshot)=>{
+    if(!configured)return;
+    const itemId=state.itemId;
+    const rows=[...state.annotations];
+    const bookmarkRows=[...state.bookmarks];
+    const stable=(id:string)=>{if(isUuid(id)||state.annotationIds.has(id))return id;let mapped=state.localIds.get(id);if(!mapped){mapped=uuid();state.localIds.set(id,mapped);}return mapped;};
+    const currentIds=new Set(latest.annotations.map(a=>stable(a.id)));
+    for(const raw of latest.removedAnnotations){
+      const id=state.localIds.get(raw)??raw,index=rows.findIndex(a=>a.id===id);
+      if(index>=0&&!currentIds.has(id)&&outbox.push({kind:'annotation.delete',annotationId:id,itemId})!==false){rows.splice(index,1);state.tagsById.delete(id);}
+    }
+    for(const a of latest.annotations){
+      const id=stable(a.id),index=rows.findIndex(row=>row.id===id),before=rows[index];
+      const title=a.title??'',body=a.body??'',color=a.color??uiColor(before?.color,a.kind);
+      const tagKey=JSON.stringify(a.tags??[]);
+      if(!before){
+        if(outbox.push({kind:'annotation.create',itemId,body:{...annotationToCreate(a),id}})===false)continue;
+      }else{
+        const tagChanged=Boolean(a.tags?.length)&&state.tagsById.get(id)!==tagKey;
+        const changed=title!==(before.title??'')||body!==(before.body??'')||color!==uiColor(before.color,a.kind)||tagChanged;
+        if(!changed)continue;
+        if(outbox.push({kind:'annotation.update',itemId,annotationId:id,body:{body,title,color,...(tagChanged?{tags:a.tags}: {})}})===false)continue;
+      }
+      state.tagsById.set(id,tagKey);
+      const projected=annotationToRow(itemId,a,id);
+      if(index<0)rows.push(projected);else rows[index]=projected;
+    }
+    const currentPages=new Set(latest.bookmarks.map(b=>b.page));
+    for(const [page,id]of state.bookmarkIdByPage){
+      if(!currentPages.has(page)&&latest.removedBookmarks.has(page)&&outbox.push({kind:'bookmark.delete',bookmarkId:id,itemId})!==false){
+        const index=bookmarkRows.findIndex(b=>b.id===id);if(index>=0)bookmarkRows.splice(index,1);
+      }
+    }
+    for(const b of latest.bookmarks){
+      if(bookmarkRows.some(r=>r.page===b.page))continue;
+      const id=isUuid(b.id)?b.id:stable(b.id);
+      if(outbox.push({kind:'bookmark.create',itemId,body:{id,page:b.page,...(b.title?{title:b.title}:{})}})===false)continue;
+      bookmarkRows.push({id,library_item_id:itemId,page:b.page,title:b.title??null,created_at:b.createdAt||new Date().toISOString()});
+    }
+    state.annotations=rows;state.bookmarks=bookmarkRows;
+    state.annotationIds=new Set(rows.map(a=>a.id));
+    state.bookmarkIdByPage=new Map(bookmarkRows.map(b=>[typeof b.page==='number'?b.page:-1,String(b.id)]));
+    if(state.baselineKnown||rows.length||bookmarkRows.length)writeReaderCache(itemId,rows,bookmarkRows);
+  },[configured]);
+
   const snapshot = useCallback((next: ReaderSnapshot) => {
-    // Pages read in a sitting is end − start; without the start, the stats
-    // had to guess from the previous session (Phase 14.4).
     if (startPage.current === null && next.currentPage > 0) startPage.current = next.currentPage;
     snap.current = next;
-  }, []);
+    if(server.current)persist(server.current,next);
+  }, [persist]);
 
-  const flush = useCallback(
-    (itemId: string) => {
-      const state = server.current;
-      const latest = snap.current;
-      const started = startedAt.current;
-      server.current = null;
-      snap.current = null;
-      // Cancelling before a page is rendered is not a reading session.
-      if (!configured || !state || state.itemId !== itemId || !latest) return;
-
-      if (latest) {
-        // Everything goes through the durable outbox (works offline, retries,
-        // never duplicates); the local cache is updated to the final state so
-        // the next open — online or not — starts from exactly this.
-        const currentAnnotationIds = new Set(latest.annotations.map((a) => a.id));
-        for (const id of state.annotationIds) {
-          if (!currentAnnotationIds.has(id) && latest.removedAnnotations.has(id)) outbox.push({ kind: 'annotation.delete', annotationId: id, itemId });
-        }
-        // A late response can arrive just as Back closes the reader. Preserve
-        // server entries that never made it into a rendered snapshot; only
-        // an explicit removal is a delete, never a missing array entry.
-        const rows = state.annotations.filter((a) => !currentAnnotationIds.has(a.id) && !latest.removedAnnotations.has(a.id));
-        for (const a of latest.annotations) {
-          // A new note gets its permanent id now — the server stores it as-is,
-          // so a retried create is recognised rather than duplicated.
-          const id = state.annotationIds.has(a.id) || isUuid(a.id) ? a.id : uuid();
-          if (!state.annotationIds.has(a.id)) {
-            outbox.push({
-              kind: 'annotation.create',
-              itemId,
-              body: { ...annotationToCreate(a), id },
-            });
-          } else {
-            const before = state.annotations.find(row => row.id === id);
-            if (before) {
-              const title = a.title ?? "", body = a.body ?? "", color = a.color ?? uiColor(before.color, a.kind);
-              const changed = title !== (before.title ?? "") || body !== (before.body ?? "") || color !== uiColor(before.color, a.kind) || Boolean(a.tags?.length);
-              if (changed) outbox.push({ kind: "annotation.update", itemId, annotationId: id,
-                body: { body, title, color, ...(a.tags?.length ? { tags: a.tags } : {}) } });
-            }
-          }
-          rows.push(annotationToRow(itemId, a, id));
-        }
-
-        const currentPages = new Set(latest.bookmarks.map((b) => b.page));
-        for (const [page, id] of state.bookmarkIdByPage) {
-          if (!currentPages.has(page) && latest.removedBookmarks.has(page)) outbox.push({ kind: 'bookmark.delete', bookmarkId: id });
-        }
-        const bookmarkRows = state.bookmarks.filter((b) => typeof b.page === 'number' && !currentPages.has(b.page) && !latest.removedBookmarks.has(b.page));
-        for (const b of latest.bookmarks) {
-          const known = state.bookmarkIdByPage.get(b.page);
-          const id = known ?? (isUuid(b.id) ? b.id : uuid());
-          if (!known) {
-            outbox.push({
-              kind: 'bookmark.create',
-              itemId,
-              body: { id, page: b.page, ...(b.title ? { title: b.title } : {}) },
-            });
-          }
-          bookmarkRows.push({
-            id,
-            library_item_id: itemId,
-            page: b.page,
-            title: b.title ?? null,
-            created_at: b.createdAt || new Date().toISOString(),
-          });
-        }
-        // If notes were still loading when the reader closed, never replace
-        // the durable cache with an incomplete snapshot. New notes still go
-        // through the outbox above; no unknown server notes are deleted.
-        if (state.baselineKnown || rows.length || bookmarkRows.length) writeReaderCache(itemId, rows, bookmarkRows);
-      }
-
-      outbox.push({
-        kind: 'session',
-        itemId,
-        table: 'reading',
-        body: {
-          id: uuid(),
-          started_at: started || new Date().toISOString(),
-          ended_at: new Date().toISOString(),
-          ...(startPage.current !== null ? { start_page: startPage.current } : {}),
-          ...(latest ? { end_page: latest.currentPage } : {}),
-        },
-      });
-    },
-    [configured],
-  );
+  const flush = useCallback((itemId:string)=>{
+    const state=server.current,latest=snap.current,started=startedAt.current;
+    server.current=null;snap.current=null;
+    if(!configured||!state||state.itemId!==itemId||!latest)return;
+    persist(state,latest);
+    outbox.push({kind:'session',itemId,table:'reading',body:{
+      id:uuid(),started_at:started||new Date().toISOString(),ended_at:new Date().toISOString(),
+      ...(startPage.current!==null?{start_page:startPage.current}:{}),end_page:latest.currentPage,
+    }});
+  },[configured,persist]);
 
   return useMemo(
     () => ({ begin, setServer, snapshot, flush }),

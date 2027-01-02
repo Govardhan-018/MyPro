@@ -53,6 +53,7 @@ export const ARM_WINDOW_HOURS = 168;
 
 /** Marks our own scheduled notifications so we never cancel someone else's. */
 const OWNED = 'mypro:schedule';
+const DRAFT_OWNER = 'mypro:offline-draft';
 /**
  * A snoozed copy. Kept apart from {@link OWNED} so a re-arm (which cancels and
  * re-schedules everything OWNED) does not silently drop a snooze the user
@@ -432,7 +433,7 @@ async function cancelOwned(includeSnoozed = false): Promise<void> {
     scheduled
       .filter((n) => {
         const owner = (n.content.data as { owner?: string } | null)?.owner;
-        return owner === OWNED || (includeSnoozed && [SNOOZED,HABIT_OWNER,HABIT_SNOOZE,"mypro:test"].includes(owner ?? ''));
+        return owner === OWNED || (includeSnoozed && [SNOOZED,HABIT_OWNER,HABIT_SNOOZE,DRAFT_OWNER,"mypro:test"].includes(owner ?? ''));
       })
       .map((n) =>
         Notifications.cancelScheduledNotificationAsync(n.identifier).catch(() => undefined),
@@ -554,6 +555,38 @@ function serial<T>(work: () => Promise<T>): Promise<T> {
   const next = queue.then(work, work);
   queue = next.catch(() => undefined);
   return next;
+}
+
+/** Draft alarm commands only originate in the trusted web origin, are scoped
+ * to the adopted account, use a separate ID, and share the native serial queue.
+ * Cancellation is acknowledged only after reading actual OS scheduled state. */
+export function draftAlarmCommand(command:{action:'arm'|'cancel';owner:string;id:string;at?:string;title?:string}):Promise<{ok:boolean;reason?:string}>{
+ return serial(async()=>{
+   const {owner,id,action}=command;
+   const valid=(v:string)=>typeof v==='string'&&/^[0-9a-f-]{36}$/i.test(v);
+   if(!valid(owner)||!valid(id)||!['arm','cancel'].includes(action)||(await client.auth.getSession())?.user.id!==owner)
+     return {ok:false,reason:'Draft alarm account or command is invalid.'};
+   const identifier=`mypro:draft:${owner}:${id}`;
+   try{
+     const scheduled=await Notifications.getAllScheduledNotificationsAsync();
+     if(scheduled.some(n=>n.identifier===identifier))await Notifications.cancelScheduledNotificationAsync(identifier);
+     if((await Notifications.getAllScheduledNotificationsAsync()).some(n=>n.identifier===identifier))return {ok:false,reason:'Could not verify alarm cancellation.'};
+     if(action==='cancel')return {ok:true};
+     const at=Date.parse(command.at??'');
+     if(!Number.isFinite(at)||at<=Date.now()+30000||at>Date.now()+7*86400000||typeof command.title!=='string'||!command.title.trim()||command.title.length>300)
+       return {ok:false,reason:'Local alarm time is outside the supported window.'};
+     if(!(await ensurePermission())||(await client.auth.getSession())?.user.id!==owner)
+       return {ok:false,reason:'Notification permission or session unavailable.'};
+     if(Platform.OS==='android'&&!(await NativeModules.MyProPodcast?.exactAlarmAllowed?.()))
+       return {ok:false,reason:'Allow exact alarms in Android Settings to arm this draft.'};
+     await Notifications.scheduleNotificationAsync({identifier,content:{
+       title:command.title,body:'Saved on this device · pending sync',color:ACCENT,sound:'default',autoDismiss:true,
+       data:{owner:DRAFT_OWNER,account_id:owner,presentation_kind:'calendar',hash:`#calendar?event=${id}`},
+     },trigger:{type:Notifications.SchedulableTriggerInputTypes.DATE,date:new Date(at),channelId:'reminders'}});
+     const present=(await Notifications.getAllScheduledNotificationsAsync()).some(n=>n.identifier===identifier);
+     return present?{ok:true}:{ok:false,reason:'Android did not confirm the scheduled alarm.'};
+   }catch{return {ok:false,reason:'Android could not confirm the alarm operation.'};}
+ });
 }
 
 /** Local alarm fallback holds seven days of the last synced habit state.

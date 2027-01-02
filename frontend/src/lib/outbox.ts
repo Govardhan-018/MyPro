@@ -24,6 +24,7 @@ import { client } from './client';
 import { isApiConfigured } from './env';
 import { readReaderCache, writeReaderCache, overlayKnowledgeAnnotations } from './readerCache';
 import { importQueue, settleQueue } from './outboxDb';
+import {releaseDraftAlarm,finishDraftAlarm,DraftAlarmElapsed} from './draftAlarm';
 import { applyCalendarReceipt, offlineOwner, putSnapshot } from './offlineStore';
 
 export type OutboxOp = (
@@ -31,13 +32,15 @@ export type OutboxOp = (
   | { id: string; kind: 'knowledge.delete'; itemId: string; annotationId: string; expected: string; at: string }
   | { id:string; kind:'calendar.change'; eventId:string; expected:string; action:'edit'|'delete'|'complete'|'uncomplete'; body?:Record<string,unknown>; base:import('./useCalendar').CalEvent; at:string }
   | { id: string; kind: 'calendar.create'; body: Record<string, unknown> & { id: string }; at: string }
+  | { id:string; kind:'schedule.change'; scheduleId:string; action:'create'|'edit'|'delete'; expected?:string; input?:Record<string,unknown>; name:string; at:string }
+  | { id:string; kind:'habit.metadata'; habitId:string; expected:string; patch:Partial<Pick<import('@mypro/shared').HabitInput,'title'|'icon'|'accent_color'>>; at:string }
   | { id: string; kind: 'habit.day'; habitId: string; date: string; done: boolean; before: boolean; at: string }
   | { id: string; kind: 'library.patch'; itemId: string; body: Record<string, unknown>; at: string }
   | { id: string; kind: 'annotation.create'; itemId: string; body: Record<string, unknown> & { id: string }; at: string }
   | { id: string; kind: 'annotation.update'; itemId: string; annotationId: string; body: { body: string; title?: string; color?: string; tags?: string[] }; at: string }
   | { id: string; kind: 'annotation.delete'; annotationId: string; itemId?: string; at: string }
   | { id: string; kind: 'bookmark.create'; itemId: string; body: { id: string; page: number; title?: string }; at: string }
-  | { id: string; kind: 'bookmark.delete'; bookmarkId: string; at: string }
+  | { id: string; kind: 'bookmark.delete'; bookmarkId: string; itemId?:string; at: string }
   | {
       id: string;
       kind: 'session';
@@ -360,11 +363,33 @@ async function sendOp(op: OutboxOp, uid: string): Promise<unknown> {
       return row;
     }
     case 'calendar.create': {
+      try{await releaseDraftAlarm(uid,op.body.id);}catch(e){if(e instanceof DraftAlarmElapsed)throw new ApiError(e.message,409);throw e;}
+      assertOwner();
       const row = await api.calendar.createOfflineEvent(op.body);
       assertOwner();
       if (row.id !== op.body.id) throw new Error('Calendar draft receipt did not match');
       await applyCalendarReceipt(row);
+      finishDraftAlarm(uid,op.body.id);
       return row;
+    }
+    case 'schedule.change': {
+      const result=await api.schedules.offlineChange(op.scheduleId,{operation:op.id,action:op.action,expected:op.expected,input:op.input});
+      assertOwner();
+      if(result.id!==op.scheduleId||op.action==='delete'&&(!('deleted' in result)||!result.deleted))throw new ApiError('Schedule receipt not confirmed',409);
+      const list=await api.schedules.list();assertOwner();
+      if(op.action==='delete'?list.some(s=>s.id===op.scheduleId):!list.some(s=>s.id===op.scheduleId))throw new ApiError('Schedule changed during sync',409);
+      if(!await putSnapshot('schedules',list))throw new Error('Could not persist schedule receipt');
+      return result;
+    }
+    case 'habit.metadata': {
+      const receipt=await api.habits.editOfflineMetadata(op.habitId,{expected:op.expected,patch:op.patch});
+      assertOwner();
+      const matches=(h:import('@mypro/shared').HabitRow)=>h.id===op.habitId&&!h.archived&&Object.entries(op.patch).every(([k,v])=>h[k as keyof typeof h]===v);
+      if(!matches(receipt.habit))throw new ApiError('Habit edit not confirmed',409);
+      const list=await api.habits.list();assertOwner();
+      if(!list.habits.some(matches))throw new ApiError('Habit changed during sync',409);
+      if(!await putSnapshot('habits',list))throw new Error('Could not persist habit receipt');
+      return receipt;
     }
     case 'habit.day': {
       const current = await api.habits.get(op.habitId);
@@ -452,7 +477,8 @@ export const outbox = {
 
   pendingKnowledge(): OutboxOp[] { return readQueue(currentUserId()).filter(op=>op.kind==='knowledge.edit'||op.kind==='knowledge.delete'); },
   pendingCalendar(): OutboxOp[] { return readQueue(currentUserId()).filter(op => op.kind === 'calendar.create' || op.kind === 'calendar.change'); },
-  pendingHabits(): OutboxOp[] { return readQueue(currentUserId()).filter(op => op.kind === 'habit.day'); },
+  pendingSchedules(): Extract<OutboxOp,{kind:'schedule.change'}>[] {return readQueue(currentUserId()).filter((op):op is Extract<OutboxOp,{kind:'schedule.change'}>=>op.kind==='schedule.change');},
+  pendingHabits(): OutboxOp[] { return readQueue(currentUserId()).filter(op => op.kind === 'habit.day'||op.kind==='habit.metadata'); },
   blocked(): OutboxOp[] { return readQueue(currentUserId()).filter(op => op.blocked); },
   async discardBlocked(id:string):Promise<boolean>{return resolveBlocked(id,'remove');},
   async retryBlocked(id:string):Promise<boolean>{return resolveBlocked(id,'retry');},
@@ -570,9 +596,11 @@ async function resolveBlocked(id:string,action:'remove'|'retry'):Promise<boolean
       if(useDb)await importSpool(uid);
       else if(localStorage.getItem(migrationMarker(uid)))return false;
       const op=readQueueStrict(uid).find(q=>q.id===id&&q.blocked);if(!op||!owned(uid))return false;
+      if(op.kind==='calendar.create'&&action==='remove'){await releaseDraftAlarm(uid,op.body.id,true);if(!owned(uid))return false;}
       if(useDb){const saved=await settleQueue(uid,id,action);if(!owned(uid))return false;mirrorOwner=uid;mirror=saved;signalQueueChange(uid);}
       else if(action==='remove')settleRuntime(uid,op,false);
       else {const key=opKey(uid,id);if(localStorage.getItem(key)!==null)localStorage.setItem(key,JSON.stringify({...op,blocked:false}));else if(!writeQueue(uid,readLegacy(uid).map(q=>q.id===id?{...q,blocked:false}:q)))return false;}
+      if(op.kind==='calendar.create'&&action==='remove')finishDraftAlarm(uid,op.body.id);
       publish({lastError:null});outbox.flushSoon(0);return true;
     };
     return locks?await locks.request(transportLock(uid),work):await work();

@@ -73,6 +73,18 @@ export function overlayKnowledgeAnnotations(rows: AnnotationRow[], ops: import('
     if(op.blocked) continue;
     if(op.kind==='knowledge.delete') result=result.filter(a=>a.id!==op.annotationId);
     if(op.kind==='knowledge.edit') result=result.map(a=>a.id===op.annotationId?{...a,body:op.body}:a);
+    if(op.kind==='annotation.create'&&!result.some(a=>a.id===op.body.id))result=[...result,{id:op.body.id,library_item_id:op.itemId,kind:op.body.kind as AnnotationRow['kind'],page:typeof op.body.page==='number'?op.body.page:null,paragraph:typeof op.body.paragraph==='number'?op.body.paragraph:null,anchor_text:typeof op.body.anchor_text==='string'?op.body.anchor_text:null,title:typeof op.body.title==='string'?op.body.title:null,body:typeof op.body.body==='string'?op.body.body:null,color:typeof op.body.color==='string'?op.body.color:null,chapter:typeof op.body.chapter==='string'?op.body.chapter:null,created_at:op.at}];
+    if(op.kind==='annotation.update')result=result.map(a=>a.id===op.annotationId?{...a,...op.body}:a);
+    if(op.kind==='annotation.delete')result=result.filter(a=>a.id!==op.annotationId);
+  }
+  return result;
+}
+
+export function overlayReaderBookmarks(rows:Record<string,unknown>[],ops:import('./outbox').OutboxOp[]):Record<string,unknown>[] {
+  let result=rows;
+  for(const op of ops){if(op.blocked)continue;
+    if(op.kind==='bookmark.create'&&!result.some(b=>b.id===op.body.id||b.page===op.body.page))result=[...result,{...op.body,library_item_id:op.itemId,created_at:op.at}];
+    if(op.kind==='bookmark.delete')result=result.filter(b=>b.id!==op.bookmarkId);
   }
   return result;
 }

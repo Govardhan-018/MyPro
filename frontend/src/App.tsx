@@ -133,7 +133,7 @@ import { annotationRowToUi, bookmarkRowToUi, useReaderSync } from "./lib/readerS
 import { readReaderCache, writeReaderCache } from "./lib/readerCache";
 import { outbox } from "./lib/outbox";
 import { setOfflineOwner } from "./lib/offlineStore";
-import { overlayKnowledgeAnnotations } from "./lib/readerCache";
+import { overlayKnowledgeAnnotations,overlayReaderBookmarks } from "./lib/readerCache";
 import { useOfflineBooks } from "./lib/offlineBooks";
 import { SyncStatus } from "./components/library/SyncStatus";
 import {
@@ -3845,12 +3845,13 @@ function AppShell({
         readerSync.begin(itemId);
         const cached = readReaderCache(itemId);
         const cachedAnnotations = overlayKnowledgeAnnotations(cached?.annotations??[],outbox.pendingFor(itemId));
-        if (cached) readerSync.setServer(itemId, cachedAnnotations, cached.bookmarks);
+        const cachedBookmarks=overlayReaderBookmarks(cached?.bookmarks??[],outbox.pendingFor(itemId));
+        if (cached||cachedAnnotations.length||cachedBookmarks.length) readerSync.setServer(itemId,cachedAnnotations,cachedBookmarks);
         enrichedReaderId.current = itemId;
         setReader({
           ...item,
           annotations: cachedAnnotations.map(annotationRowToUi),
-          bookmarks: cached?.bookmarks.map(bookmarkRowToUi) ?? [],
+          bookmarks: cachedBookmarks.map(bookmarkRowToUi),
         });
 
         void Promise.all([api.reader.annotations(itemId), api.reader.bookmarks(itemId)])
@@ -3858,11 +3859,12 @@ function AppShell({
             if (token !== openingToken.current) return;
             // Changes made offline and not yet synced are newer than the
             // server's list: keep the cached copy while they are queued.
-            const queued = outbox.pendingFor(itemId).some((op) => op.kind !== "library.patch");
-            const queuedCache = queued ? readReaderCache(itemId) : null;
-            const useAnnotations = overlayKnowledgeAnnotations(queuedCache?.annotations ?? annotations,outbox.pendingFor(itemId));
-            const useBookmarks = queuedCache?.bookmarks ?? bookmarks;
-            if (!queuedCache) writeReaderCache(itemId, annotations, bookmarks);
+            const queued=outbox.pendingFor(itemId);
+            // Merge against fresh server rows so an incomplete offline cache
+            // cannot erase records added on another device.
+            const useAnnotations=overlayKnowledgeAnnotations(annotations,queued);
+            const useBookmarks=overlayReaderBookmarks(bookmarks,queued);
+            writeReaderCache(itemId,useAnnotations,useBookmarks);
             readerSync.setServer(itemId, useAnnotations, useBookmarks);
             setReader((current) =>
               current && itemKey(current) === itemKey(item)

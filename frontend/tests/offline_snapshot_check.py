@@ -3,6 +3,7 @@ Run from repository root: python frontend/tests/offline_snapshot_check.py
 Uses synthetic data only. No network except localhost, no production account.
 """
 from pathlib import Path
+import os
 from tempfile import TemporaryDirectory
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from functools import partial
@@ -21,7 +22,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     url='http://127.0.0.1:'+str(server.server_port)
     profile=str(d/'profile')
     def launch():
-        ctx=pw.chromium.launch_persistent_context(profile,executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+        ctx=pw.chromium.launch_persistent_context(profile,executable_path=os.environ.get('CHROMIUM_PATH','/usr/bin/chromium'),headless=True,args=['--no-sandbox'])
         page=ctx.pages[0]
         page.goto(url)
         page.wait_for_function('Boolean(window.store)')

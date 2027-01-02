@@ -65,7 +65,7 @@ declare
   changed public.calendar_events%rowtype;
   start_window timestamptz;
 begin
-  if uid is null or p_operation is null or p_event is null or p_expected is null or p_action not in ('edit','delete','complete','uncomplete') then
+  if uid is null or p_operation is null or p_event is null or p_expected is null or (p_action is null or p_action not in ('edit','delete','complete','uncomplete')) then
     raise exception 'Invalid offline calendar operation';
   end if;
   insert into public.offline_calendar_receipts(user_id,operation_id,event_id,request_hash)
@@ -91,13 +91,13 @@ begin
   elsif p_action='uncomplete' then
     update public.calendar_events set completed_at=null where id=p_event and user_id=uid;
   else
-    if now() >= existing.starts_at + case when existing.all_day then interval '24 hours' else interval '0 hours' end then raise exception 'Event can no longer be edited'; end if;
+    if now() >= existing.starts_at + (case when existing.all_day then interval '24 hours' else interval '0 hours' end) then raise exception 'Event can no longer be edited'; end if;
     if exists(select 1 from public.event_reminders where calendar_event_id=p_event) then raise exception 'Legacy reminder edits require a connection'; end if;
     if coalesce(p_patch->>'recurrence','once')<>'once' then raise exception 'Repeating events require a connection'; end if;
     changed := jsonb_populate_record(existing,p_patch);
     update public.calendar_events set title=changed.title,description=changed.description,
       starts_at=changed.starts_at,ends_at=changed.ends_at,all_day=changed.all_day,location=changed.location,
-      kind=changed.kind,reminder_offset_minutes=changed.reminder_offset_minutes,reminder_at=changed.reminder_at,
+      kind=changed.kind,category_id=changed.category_id,reminder_offset_minutes=changed.reminder_offset_minutes,reminder_at=changed.reminder_at,
       reminder_timezone=changed.reminder_timezone where id=p_event and user_id=uid;
   end if;
   return p_event;

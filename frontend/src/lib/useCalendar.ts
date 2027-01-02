@@ -1,4 +1,5 @@
-import {readSnapshotFirst, onOfflineResume, removeSnapshot} from './offlineStore';
+import {readSnapshotFirst, onOfflineResume, removeSnapshot, offlineOwner} from './offlineStore';
+import {armDraftAlarm,prepareDraftAlarm,finishDraftAlarm} from './draftAlarm';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api';
 import { isApiConfigured } from './env';
@@ -516,8 +517,17 @@ export function useCalendar(focus: Date): CalendarState {
     if (navigator.onLine === false) {
       if (input.recurrence && input.recurrence !== 'once') throw new Error('Repeating events need a connection.');
       if (body.reminders) throw new Error('Choose a specific reminder time to save this event offline.');
-      if (!outbox.push({ kind: 'calendar.create', body: { ...body, id: uuid(), recurrence: 'once' } }))
+      const draft={...body,id:uuid(),recurrence:'once'};
+      const owner=offlineOwner();
+      const prepared=owner?prepareDraftAlarm(owner,draft):false;
+      if (!outbox.push({ kind: 'calendar.create', body:draft })){
+        if(owner&&prepared)finishDraftAlarm(owner,draft.id);
         throw new Error('Could not save this draft on your device.');
+      }
+      if(owner&&prepared){
+        const result=await armDraftAlarm(owner,draft);
+        if(offlineOwner()===owner&&result&&!result.ok)setError('Draft saved. '+(result.reason??'Local reminder not confirmed.'));
+      }
       return;
     }
     const row = await api.calendar.createEvent(body);

@@ -517,6 +517,8 @@ export function createApi(
       update: (id: string, body: Record<string, unknown>) =>
         patch<ScheduleRow>(`/schedules/${id}`, body),
       remove: (id: string) => del(`/schedules/${id}`),
+      offlineChange: (id:string,body:{operation:string;action:'create'|'edit'|'delete';expected?:string;input?:Record<string,unknown>})=>
+        post<ScheduleRow|{id:string;deleted:true}>(`/schedules/${id}/offline-change`,body),
       runs: (id: string) => get<Record<string, unknown>[]>(`/schedules/${id}/runs`),
       /**
        * Flattened firing times for the next `hours` (Phase 11.2). The phone
@@ -622,6 +624,8 @@ export function createApi(
       create: (body: HabitInput) => post<HabitResponse>('/habits', body),
       update: (id: string, body: Partial<HabitInput>) =>
         patch<HabitResponse>(`/habits/${id}`, body),
+      editOfflineMetadata: (id: string, body: {expected:string; patch:Partial<Pick<HabitInput,'title'|'icon'|'accent_color'>>}) =>
+        post<HabitResponse>(`/habits/${id}/offline-metadata`,body),
       remove: (id: string) => del(`/habits/${id}`),
       /** `done` sets the state (idempotent); omitted, it flips it. */
       toggleToday: (id: string, body: { date?: string; done?: boolean } = {}) =>

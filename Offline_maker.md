@@ -188,7 +188,7 @@ Only after offline foundation is stable and Phase 6 is either accepted or explic
 | 8 Reader AI | NOT STARTED | Offline foundation ready; Phase 6 decision |
 | 9 Release | NOT STARTED | Full acceptance and owner approval |
 
-**Resume point:** Review branch feature/offline-phases-2-5. Owner asked to proceed through Phase 5 despite unavailable physical gates. See [implementation and exact evidence](docs/OFFLINE_PHASES_2_5_PROGRESS.md). Do not mark Phases 2–5 complete or deploy; finish disposable database, actual browser/device, missing offline module and alarm handoff gates first. No main merge or production SQL.
+**Resume point:** Review branch feature/offline-phases-2-5. The browser, database, and supported offline implementation slices now pass the automated checks documented in [implementation and exact evidence](docs/OFFLINE_PHASES_2_5_PROGRESS.md). Physical Android and live deployment gates remain, along with the explicitly bounded unsupported operations. Do not deploy or start Phase 6 without owner approval. No main merge or production SQL.
 
 ### Session log template
 
@@ -234,3 +234,12 @@ Only after offline foundation is stable and Phase 6 is either accepted or explic
 - Implemented transactional owner-scoped IDB queue migration with synchronous crash-safe journal compatibility, exact receipts, owner-fenced hydration and visible storage failures.
 - Added opt-in encrypted Ledger confirmed snapshot and offline quick-entry/repayment drafts, owner-bound sync and exact readback. No provisional totals, no health backup/cache, no changes to existing server-owned alarm ownership.
 - Full frontend tests: 444 passed, one suite could not load (missing OCR dictionary). Build/typecheck blocked by missing OCR dependencies. No actual browser, Android or disposable Postgres verification. See the follow-up in [progress report](docs/OFFLINE_PHASES_2_5_PROGRESS.md). Remaining gates are not waived; do not merge/deploy or claim completion.
+
+
+### Session — 2027-01-02 — implementation and real-engine verification
+- Parent feature commit 834383ce5415d349c0601f5a6d4f1f1252d7b5a7. Restored actual OCR dependencies; no lockfile changes or new paid dependencies.
+- Phase 2: real Chromium IndexedDB restart, owner isolation, offline fetch, transaction abort; production-build airplane-mode cold-start verified at mobile width.
+- Phase 3: real two-tab queue persistence, interrupted migration, lost-response replay; fixed a SQL parse defect in 0049, added revision and receipt-protected schedules in 0050. Both migrations applied in a disposable PGlite PostgreSQL engine, not production.
+- Phase 4: offline habit metadata; safe non-email schedule create/edit/pause/delete; incremental reader annotation/bookmark persistence and pending overlays; existing offline podcast tested with a 115 MB synthetic clip; private, optional passphrase-encrypted Health cache and episode/continuation drafts, no AI access, no new Health backup. Ledger remains opt-in encrypted.
+- Phase 5: explicit one-time local calendar draft alarms only on supported updated Android bridge; native cancellation/readback before cloud ownership transfer. Near-due/elapsed ambiguity fails closed. Existing confirmed server alarm ownership unchanged.
+- Automated results and exact limits: see progress report. Real APK/phone, production reconciliation, complete cross-device legacy note conflicts, and broader unsafe unsupported edits remain outside verified scope. No phase 6, production SQL, or merge to main.

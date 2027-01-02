@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>Offline integration fixture</title>
+<script type="module">
+import * as store from '/src/lib/offlineStore.ts';
+import * as db from '/src/lib/outboxDb.ts';
+import {outbox} from '/src/lib/outbox.ts';
+import {client} from '/src/lib/client.ts';
+import * as vault from '/src/lib/ledgerVault.ts';
+import * as health from '/src/lib/healthVault.ts';
+window.fixture={store,db,outbox,client,vault,health};
+</script>

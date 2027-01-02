@@ -1,5 +1,5 @@
-import {createApi,type LedgerInput,type LedgerRow} from '@mypro/shared';
-import {client} from './client';
+import type {LedgerInput,LedgerRow} from '@mypro/shared';
+import {apiForOwner} from './ownerApi';
 import {offlineOwner} from './offlineStore';
 
 /** Opt-in private Ledger-only cache. No secret or plaintext is stored; the
@@ -88,11 +88,5 @@ export function matchesLedgerDraft(row:LedgerRow,draft:LedgerDraft):boolean{
  (row.classification??null)===(b.classification??null);
 }
 
-/** Bind each request, including retries, to the vault's authenticated owner. */
-export function ledgerApiForOwner(owner:string){
- return createApi(client.env,{
-  async getAccessToken(){requireOwner(owner);const token=await client.auth.getAccessToken();requireOwner(owner);if((await client.auth.getSession())?.user.id!==owner)throw new Error('Account changed');requireOwner(owner);return token;},
-  async handleUnauthorized(token){requireOwner(owner);const renewed=await client.auth.handleUnauthorized(token);requireOwner(owner);if((await client.auth.getSession())?.user.id!==owner)throw new Error('Account changed');requireOwner(owner);return renewed;},
-  async getSession(){requireOwner(owner);const session=await client.auth.getSession();requireOwner(owner);return session?.user.id===owner?session:null;},
- }).api.ledger;
-}
+/** Bind the vault's remote calls to its owner. */
+export function ledgerApiForOwner(owner:string){return apiForOwner(owner).ledger;}

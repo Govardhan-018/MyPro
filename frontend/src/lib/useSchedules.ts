@@ -11,6 +11,7 @@ import type { ScheduleRow } from '@mypro/shared';
 import { api, ApiError } from './api';
 import { isApiConfigured } from './env';
 import { requestShellRearm } from './shell';
+import {outbox,uuid,type OutboxOp} from './outbox';
 
 export type ScheduleRunRow = {
   id: string;
@@ -258,6 +259,7 @@ function message(error: unknown, fallback: string): string {
 export interface SchedulesState {
   savedAt?: string | null;
   items: ScheduleRow[];
+  pending?: Extract<OutboxOp,{kind:'schedule.change'}>[];
   loading: boolean;
   error: string | null;
   configured: boolean;
@@ -273,6 +275,7 @@ export function useSchedules(enabled: boolean): SchedulesState {
   const configured = isApiConfigured;
   const active = configured && enabled;
   const [items, setItems] = useState<ScheduleRow[]>([]);
+  const [pending,setPending]=useState(()=>outbox.pendingSchedules());
   const [savedAt,setSavedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(active);
   const [error, setError] = useState<string | null>(null);
@@ -312,6 +315,8 @@ export function useSchedules(enabled: boolean): SchedulesState {
     };
   }, [active, load]);
 
+  useEffect(()=>{const off=outbox.subscribe(()=>setPending(outbox.pendingSchedules()));const applied=outbox.onApplied(op=>{if(op.kind==='schedule.change')void load();});return()=>{off();applied();};},[load]);
+
   const run = async (work: () => Promise<unknown>, fallback: string) => {
     setError(null);
     try {
@@ -327,22 +332,29 @@ export function useSchedules(enabled: boolean): SchedulesState {
     }
   };
 
+  const queue=(action:'create'|'edit'|'delete',input?:ScheduleInput,id?:string)=>{
+    const before=id?items.find(s=>s.id===id):undefined;
+    const valid=(r:Pick<ScheduleRow,'action_type'|'channel'>)=>['notify','chat_message'].includes(r.action_type)&&['push','in_app'].includes(r.channel);
+    if(input&&!valid(input)||before&&!valid(before))throw new Error('This schedule requires a connection.');
+    if(action!=='create'&&!before?.revision)throw new Error('Refresh this schedule online first.');
+    const scheduleId=id??input?.request_id??uuid();
+    if(outbox.pendingSchedules().some(op=>op.scheduleId===scheduleId))throw new Error('This schedule already has a change waiting for sync.');
+    if(!outbox.push({kind:'schedule.change',scheduleId,action,expected:before?.revision,input,name:input?.name??before?.name??'Schedule'}))
+      throw new Error('Could not store this change on your device.');
+  };
+  const ensureNoPending=(id:string)=>{if(outbox.pendingSchedules().some(op=>op.scheduleId===id))throw new Error('This schedule already has a change waiting for sync.');};
   return {
     savedAt,
     items,
+    pending,
     loading,
     error,
     configured,
     reload: load,
-    create: (input) => run(() => api.schedules.create(input), 'Could not create that schedule.'),
-    update: (id, input) =>
-      run(() => api.schedules.update(id, input), 'Could not update that schedule.'),
-    setEnabled: (row, next) =>
-      run(
-        () => api.schedules.update(row.id, { ...rowToInput(row), enabled: next }),
-        'Could not change that schedule.',
-      ),
-    remove: (id) => run(() => api.schedules.remove(id), 'Could not delete that schedule.'),
+    create: async(input) => {if(navigator.onLine===false){queue('create',input);return;}return run(() => api.schedules.create(input), 'Could not create that schedule.');},
+    update: async(id,input) => {ensureNoPending(id);if(navigator.onLine===false){queue('edit',input,id);return;}return run(() => api.schedules.update(id,input), 'Could not update that schedule.');},
+    setEnabled: async(row,next) => {ensureNoPending(row.id);const input={...rowToInput(row),enabled:next};if(navigator.onLine===false){queue('edit',input,row.id);return;}return run(()=>api.schedules.update(row.id,input),'Could not change that schedule.');},
+    remove: async(id) => {ensureNoPending(id);if(navigator.onLine===false){queue('delete',undefined,id);return;}return run(() => api.schedules.remove(id), 'Could not delete that schedule.');},
     runs: async (id) => (await api.schedules.runs(id)) as ScheduleRunRow[],
   };
 }

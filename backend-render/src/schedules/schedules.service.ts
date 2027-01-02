@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { DateTime, IANAZone } from 'luxon';
 import { SupabaseService } from '../common/supabase.service';
@@ -341,6 +341,30 @@ export class SchedulesService {
       detail: { action_type: input.action_type, recurrence: input.recurrence },
     });
     return this.get(user, id);
+  }
+
+  async offlineChange(user:AuthUser,id:string,body:unknown) {
+    const validation=z.object({operation:z.string().uuid(),action:z.enum(['create','edit','delete']),expected:z.string().uuid().optional(),input:scheduleInput.optional()}).strict().safeParse(body);
+    if(!validation.success||!z.string().uuid().safeParse(id).success)throw new BadRequestException('Invalid offline schedule change');
+    const {operation,action,expected,input}=validation.data;
+    if(action!=='create'&&!expected || action==='create'&&expected || action!=='delete'&&!input || action==='delete'&&input)
+      throw new BadRequestException('Missing schedule revision or input');
+    if(input&&(!['notify','chat_message'].includes(input.action_type)||!['push','in_app'].includes(input.channel)))
+      throw new BadRequestException('This schedule requires a connection');
+    const {days,request_id,...row}=input??{} as ScheduleInput;
+    const prior=await this.supabase.admin.from('offline_schedule_receipts').select('operation_id').eq('user_id',user.id).eq('operation_id',operation).maybeSingle();
+    if(prior.error)throw new BadRequestException('Offline schedule sync requires migration 0050.');
+    // A committed retry may now be past its original one-off run time. SQL
+    // verifies immutable request hash before any next-time computation matters.
+    const next=input?.enabled&&!prior.data?this.assertRunnable(input):null;
+    const result=await this.supabase.admin.rpc('mutate_offline_schedule',{p_user:user.id,p_operation:operation,p_id:id,p_expected:expected??null,p_action:action,p_body:row,p_days:days??[],p_next:next?.toISOString()??null});
+    if(result.error){
+      if(/conflicts|not found|already exists|already running/.test(result.error.message))throw new ConflictException(result.error.message);
+      throw new BadRequestException(result.error.message);
+    }
+    if(result.data!==id)throw new ConflictException('Schedule receipt not confirmed');
+    if(action==='delete')return {id,deleted:true as const};
+    return this.get(user,id);
   }
 
   async get(user: AuthUser, id: string) {

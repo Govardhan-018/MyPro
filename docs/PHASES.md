@@ -1307,10 +1307,10 @@ migration 0048 durable queue scheduling. Production deployment and real
 registered-device delivery verification remain pending.
 
 ### Offline-first foundation — Phases 2–5 (review branch)
-Incremental local snapshots, per-operation durable outbox records, pending and
-blocked change review, version-checked one-time calendar mutations (0049),
-explicit dated habit completion, annotation editing/deletion, library-session
-snapshots, and native reminder reconciliation. This is a **partial
-implementation**, not release certification. Health/Ledger protected offline
-storage, durable native draft alarms, cross-device and real Android/DB gates
-remain pending. See [verification handoff](OFFLINE_PHASES_2_5_PROGRESS.md).
+Account-scoped snapshots, transactional IndexedDB queue and crash-safe journal,
+versioned calendar (0049) and schedule (0050) receipts, explicit dated habit
+completion and safe metadata edits, incremental Reader saves, optional encrypted
+Ledger/Health working caches, and explicit native draft alarm ownership handoff.
+Real Chromium, disposable PostgreSQL-engine tests, automated suites and builds
+pass. Physical Android, production migration and broader unsupported edits remain
+release boundaries, not certified. See [verification handoff](OFFLINE_PHASES_2_5_PROGRESS.md).

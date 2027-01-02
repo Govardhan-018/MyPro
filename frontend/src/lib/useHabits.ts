@@ -14,6 +14,7 @@ import { api, ApiError } from './api';
 import { inShell, postToShell } from './shell';
 import { isApiConfigured } from './env';
 import { outbox, type OutboxOp } from './outbox';
+import {habitMetadataPatch} from './offlineHabitMetadata';
 
 export interface HabitsState {
   savedAt?: string | null;
@@ -76,7 +77,8 @@ export function projectHabitDays(rows: HabitRow[], ops: OutboxOp[]): HabitRow[] 
       if (op.kind !== 'habit.day' || op.habitId !== row.id || op.blocked) continue;
       if (op.done) logs.add(op.date); else logs.delete(op.date);
     }
-    return { ...row, logs: [...logs].sort() };
+    const metadata=ops.filter((op):op is Extract<OutboxOp,{kind:'habit.metadata'}>=>op.kind==='habit.metadata'&&op.habitId===row.id&&!op.blocked);
+    return { ...row, ...Object.assign({},...metadata.map(op=>op.patch)), logs: [...logs].sort() };
   });
 }
 export function useHabits(): HabitsState {
@@ -114,7 +116,7 @@ export function useHabits(): HabitsState {
 
   useEffect(() => {
     const off = outbox.subscribe(() => setPending(outbox.pendingHabits()));
-    const applied = outbox.onApplied(op => { if (op.kind === 'habit.day') void reload(); });
+    const applied = outbox.onApplied(op => { if (op.kind === 'habit.day'||op.kind==='habit.metadata') void reload(); });
     return () => { off(); applied(); };
   }, [reload]);
 
@@ -245,12 +247,21 @@ export function useHabits(): HabitsState {
   const update = useCallback(
     async (id: string, patch: Partial<HabitInput>) => {
       const expectedOwner = offlineOwner();
+      if(outbox.pendingHabits().some(op=>op.kind==='habit.metadata'&&op.habitId===id))throw new Error('This habit edit is waiting for confirmation.');
+      if(navigator.onLine===false){
+        const row=habits.find(h=>h.id===id);
+        if(!row?.updated_at)throw new Error('Refresh this habit online before editing it offline.');
+        const metadata=habitMetadataPatch(row,patch);
+        if(Object.keys(metadata).length&&!outbox.push({kind:'habit.metadata',habitId:id,expected:row.updated_at,patch:metadata}))
+          throw new Error('Could not save this edit on your device.');
+        return {...row,...metadata};
+      }
       const res = await api.habits.update(id, patch);
       put(res.habit, res.today);
       refreshConfirmedHabits(expectedOwner);
       return res.habit;
     },
-    [put],
+    [put,habits],
   );
 
   const remove = useCallback(async (id: string) => {

@@ -28,7 +28,7 @@ import {
   notificationStatus,
   requestPermissionOrOpenSettings,
   syncClock, syncHabits,
-  syncFromWeb,
+  syncFromWeb, draftAlarmCommand,
 } from './lib/notifications';
 import { hashFromDeeplink, type HabitListResponse } from '@mypro/shared';
 import { INJECTED_BEFORE, WEB_URL, isWebConfigured } from './lib/shell';
@@ -60,6 +60,7 @@ const STATUS_BAR = Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 24)
 type IncomingMessage =
   | { type: 'session'; session: Parameters<typeof client.auth.setSession>[0] }
   | { type: 'haptic'; kind: string }
+  | {type:'draft-alarm';action:'arm'|'cancel';owner:string;id:string;at?:string;title?:string;request:string}
   | { type: 'test-notification' }
   | { type: 'podcast-command'; action: string; id: string; args: Record<string,unknown>; request: string }
   /** Schedules or calendar changed in the web: re-arm the clock right now. */
@@ -171,6 +172,9 @@ function Shell() {
         }
         const task=()=>action==='chunk'?module.chunk(id,args.data,args.first):module.command(action,id,args);
         void Promise.resolve().then(task).then(()=>replyToWeb({type:'podcast-reply',request,ok:true})).catch(e=>replyToWeb({type:'podcast-reply',request,ok:false,error:String(e?.message??e)}));
+      } else if(message.type==='draft-alarm'){
+        const command=message;
+        void sessionChange.current.catch(()=>undefined).then(()=>draftAlarmCommand(command)).then(result=>replyToWeb({type:'draft-alarm-reply',request:command.request,owner:command.owner,id:command.id,...result}));
       } else if (message.type === 'test-notification') {
         void fireTestNotification().then((result) => {
           replyToWeb({ type: 'test-notification', result });

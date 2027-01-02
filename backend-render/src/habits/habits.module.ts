@@ -1,5 +1,5 @@
 import {
-  BadRequestException,
+  BadRequestException, ConflictException,
   Body,
   Controller,
   Delete,
@@ -73,6 +73,15 @@ const habitInput = z
     }
   });
 type HabitInput = z.infer<typeof habitInput>;
+
+const offlineMetadata = z.object({
+  expected:z.string().datetime({offset:true}),
+  patch:z.object({
+    title:z.string().trim().min(1).max(80).optional(),
+    icon:z.string().regex(/^[a-z0-9-]{1,40}$/).optional(),
+    accent_color:z.enum(HABIT_ACCENTS).optional(),
+  }).strict().refine(p=>Object.keys(p).length>0,'Missing habit changes'),
+}).strict();
 
 const toggleInput = z.object({
   /** If sent, must be today — the only date that may ever change. */
@@ -154,6 +163,7 @@ interface DbHabit {
   archived: boolean;
   sort_order: number;
   created_at: string;
+  updated_at?: string;
   habit_days?: { day_of_week: number }[] | null;
 }
 
@@ -175,6 +185,7 @@ export interface HabitView {
   archived: boolean;
   sort_order: number;
   created_at: string;
+  updated_at?: string;
   logs: string[];
 }
 
@@ -201,6 +212,7 @@ function toView(row: DbHabit, logs: string[]): HabitView {
     archived: row.archived,
     sort_order: row.sort_order,
     created_at: row.created_at,
+    updated_at: row.updated_at,
     logs,
   };
 }
@@ -472,6 +484,27 @@ export class HabitsService {
     return none(await db.from('habits').delete().eq('id', id));
   }
 
+  /** Compare-and-set only presentation fields; never change cadence, reminder
+   * timing, archived state or logs through an offline metadata request.
+   * An identical current value is a safe readback after a lost reply. */
+  async editOfflineMetadata(user:AuthUser,id:string,body:unknown) {
+    const {expected,patch}=parse(offlineMetadata,body);
+    const before=await this.row(user,id);
+    const matches=(row:DbHabit)=>Object.entries(patch).every(([key,value])=>row[key as keyof DbHabit]===value);
+    if(before.archived)throw new ConflictException('Habit no longer active');
+    if(!matches(before)){
+      if(!before.updated_at||Date.parse(before.updated_at)!==Date.parse(expected))throw new ConflictException('Habit version changed');
+      const db=this.supabase.forUser(user.token);
+      const res=await db.from('habits').update(patch).eq('id',id).eq('updated_at',expected).eq('archived',false).select('id').maybeSingle();
+      if(res.error)throw new BadRequestException(res.error.message);
+      if(!res.data)throw new ConflictException('Habit version changed');
+    }
+    const result=await this.get(user,id);
+    if(!Object.entries(patch).every(([key,value])=>result.habit[key as keyof HabitView]===value)||result.habit.archived)
+      throw new ConflictException('Habit changed during sync');
+    return result;
+  }
+
   /**
    * The only write to a habit's history, and only ever for today.
    *
@@ -617,6 +650,11 @@ export class HabitsController {
   @Patch(':id')
   update(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: unknown) {
     return this.habits.update(user, id, body);
+  }
+
+  @Post(':id/offline-metadata')
+  editOfflineMetadata(@CurrentUser() user:AuthUser,@Param('id') id:string,@Body() body:unknown) {
+    return this.habits.editOfflineMetadata(user,id,body);
   }
 
   @Delete(':id')

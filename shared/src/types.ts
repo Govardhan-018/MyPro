@@ -41,6 +41,7 @@ export interface AnnotationRow {
 
 export interface ScheduleRow {
   id: string;
+  revision?: string;
   name: string;
   description?: string | null;
   action_type: 'notify' | 'report' | 'email' | 'chat_message';
@@ -440,6 +441,8 @@ export interface HabitRow {
   archived: boolean;
   sort_order: number;
   created_at: string;
+  /** Server revision; older cached records must refresh before offline metadata edits. */
+  updated_at?: string;
   /** Every local date (`YYYY-MM-DD`) it was done, ascending. */
   logs: string[];
 }

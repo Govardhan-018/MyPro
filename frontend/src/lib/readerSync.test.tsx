@@ -44,7 +44,11 @@ describe('closing the reader during asynchronous notes hydration', () => {
       sync.begin('b1');
       sync.setServer('b1', [note], []);
       sync.snapshot({ ...snapshot, annotations: [{ ...annotationRowToUi(note), body: "Edited test text", title: "Edited" }] });
+      expect(push.mock.calls.map(([op]) => op.kind)).toEqual(['annotation.update']);
+      sync.snapshot({ ...snapshot, annotations: [{ ...annotationRowToUi(note), body: "Edited test text", title: "Edited" }] });
+      expect(push).toHaveBeenCalledTimes(1);
       sync.flush('b1');
+      expect(push.mock.calls.map(([op]) => op.kind)).toEqual(['annotation.update','session']);
       expect(push.mock.calls[0][0]).toMatchObject({ kind: "annotation.update", annotationId: note.id, body: { body: "Edited test text", title: "Edited" } });
       push.mockClear();
       sync.begin('b1');

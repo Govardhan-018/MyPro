@@ -313,8 +313,9 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
 
   const submit = async () => {
     if (savingRef.current) return;
-    if (!navigator.onLine) { setFormError({message: "You are offline. Reconnect and retry; the schedule has not been confirmed."}); return; }
-    if (form.mode === "notify" && (phoneBlocked || (inShell && phone.status?.push !== "ready") || browserBlocked)) {
+    const offlineAtSubmit=!navigator.onLine;
+    if(offlineAtSubmit&&form.mode==="email"){setFormError({message:"Email schedules require a connection."});return;}
+    if (!offlineAtSubmit && form.mode === "notify" && (phoneBlocked || (inShell && phone.status?.push !== "ready") || browserBlocked)) {
       setFormError({message: "Enable and register push notifications in Settings before scheduling a reminder on this device."}); return;
     }
     if (form.mode === "email" && !canEmail) {
@@ -332,7 +333,7 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
     try {
       if (editing && editing !== "new") await schedules.update(editing.id, built.input);
       else await schedules.create({ ...built.input, request_id: requestId.current ?? (requestId.current = crypto.randomUUID()) });
-      setSuccess(editing && editing !== "new" ? "Schedule updated." : "Scheduled.");
+      setSuccess(offlineAtSubmit?"Draft saved on this device; cloud schedule unchanged until sync.":editing && editing !== "new" ? "Schedule updated." : "Scheduled.");
       setEditing(null);
     } catch (caught) {
       setFormError({
@@ -669,7 +670,8 @@ export function SchedulesView({ onOpenSettings }: { onOpenSettings?: () => void 
           Schedules need the backend configured — set VITE_API_URL.
         </div>
       )}
-      {schedules.savedAt && <div className="data-banner" role="status">Showing saved schedules. Changes require a connection.</div>}
+      {schedules.savedAt && <div className="data-banner" role="status">Showing saved schedules. Pending edits do not change cloud execution until synced.</div>}
+      {!!schedules.pending?.length&&<div className="data-banner" role="status"><div>Saved changes waiting for cloud confirmation:</div>{schedules.pending.map(op=><div key={op.id}>{op.name} · {op.action} · {op.blocked?"Review required":"Pending"}</div>)}</div>}
       {schedules.error && !editing && (
         <div className="data-banner data-banner-error" role="alert">
           {schedules.error}

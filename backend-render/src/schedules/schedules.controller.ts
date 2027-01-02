@@ -48,6 +48,11 @@ export class SchedulesController {
     return this.schedules.get(user, id);
   }
 
+  @Post(':id/offline-change')
+  offlineChange(@CurrentUser() user:AuthUser,@Param('id') id:string,@Body() body:unknown){
+    return this.schedules.offlineChange(user,id,body);
+  }
+
   @Patch(':id')
   update(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: unknown) {
     return this.schedules.update(user, id, parseInput(body));
