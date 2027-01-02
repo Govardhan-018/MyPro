@@ -2,6 +2,7 @@ package MYPRO_PACKAGE.localai;
 
 import android.content.*;
 import android.os.*;
+import android.view.HapticFeedbackConstants;
 import com.facebook.react.ReactPackage;
 import com.facebook.react.bridge.*;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
@@ -39,6 +40,18 @@ public final class LocalAiPackage implements ReactPackage {
     @Override public String getName(){return "MyProLocalAi";}
     @ReactMethod public void addListener(String event){}
     @ReactMethod public void removeListeners(double count){}
+    private long lastHaptic;
+    @ReactMethod public void haptic(String kind){
+      main.post(()->{
+        long now=SystemClock.elapsedRealtime();
+        android.app.Activity activity=getCurrentActivity();
+        if(activity==null||!activity.hasWindowFocus()||now-lastHaptic<65)return;
+        lastHaptic=now;
+        int constant="success".equals(kind)&&Build.VERSION.SDK_INT>=30?HapticFeedbackConstants.CONFIRM:HapticFeedbackConstants.KEYBOARD_TAP;
+        // No ignore-setting flags: Android's system touch-feedback preference wins.
+        activity.getWindow().getDecorView().performHapticFeedback(constant);
+      });
+    }
     @ReactMethod public void command(String id,String json){
       main.post(()->{
         if(pending.size()>=16 || pending.containsKey(id)){failure(id,"Local AI is busy.");return;}

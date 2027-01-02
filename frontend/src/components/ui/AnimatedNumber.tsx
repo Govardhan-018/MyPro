@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { MOTION, reducedMotion } from "../../lib/experienceMotion";
 
 /** Exposes the final value to assistive technology; visual interpolation only. */
-export function AnimatedNumber({ value }: { value: number }) {
+export function AnimatedNumber({ value, format=String }: { value: number; format?:(value:number)=>string }) {
   const [shown,setShown] = useState(value);
   const previous=useRef(0);
   useEffect(()=>{
@@ -18,5 +18,5 @@ export function AnimatedNumber({ value }: { value: number }) {
     frame=requestAnimationFrame(tick);
     return()=>cancelAnimationFrame(frame);
   },[value]);
-  return <span aria-label={String(value)}><span aria-hidden="true">{shown}</span></span>;
+  return <span aria-label={format(value)}><span aria-hidden="true">{format(shown)}</span></span>;
 }

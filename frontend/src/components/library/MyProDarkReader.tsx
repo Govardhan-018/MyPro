@@ -69,6 +69,8 @@ import { api, AgentOfflineError, forgetAgentBase } from "../../lib/api";
 import { Markdown } from "../assistant/Markdown";
 import { annotationsToMarkdown, exportFileName } from "../../lib/annotationExport";
 import { inShell } from "../../lib/shell";
+import { motion } from "framer-motion";
+import { Segment, tapFeedback } from "../settings/MotionControls";
 import { pageAtReadingLine } from "./readerNavigation";
 import { usePageSwipe } from "./usePageSwipe";
 import { selectedPassages, completePassageWords, highlightSegments, type PassagePart } from "./readerSelection";
@@ -549,6 +551,7 @@ export function MyProDarkReader({
   const dragY=useRef<number|null>(null);
   const dragged=useRef(false);
   const askSheetRef=useRef<HTMLElement|null>(null);
+  const askBodyRef=useRef<HTMLDivElement|null>(null);
   const askResultRef=useRef<HTMLDivElement|null>(null);
   const revealedResult=useRef(false);
   const [aiHistory,setAiHistory]=useState<ReaderAiEntry[]>([]);
@@ -1279,12 +1282,9 @@ export function MyProDarkReader({
     }finally{if(seq===askSeq.current)askCancel.current=null;}
   };
   useEffect(()=>{
-    if(askFull||!ask?.source||revealedResult.current||!askResultRef.current||!askSheetRef.current)return;
-    revealedResult.current=true;
-    const sheet=askSheetRef.current,result=askResultRef.current;
-    sheet.scrollTop+=result.getBoundingClientRect().top-sheet.getBoundingClientRect().top-65;
-  },[ask?.source,askFull]);
-  useEffect(()=>{if(askFull&&askSheetRef.current)askSheetRef.current.scrollTop=0;},[askFull]);
+    if(!ask?.source||revealedResult.current||!askBodyRef.current)return;
+    revealedResult.current=true;askBodyRef.current.scrollTop=0;
+  },[ask?.source]);
   const stopAsk=()=>{askSeq.current++;askCancel.current?.();askCancel.current=null;setAsk(c=>c?{...c,loading:false,error:"Stopped."}:c);};
   const closeAsk=()=>{askSeq.current++;askCancel.current?.();askCancel.current=null;setAsk(null);};
 
@@ -2979,7 +2979,7 @@ const key = `${page}-${idx}`;
       {ask && (
         <>
           <div className="reader-ask-backdrop" onClick={closeAsk} />
-          <section ref={askSheetRef} data-no-tab-swipe className={`reader-ask glass-card ${askFull?'ai-full':'ai-half'}`} role="dialog" aria-label="Ask AI about this passage">
+          <motion.section ref={askSheetRef} data-no-tab-swipe className={`reader-ask glass-card ${askFull?'ai-full':'ai-half'} ${ask.loading||ask.answer||ask.error?'has-result':''}`} role="dialog" aria-label="Ask AI about this passage" onClickCapture={tapFeedback} layout={reducedMotion?false:"position"} initial={reducedMotion?false:{y:45,opacity:0}} animate={{y:0,opacity:1}} transition={{type:"spring",stiffness:380,damping:34}}>
             <button type="button" className="reader-ai-grip" aria-label={askFull?"Collapse AI sheet":"Expand AI sheet"} onClick={()=>{if(dragged.current){dragged.current=false;return;}setAskFull(v=>!v);}}
               onPointerDown={e=>{dragged.current=false;dragY.current=e.clientY;e.currentTarget.setPointerCapture(e.pointerId);}}
               onPointerUp={e=>{if(dragY.current!==null&&Math.abs(e.clientY-dragY.current)>30){dragged.current=true;setAskFull(e.clientY<dragY.current);}dragY.current=null;}} onPointerCancel={()=>{dragY.current=null;dragged.current=false;}}><i/></button>
@@ -2999,11 +2999,25 @@ const key = `${page}-${idx}`;
               </button>
             </div>
 
-            <div className="reader-ai-controls"><label>Mode <select className="reader-ai-mode" value={aiMode} onChange={e=>{if(ask.loading)stopAsk();const next=e.target.value as AiMode;setMode(next);setAiMode(next);}}><option value="auto">Auto</option><option value="device">On-device</option><option value="cloud">Cloud</option></select></label><button onClick={()=>setShowAiHistory(v=>!v)} aria-expanded={showAiHistory}>History ({aiHistory.length})</button></div>
+            <div className="reader-ai-controls"><details className="reader-ai-options"><summary>{aiMode==="auto"?"Auto":aiMode==="device"?"On-device":"Cloud"} · Options</summary><Segment label="AI mode" value={aiMode} options={[{value:"auto",label:"Auto"},{value:"device",label:"On-device"},{value:"cloud",label:"Cloud"}]} onChange={next=>{if(ask.loading)stopAsk();setMode(next);setAiMode(next);}}/><label className="settings-switch-row reader-ai-recall"><span>Chapter recall prompts</span><input type="checkbox" role="switch" className="ui-switch" checked={recallEnabled} onChange={e=>{setRecallEnabled(e.target.checked);try{localStorage.setItem("mypro.reader-recall",e.target.checked?"on":"off");}catch{}}}/></label></details><button onClick={()=>setShowAiHistory(v=>!v)} aria-expanded={showAiHistory}>History ({aiHistory.length})</button></div>
+            <div className="reader-ai-body" ref={askBodyRef}>
             {showAiHistory&&<div className="reader-ai-history">{aiHistory.length?aiHistory.map(entry=><button key={entry.id} onClick={()=>{stopAsk();setAsk({...entry,loading:false});setShowAiHistory(false);}}><strong>{ASK_LABEL[entry.action]} · Page {entry.page}</strong><small>{entry.source} · {entry.answer.slice(0,90)}</small></button>):<p>No saved answers yet.</p>}</div>}
-            <label className="reader-ai-recall"><input type="checkbox" checked={recallEnabled} onChange={e=>{setRecallEnabled(e.target.checked);try{localStorage.setItem("mypro.reader-recall",e.target.checked?"on":"off");}catch{}}}/> Chapter recall prompts</label>
-            <blockquote className="reader-ask-passage">“{ask.passage}”</blockquote>
-
+            {ask.loading||ask.answer||ask.error?<details className="reader-passage-details"><summary>Selected passage</summary><blockquote className="reader-ask-passage">“{ask.passage}”</blockquote></details>:<blockquote className="reader-ask-passage">“{ask.passage}”</blockquote>}
+            {(ask.loading || ask.answer || ask.error) && (
+              <div ref={askResultRef} className="reader-ask-result" aria-live="polite">
+                {ask.source&&<span className="reader-ask-kicker">{ask.source} · {ASK_LABEL[ask.action??"explain"]}</span>}
+                {ask.loading&&<div className="reader-ask-thinking"><span className="thinking-dots" aria-hidden="true"><i/><i/><i/></span>{ask.phase??"Thinking…"}<button onClick={stopAsk}>Stop</button></div>}
+                {ask.answer&&<div className="reader-ask-answer"><Markdown text={ask.answer}/></div>}
+                {ask.error&&<div role="alert" className="reader-ask-error"><p>{ask.error}</p><div className="reader-ask-footer"><button onClick={()=>void runAsk(ask.action??"explain")}>Retry</button>{onOpenAiSettings&&/download|model/i.test(ask.error)&&<button onClick={onOpenAiSettings}>Download model</button>}</div></div>}
+                {ask.historyWarning&&<p role="status">{ask.historyWarning}</p>}
+                {ask.answer&&!ask.loading&&!ask.error&&<div className="reader-ask-footer">
+                  <button type="button" onClick={copyAskAnswer}><Copy size={13}/> Copy</button>
+                  <button type="button" onClick={saveAskAsNote} disabled={ask.saved}>{ask.saved?<Check size={13}/>:<StickyNote size={13}/>} {ask.saved?"Saved":"Save as note"}</button>
+                  <button onClick={()=>void runAsk(ask.action??"explain")}>Retry</button>
+                </div>}
+              </div>
+            )}
+            </div>
             <div className="reader-ask-actions" role="group" aria-label="Quick questions">
               {ASK_ACTIONS.map(({ id, label }) => (
                 <button
@@ -3041,21 +3055,7 @@ const key = `${page}-${idx}`;
               </button>
             </form>
 
-            {(ask.loading || ask.answer || ask.error) && (
-              <div ref={askResultRef} className="reader-ask-result" aria-live="polite">
-                {ask.source&&<span className="reader-ask-kicker">{ask.source} · {ASK_LABEL[ask.action??"explain"]}</span>}
-                {ask.loading&&<div className="reader-ask-thinking"><Loading variant="inline" size={14}/>{ask.phase??"Thinking…"}<button onClick={stopAsk}>Stop</button></div>}
-                {ask.answer&&<div className="reader-ask-answer"><Markdown text={ask.answer}/></div>}
-                {ask.error&&<div role="alert" className="reader-ask-error"><p>{ask.error}</p><div className="reader-ask-footer"><button onClick={()=>void runAsk(ask.action??"explain")}>Retry</button>{onOpenAiSettings&&/download|model/i.test(ask.error)&&<button onClick={onOpenAiSettings}>Download model</button>}</div></div>}
-                {ask.historyWarning&&<p role="status">{ask.historyWarning}</p>}
-                {ask.answer&&!ask.loading&&!ask.error&&<div className="reader-ask-footer">
-                  <button type="button" onClick={copyAskAnswer}><Copy size={13}/> Copy</button>
-                  <button type="button" onClick={saveAskAsNote} disabled={ask.saved}>{ask.saved?<Check size={13}/>:<StickyNote size={13}/>} {ask.saved?"Saved":"Save as note"}</button>
-                  <button onClick={()=>void runAsk(ask.action??"explain")}>Retry</button>
-                </div>}
-              </div>
-            )}
-          </section>
+          </motion.section>
         </>
       )}
 

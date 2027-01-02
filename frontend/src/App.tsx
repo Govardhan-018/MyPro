@@ -74,6 +74,7 @@ import { MyProDarkReader } from "./components/library/MyProDarkReader";
 import { MyProPodcastPlayer } from "./components/library/MyProPodcastPlayer";
 import { ArticleReaderModal } from "./components/library/ArticleReaderModal";
 import { BookOptionsModal } from "./components/library/BookOptionsModal";
+import { ChoiceList, tapFeedback } from "./components/settings/MotionControls";
 import { LocalAiModels } from "./components/settings/LocalAiModels";
 import { StorageSyncView } from "./components/settings/StorageSyncView";
 import { SchedulesView } from "./components/schedules/SchedulesView";
@@ -2654,6 +2655,21 @@ function SettingsView({
 }) {
   const [showStorage, setShowStorage] = useState(false);
   const [showAi,setShowAi]=useState(()=>{try{const v=sessionStorage.getItem("mypro.open-ai");sessionStorage.removeItem("mypro.open-ai");return v==="1";}catch{return false;}});
+  const settingsTransition = useRef<Animation|null>(null);
+  useLayoutEffect(()=>{
+    document.querySelector(".view-scroll")?.scrollTo({top:0});
+    return()=>{settingsTransition.current?.cancel();settingsTransition.current=null;};
+  },[showStorage,showAi]);
+  const openSettingsPage=(next:"settings"|"ai"|"storage")=>{
+    if(settingsTransition.current)return;
+    const open=()=>{setShowAi(next==="ai");setShowStorage(next==="storage");};
+    const current=document.querySelector(".motion-settings");
+    if(!current||window.matchMedia("(prefers-reduced-motion: reduce)").matches){open();return;}
+    const animation=current.animate([{opacity:1,transform:"translateY(0)"},{opacity:0,transform:"translateY(8px)"}],{duration:150,easing:"cubic-bezier(.22,1,.36,1)",fill:"forwards"});
+    settingsTransition.current=animation;
+    void animation.finished.then(()=>{settingsTransition.current=null;animation.cancel();open();}).catch(()=>{settingsTransition.current=null;});
+  };
+
   const [librarySearch, setLibrarySearch] = usePreference("librarySearch");
   // Coming back from Google's consent screen lands here with Mail open, so the
   // result is shown where the user started.
@@ -2734,13 +2750,13 @@ function SettingsView({
     } catch { /* hook exposes failure; never acknowledge an unconfirmed save */ }
   };
 
-  if(showAi)return <LocalAiModels onBack={()=>setShowAi(false)}/>;
+  if(showAi)return <LocalAiModels onBack={()=>openSettingsPage("settings")}/>;
   if (showStorage) {
     return (
         <StorageSyncView
           books={books.filter((item) => item.type === "Books")}
           onUpdateBookStorage={onUpdateBookStorage}
-          onBack={() => setShowStorage(false)}
+          onBack={() => openSettingsPage("settings")}
           colorMode={colorMode}
         />
     );
@@ -2761,7 +2777,7 @@ function SettingsView({
   const toggle = (section: SettingsSectionId) => setOpen((current) => (current === section ? null : section));
 
   return (
-    <div className="page-content foundation-view settings-view">
+    <div className="page-content foundation-view settings-view motion-settings" onClickCapture={tapFeedback}>
       <header className="page-heading">
         <div>
           <div className="eyebrow muted-eyebrow">SETTINGS</div>
@@ -2772,7 +2788,7 @@ function SettingsView({
 
 
 
-      <div className="glass-card settings-card">
+      <div className="glass-card settings-card motion-reveal">
         {/* ---- Profile & preferences ---- */}
         <SettingsSection
           id="profile"
@@ -2791,19 +2807,8 @@ function SettingsView({
             />
           </label>
           <div className="field-label">
-            <label htmlFor="settings-timezone">TIME ZONE</label>
-            <select
-              id="settings-timezone"
-              className="settings-select"
-              value={timezone || deviceZone}
-              onChange={(event) => setTimezone(event.target.value)}
-            >
-              {zones.map((zone) => (
-                <option key={zone} value={zone}>
-                  {zone.replace(/_/g, " ")}
-                </option>
-              ))}
-            </select>
+            <span>TIME ZONE</span>
+            <ChoiceList label="Time zone" value={timezone || deviceZone} options={zones.map(zone=>({value:zone,label:zone.replace(/_/g," ")}))} onChange={setTimezone} searchable/>
             {(timezone || deviceZone) !== deviceZone && (
               <button type="button" className="settings-link-button" onClick={() => setTimezone(deviceZone)}>
                 <LocateFixed size={14} /> Use device time zone · {deviceZone.replace(/_/g, " ")}
@@ -2931,10 +2936,10 @@ function SettingsView({
           </div>
           {deliveryNote&&<p role="status" className="settings-hint">{deliveryNote}</p>}
           {notifyPrefs&&<div className="settings-panel">
-            <label><input type="checkbox" checked={notifyPrefs.categories["privacy:hide_ledger_amount"]===true} onChange={e=>setNotifyPrefs({...notifyPrefs,categories:{...notifyPrefs.categories,"privacy:hide_ledger_amount":e.target.checked}})}/> Hide IOU amounts in all notifications</label>
+            <SettingsSwitch label="Hide IOU amounts in notifications" checked={notifyPrefs.categories["privacy:hide_ledger_amount"]===true} onChange={checked=>setNotifyPrefs({...notifyPrefs,categories:{...notifyPrefs.categories,"privacy:hide_ledger_amount":checked}})}/>
             <p className="settings-hint">Amounts are shown only on supported Android builds. To hide details only on the lock screen, use Android's sensitive-content notification setting.</p>
-            <label><input type="checkbox" checked={notifyPrefs.automatic_enabled} onChange={e=>setNotifyPrefs({...notifyPrefs,automatic_enabled:e.target.checked})}/> AI-initiated notifications</label>
-            {Object.entries({"pulse:email":"Email","pulse:task":"Tasks","habit_nudge":"Habits","pulse:interest":"Interests","pulse:discovery":"News","pulse:morning":"Morning brief","pulse:evening":"Evening brief","pulse:weekly":"Weekly brief","pulse:silence":"Check-ins","schedule":"Scheduled AI updates","brief":"Briefs"}).map(([key,label])=><label key={key}><input type="checkbox" checked={notifyPrefs.categories[key]!==false} onChange={e=>setNotifyPrefs({...notifyPrefs,categories:{...notifyPrefs.categories,[key]:e.target.checked}})}/>{label}</label>)}
+            <SettingsSwitch label="AI-initiated notifications" checked={notifyPrefs.automatic_enabled} onChange={checked=>setNotifyPrefs({...notifyPrefs,automatic_enabled:checked})}/>
+            {Object.entries({"pulse:email":"Email","pulse:task":"Tasks","habit_nudge":"Habits","pulse:interest":"Interests","pulse:discovery":"News","pulse:morning":"Morning brief","pulse:evening":"Evening brief","pulse:weekly":"Weekly brief","pulse:silence":"Check-ins","schedule":"Scheduled AI updates","brief":"Briefs"}).map(([key,label])=><SettingsSwitch key={key} label={label} checked={notifyPrefs.categories[key]!==false} onChange={checked=>setNotifyPrefs({...notifyPrefs,categories:{...notifyPrefs.categories,[key]:checked}})}/>)}
             <label>Quiet hours (IST) <input type="time" value={notifyPrefs.quiet_start.slice(0,5)} onChange={e=>setNotifyPrefs({...notifyPrefs,quiet_start:e.target.value})}/> – <input type="time" value={notifyPrefs.quiet_end.slice(0,5)} onChange={e=>setNotifyPrefs({...notifyPrefs,quiet_end:e.target.value})}/></label>
             <label>Daily automatic limit <input type="number" min={0} max={50} value={notifyPrefs.daily_limit} onChange={e=>setNotifyPrefs({...notifyPrefs,daily_limit:Number(e.target.value)})}/></label>
             <button className="secondary-button" onClick={()=>void api.assistant.updateNotificationSettings(notifyPrefs).then(p=>{setNotifyPrefs(p);setDeliveryNote("Notification settings saved.");}).catch(e=>setDeliveryNote(String(e)))}>Save notification settings</button>
@@ -3224,13 +3229,13 @@ function SettingsView({
         </SettingsSection>
 
         {/* ---- Storage ---- */}
-        <button className="settings-row" onClick={() => setShowStorage(true)}>
+        <button className="settings-row" onClick={() => openSettingsPage("storage")}>
           <span className="settings-row-label"><Library size={19}/> Storage &amp; sync</span>
           <small>Manage</small>
           <ChevronRight size={17} />
         </button>
 
-        <button className="settings-row" onClick={()=>setShowAi(true)}><span className="settings-row-label"><Brain size={19}/> On-device AI</span><small>Models &amp; mode</small><ChevronRight size={17}/></button>
+        <button className="settings-row" onClick={()=>openSettingsPage("ai")}><span className="settings-row-label"><Brain size={19}/> On-device AI</span><small>Manage</small><ChevronRight size={17}/></button>
         {/* ---- Privacy ---- */}
         <SettingsSection
           id="privacy"
@@ -3256,11 +3261,10 @@ function SettingsView({
         </SettingsSection>
       </div>
 
-      <div className="glass-card settings-card">
+      <div className="glass-card settings-card settings-account-card motion-reveal">
         <button className="settings-row settings-signout" onClick={onSignOut}>
           <LogOut size={17} />
-          <span>Sign out</span>
-          <small>{userEmail ?? ""}</small>
+          <span className="settings-account-text"><strong>Sign out</strong><small>{userEmail ?? ""}</small></span><ChevronRight size={17}/>
         </button>
       </div>
     </div>

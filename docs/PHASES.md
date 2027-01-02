@@ -1334,3 +1334,5 @@ APK and migration execution remain pending; implementation candidate only.
 **2 January 2027 follow-up:** see [offline AI and storage implementation review](OFFLINE_AI_STORAGE_2027_01_02.md) for new changes, tested browser/SQL cases, and explicit remaining release gates.
 
 - Expanded Android model catalog and verification: [LOCAL_AI_CATALOG_2027_01_02.md](LOCAL_AI_CATALOG_2027_01_02.md).
+
+- Settings, local AI, storage and Reader motion redesign: [review and verification](UI_MOTION_REDESIGN_2027_01_02.md).

@@ -202,6 +202,8 @@ function Shell() {
           if (wasSignedIn && Platform.OS === 'android') webRef.current?.clearHistory?.();
           canGoBack.current = false;
         }
+      } else if (message.type === 'haptic') {
+        if(Platform.OS==='android'&&AppState.currentState==='active'&&['light','medium','success'].includes(message.kind))NativeModules.MyProLocalAi?.haptic?.(message.kind);
       } else if (message.type === 'local-ai') {
         const { id, owner, action, model, target, task, input, wordLimit, readerAction } = message;
         const module = NativeModules.MyProLocalAi;
@@ -249,7 +251,7 @@ function Shell() {
           .then(() => syncClock())
           .then(sendStatus);
       }
-      // Other message types (e.g. haptics) are ignored until the shell handles
+      // Other message types are ignored until the shell handles
       // them — unknown messages must never throw.
     },
     [replyToWeb, sendStatus],

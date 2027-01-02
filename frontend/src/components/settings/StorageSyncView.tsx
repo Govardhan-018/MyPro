@@ -1,11 +1,13 @@
 import { useState, useEffect } from "react";
-import { ArrowLeft, FileText, Ellipsis, Download, Trash2, RefreshCw } from "lucide-react";
+import { ArrowLeft, FileText, Ellipsis, Download, Trash2, RefreshCw, HardDrive } from "lucide-react";
 import type { LibraryItem } from "../../types/library";
-import { formatBytes, getPdfLocally, deletePdfLocally } from "../../utils/pdfStorage";
+import { getPdfLocally, deletePdfLocally } from "../../utils/pdfStorage";
 import { localAiRequest, type LocalAiStatus } from "../../lib/localAi";
 import { inShell } from "../../lib/shell";
 import { offlineOwner } from "../../lib/offlineStore";
 import { outbox } from "../../lib/outbox";
+import { Segment, CountBytes, bytesLabel as formatBytes, tapFeedback } from "./MotionControls";
+import { ownStorage } from "./storageAccounting";
 
 interface StorageSyncViewProps {
   books: LibraryItem[];
@@ -19,6 +21,8 @@ export function StorageSyncView({books,onBack,colorMode=false}:StorageSyncViewPr
   const [usage,setUsage]=useState<{usage:number;quota:number}|null>(null);
   const [native,setNative]=useState<LocalAiStatus>();
   const [sync,setSync]=useState(()=>outbox.status());
+  const [online,setOnline]=useState(navigator.onLine);
+  useEffect(()=>{const change=()=>setOnline(navigator.onLine);window.addEventListener('online',change);window.addEventListener('offline',change);return()=>{window.removeEventListener('online',change);window.removeEventListener('offline',change);};},[]);
   const [sort,setSort]=useState('title');
   const [menu,setMenu]=useState<string|null>(null);
   const [notice,setNotice]=useState('');
@@ -47,19 +51,10 @@ export function StorageSyncView({books,onBack,colorMode=false}:StorageSyncViewPr
   const bookBytes=Object.values(files).reduce((n,f)=>n+f.bytes,0);
   const modelBytes=native?.modelStorageBytes??native?.models.reduce((n,m)=>n+(m.installed?m.bytes:m.received??0),0);
   const webBytes=usage?.usage;
-  // Origin quota and physical disk capacity are different measures. Do not
-  // combine them into a fictional device-wide capacity.
-  const appBytes=webBytes===undefined?undefined:Math.max(0,webBytes-bookBytes);
-  const nativeCapacity=native?.totalBytes&&native.totalBytes>0?native.totalBytes:undefined;
-  const capacity=nativeCapacity??usage?.quota;
-  const free=nativeCapacity?Math.min(nativeCapacity,native!.freeBytes):usage?Math.max(0,usage.quota-usage.usage):undefined;
-  // Physical Android space includes other apps and reserved partitions. Never
-  // pretend the browser quota and physical capacity are additive.
-  const totalUsed=capacity!==undefined&&free!==undefined?Math.max(0,capacity-free):0;
-  const b=Math.min(totalUsed,bookBytes),m=Math.min(Math.max(0,totalUsed-b),nativeCapacity?(modelBytes??0):0);
-  const a=Math.min(Math.max(0,totalUsed-b-m),appBytes??0);
-  const remaining=Math.max(0,totalUsed-b-m-a);
-  const segments=capacity&&capacity>0?[b,m,a,remaining,free??0].map(v=>100*v/capacity):null;
+  // Web origin usage and native model bytes occupy separate stores. Use
+  // estimates only for other web data; avoid counting the PDF bytes twice.
+  const {appBytes,total:ownBytes,segments}=ownStorage(bookBytes,webBytes,modelBytes);
+  const free=native?.freeBytes??(usage?Math.max(0,usage.quota-usage.usage):undefined);
   const sorted=[...pdfBooks].sort((a,b)=>sort==='size'?(files[id(b)]?.bytes??-1)-(files[id(a)]?.bytes??-1):a.title.localeCompare(b.title));
   const exportFile=async(book:LibraryItem)=>{
     const file=files[id(book)]; if(!file)return;
@@ -73,30 +68,28 @@ export function StorageSyncView({books,onBack,colorMode=false}:StorageSyncViewPr
     setNotice(!removed?'Could not remove the PDF.':'Local PDF removed. Your book record and notes remain.');
     setMenu(null);setRefresh(n=>n+1);
   };
-  return <div className={`page-content foundation-view storage-sync-view compact-storage ${colorMode?'color-mode':''}`}>
+  return <div className={`page-content foundation-view storage-sync-view compact-storage motion-settings ${colorMode?'color-mode':''}`} onClickCapture={tapFeedback}>
     <header className="page-heading"><div><button className="settings-back-btn" onClick={onBack}><ArrowLeft size={18}/> Settings</button><h1>Storage &amp; sync</h1><p>PDF files and AI models stay on this device. Reading text, progress and supported records sync when connected.</p></div></header>
-    <section className="storage-summary">
-      <h2>On this device</h2>
-      <strong className="storage-total">{webBytes===undefined?'Storage unavailable':formatBytes(webBytes)}</strong>
-      <small>Web app storage{usage? ` · ${formatBytes(usage.quota)} estimated quota`:''}</small>
-      {segments&&<><div className="storage-overview-meter" aria-label={nativeCapacity?"Device storage breakdown (web app usage estimated)":"Estimated web storage breakdown"}>{segments.map((pct,i)=><i key={i} className={`storage-segment-${i}`} style={{width:pct+'%'}}/>)}</div><small>{nativeCapacity?`Device capacity ${formatBytes(nativeCapacity)} · Includes other apps and reserved space`:"Browser quota estimate · not total device capacity"}</small></>}
+    <section className="storage-hero motion-reveal">
+      <div className="ai-hero-top"><span className="section-kicker">MYPRO STORAGE</span><HardDrive size={18}/></div>
+      <strong className="storage-total"><CountBytes value={ownBytes}/></strong>
+      <small>{appBytes===undefined||inShell&&modelBytes===undefined?'Known local files · total may be higher':'Used by MyPro · includes AI models'}</small>
+      <div className="storage-own-meter" aria-label="MyPro storage composition">{segments.map((n,i)=>n>0&&<i key={i} className={`storage-segment-${i}`} style={{flexGrow:n}}/>)}</div>
       <dl className="storage-breakdown">
-        <div><dt><i className="storage-key storage-segment-0"/> PDFs on this account</dt><dd>{formatBytes(bookBytes)}</dd></div>
-        <div><dt><i className="storage-key storage-segment-2"/> Other web app data (estimate)</dt><dd>{appBytes===undefined?'Unknown':formatBytes(appBytes)}</dd></div>
-        <div><dt><i className="storage-key storage-segment-1"/> AI models (native)</dt><dd>{modelBytes===undefined?'Unknown':formatBytes(modelBytes)}</dd></div>
-        <div><dt><i className="storage-key storage-segment-4"/> {native?'Device free space':'Estimated web quota remaining'}</dt><dd>{native?formatBytes(native.freeBytes):usage?formatBytes(Math.max(0,usage.quota-usage.usage)):'Unknown'}</dd></div>
-      {nativeCapacity!==undefined&&<div><dt><i className="storage-key storage-segment-3"/> Other device / reserved</dt><dd>{formatBytes(remaining)}</dd></div>}
+        <div><dt><i className="storage-key storage-segment-0"/>PDF books</dt><dd>{formatBytes(bookBytes)}</dd></div>
+        <div><dt><i className="storage-key storage-segment-1"/>AI models</dt><dd>{modelBytes===undefined?(inShell?'Checking…':'Not available here'):formatBytes(modelBytes)}</dd></div>
+        <div><dt><i className="storage-key storage-segment-2"/>Other app data <small>(estimated)</small></dt><dd>{appBytes===undefined?'Unknown':formatBytes(appBytes)}</dd></div>
       </dl>
-      {persistent!==null&&<div className="storage-sync-line"><small>{persistent?'Persistent storage granted':'Browser-managed storage may be evicted under pressure'}</small>{!persistent&&<button className="settings-inline-action" onClick={()=>void navigator.storage.persist().then(v=>{setPersistent(v);setNotice(v?'Persistent storage granted.':'This device did not grant persistent storage. Export important PDFs.');}).catch(()=>setNotice('Persistent storage unavailable.'))}>Protect storage</button>}</div>}
-      {native&&native.freeBytes<1024*1024*1024&&<p role="status">Device storage is low. Export important PDFs and free space before downloading models.</p>}
-
+      <div className="storage-free"><span>{native?'Free on your device':'Available to this web app (estimate)'}</span><strong>{free===undefined?'Unknown':formatBytes(free)}</strong></div>
+      {persistent!==null&&<div className="storage-sync-line"><small>{persistent?'Local storage is protected':'Your device may clear web data when space is low.'}</small>{!persistent&&<button className="settings-inline-action" onClick={()=>void navigator.storage.persist().then(v=>{setPersistent(v);setNotice(v?'Local storage protected.':'Protection not available. Export important PDFs.');}).catch(()=>setNotice('Storage protection unavailable.'))}>Protect storage</button>}</div>}
+      {native&&native.freeBytes<1024*1024*1024&&<p role="status">Storage is low. Export important PDFs and free space before downloading models.</p>}
+    </section>
+    <section className="storage-summary storage-sync-card motion-reveal">
+      <div className="storage-list-head"><h2>Sync</h2><span className="ai-status"><i className={sync.pending===0&&sync.rejected===0?'ready':''}/>{!online?'Offline':sync.syncing?'Syncing':sync.pending||sync.rejected?'Waiting':sync.lastSyncedAt?'Up to date':'No pending changes'}</span></div><div className="storage-sync-line"><div><strong>{sync.pending} waiting · {sync.rejected} to review</strong><small>{sync.lastSyncedAt?'Last sync '+new Date(sync.lastSyncedAt).toLocaleString():'No sync confirmed this session'}</small></div><button className="primary-button" disabled={sync.syncing||!online} onClick={()=>void outbox.flush()}><RefreshCw size={16}/> {sync.syncing?'Syncing…':'Sync now'}</button></div>
     </section>
     <section className="storage-summary">
-      <h2>Sync</h2><div className="storage-sync-line"><div><strong>{sync.pending} waiting · {sync.rejected} to review</strong><small>{sync.lastSyncedAt?'Last sync '+new Date(sync.lastSyncedAt).toLocaleString():'No sync confirmed this session'}</small></div><button className="settings-inline-action" disabled={sync.syncing} onClick={()=>void outbox.flush()}><RefreshCw size={16}/> {sync.syncing?'Syncing…':'Sync now'}</button></div>
-    </section>
-    <section className="storage-summary">
-      <div className="storage-list-head"><h2>PDF books ({pdfBooks.length})</h2><select aria-label="Sort books" value={sort} onChange={e=>setSort(e.target.value)}><option value="title">Title</option><option value="size">Size</option></select></div>
-      {sorted.map(book=>{const k=id(book),file=files[k];return <div className="compact-book" key={k}>
+      <div className="storage-list-head"><h2>PDF books ({pdfBooks.length})</h2></div><Segment label="Sort books" value={sort} options={[{value:"title",label:"Title"},{value:"size",label:"Size"}]} onChange={setSort}/>
+      {sorted.map((book,index)=>{const k=id(book),file=files[k];return <div className="compact-book motion-reveal" style={{animationDelay:Math.min(index*25,100)+"ms"}} key={k}>
         <div className="compact-book-info"><FileText size={22}/><div><strong>{book.title}</strong><small title={book.pdfFileName}>{book.pdfFileName??book.title+'.pdf'}</small><small>{file?formatBytes(file.bytes)+' · On this device':book.fileSizeBytes!==undefined?formatBytes(book.fileSizeBytes)+' · Catalog size; local file not verified':'Local file not verified'}</small></div>
         <button aria-label={`Options for ${book.title}`} className="icon-button" onClick={()=>setMenu(menu===k?null:k)} aria-expanded={menu===k}><Ellipsis size={20}/></button></div>
         {menu===k&&<div className="compact-book-actions"><button className="settings-inline-action" disabled={!file} onClick={()=>void exportFile(book)}><Download size={16}/> Export PDF</button><button className="settings-inline-action" disabled={!file} onClick={()=>void remove(book)}><Trash2 size={16}/> Remove local PDF</button></div>}

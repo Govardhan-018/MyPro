@@ -47,7 +47,8 @@ try:
         ctx=launch();ctx.set_offline(True);page=ctx.pages[0]
         page.goto(BASE+'/#habits',wait_until='domcontentloaded')
         page.get_by_text('Fixture Habit',exact=True).first.wait_for(timeout=60000)
-        assert page.evaluate('navigator.onLine') is False
+        # navigator.onLine is advisory; assert an uncached API fetch really fails instead.
+        assert page.evaluate("""async()=>{try{await fetch('/api/v1/offline-network-probe?nonce='+Date.now(),{cache:'no-store'});return false}catch{return true}}"""), 'request should fail while offline'
         print('PASS production service-worker cold start after browser restart, offline authenticated cached habit at 390px')
         ctx.close()
 finally:server.shutdown()

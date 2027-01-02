@@ -147,7 +147,8 @@ try:
   for r in ['today','calendar','habits','library','knowledge','assistant','settings']:
    c.close();c=launch(True);p=c.pages[0];p.on('dialog',lambda d:d.accept())
    route(p,r);expect(p.locator('.mobile-header')).to_be_visible(timeout=10000)
-   assert p.evaluate('navigator.onLine') is False
+   # navigator.onLine is advisory; assert an uncached API fetch really fails instead.
+   assert p.evaluate("""async()=>{try{await fetch('/api/v1/offline-network-probe?nonce='+Date.now(),{cache:'no-store'});return false}catch{return true}}"""), 'request should fail while offline'
    assert p.evaluate('document.documentElement.scrollWidth<=innerWidth')
   check('All ten app routes open offline with no horizontal overflow')
   expire_schedules=True;c.set_offline(False);route(p,'schedules')
