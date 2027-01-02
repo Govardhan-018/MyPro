@@ -22,7 +22,9 @@ test('Expo 52 prebuild aligns the Kotlin compiler and Gradle tools with LiteRT',
       classpath('com.facebook.react:react-native-gradle-plugin')
       classpath("org.jetbrains.kotlin:kotlin-gradle-plugin")
     }
-  }`}};
+  }
+  apply plugin: "com.facebook.react.rootproject"
+  `}};
   mods.root(root);const first=root.modResults.contents;mods.root(root);
   assert.equal(root.modResults.contents,first);
   assert.match(first,/com.android.tools.build:gradle:8\.10\.1/);
@@ -37,6 +39,7 @@ test('Expo 52 prebuild aligns the Kotlin compiler and Gradle tools with LiteRT',
   assert.match(first,/jvmToolchain\(17\)/);
   assert.match(first,/sourceCompatibility = JavaVersion.VERSION_17/);
   assert.match(first,/targetCompatibility = JavaVersion.VERSION_17/);
+  assert.ok(first.indexOf('jvmToolchain(17)')<first.indexOf('apply plugin: "com.facebook.react.rootproject"'));
   const app={modResults:{contents:'dependencies {\n}'}};
   mods.app(app);mods.app(app);
   assert.equal(app.modResults.contents.match(/litertlm-android:0\.16\.0/g).length,1);

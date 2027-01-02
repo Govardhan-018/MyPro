@@ -46,7 +46,12 @@ module.exports=function(config){
       c.modResults.contents=before.replace(pattern,"classpath('"+coordinate+":"+version+"')");
     }
     const marker='// MyPro Kotlin 2.2 JDK alignment';
-    if(!c.modResults.contents.includes(marker))c.modResults.contents+='\n'+marker+`
+    if(!c.modResults.contents.includes(marker)){
+      // RN's root plugin eagerly evaluates :app. Register callbacks before
+      // applying it, while Gradle's toolchain properties are still mutable.
+      const rootApply=/^\s*apply plugin:\s*['"]com\.facebook\.react\.rootproject['"]\s*$/m;
+      if(!rootApply.test(c.modResults.contents))throw Error('Local AI: React Native root plugin marker missing');
+      const alignment=marker+`
 // Replacement for the React Native 0.76 JDK callback. Keep Java/Kotlin 17
 // aligned across app and library modules without referencing the old class.
 allprojects { p ->
@@ -65,6 +70,8 @@ allprojects { p ->
     }
 }
 `;
+      c.modResults.contents=c.modResults.contents.replace(rootApply,match=>'\n'+alignment+'\n'+match);
+    }
     return c;
   });
   config=withAppBuildGradle(config,c=>{
