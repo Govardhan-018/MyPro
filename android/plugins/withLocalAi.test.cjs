@@ -31,8 +31,12 @@ test('Expo 52 prebuild aligns the Kotlin compiler and Gradle tools with LiteRT',
   assert.doesNotMatch(first,/skip-metadata/);
   const properties={modResults:[{type:'property',key:'android.kotlinVersion',value:'1.9.25'}]};
   mods.properties(properties);mods.properties(properties);
-  assert.equal(properties.modResults.length,1);
-  assert.equal(properties.modResults[0].value,'2.2.21');
+  assert.equal(properties.modResults.length,2);
+  assert.equal(properties.modResults.find(p=>p.key==='android.kotlinVersion').value,'2.2.21');
+  assert.equal(properties.modResults.find(p=>p.key==='react.internal.disableJavaVersionAlignment').value,'true');
+  assert.match(first,/jvmToolchain\(17\)/);
+  assert.match(first,/sourceCompatibility = JavaVersion.VERSION_17/);
+  assert.match(first,/targetCompatibility = JavaVersion.VERSION_17/);
   const app={modResults:{contents:'dependencies {\n}'}};
   mods.app(app);mods.app(app);
   assert.equal(app.modResults.contents.match(/litertlm-android:0\.16\.0/g).length,1);

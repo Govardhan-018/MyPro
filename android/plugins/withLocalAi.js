@@ -24,9 +24,14 @@ module.exports=function(config){
     }return c;
   });
   config=withGradleProperties(config,c=>{
-    const key='android.kotlinVersion';
-    c.modResults=c.modResults.filter(p=>p.type!=='property'||p.key!==key);
-    c.modResults.push({type:'property',key,value:KOTLIN});
+    // RN 0.76's built-in JDK configurator was compiled against the former
+    // KotlinTopLevelExtension class (an interface in Kotlin 2.2).
+    // Opt out only of that callback and replace it below with equivalent
+    // JDK 17 configuration using the actual DSL at runtime.
+    for(const [key,value] of [['android.kotlinVersion',KOTLIN],['react.internal.disableJavaVersionAlignment','true']]){
+      c.modResults=c.modResults.filter(p=>p.type!=='property'||p.key!==key);
+      c.modResults.push({type:'property',key,value});
+    }
     return c;
   });
   config=withProjectBuildGradle(config,c=>{
@@ -40,6 +45,26 @@ module.exports=function(config){
       if(!pattern.test(before))throw Error('Local AI: root Gradle classpath missing '+coordinate);
       c.modResults.contents=before.replace(pattern,"classpath('"+coordinate+":"+version+"')");
     }
+    const marker='// MyPro Kotlin 2.2 JDK alignment';
+    if(!c.modResults.contents.includes(marker))c.modResults.contents+='\n'+marker+`
+// Replacement for the React Native 0.76 JDK callback. Keep Java/Kotlin 17
+// aligned across app and library modules without referencing the old class.
+allprojects { p ->
+    ['com.android.application', 'com.android.library'].each { pluginId ->
+        p.pluginManager.withPlugin(pluginId) {
+            p.extensions.getByName('androidComponents').finalizeDsl { ext ->
+                ext.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
+                ext.compileOptions.targetCompatibility = JavaVersion.VERSION_17
+            }
+        }
+    }
+    ['org.jetbrains.kotlin.android', 'org.jetbrains.kotlin.jvm'].each { pluginId ->
+        p.pluginManager.withPlugin(pluginId) {
+            p.extensions.getByName('kotlin').jvmToolchain(17)
+        }
+    }
+}
+`;
     return c;
   });
   config=withAppBuildGradle(config,c=>{
