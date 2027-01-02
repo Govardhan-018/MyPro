@@ -58,6 +58,7 @@ const STATUS_BAR = Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 24)
 
 /** The message shapes the web posts out. Mirrors `ShellMessage` on the web. */
 type IncomingMessage =
+  | { type: 'settings-back-state'; active: boolean }
   | { type: 'local-ai'; id: string; owner: string; action: string; model?: string; target?: string; task?: string; input?: string; wordLimit?: number; readerAction?: string }
   | { type: 'session'; session: Parameters<typeof client.auth.setSession>[0] }
   | { type: 'haptic'; kind: string }
@@ -89,6 +90,7 @@ function Shell() {
   const failedAttempt=useRef(false);
   const fallbackTried=useRef(false);
   const canGoBack = useRef(false);
+  const settingsBackActive=useRef(false);
   /** A deep-link requested before the page was ready; applied once it loads. */
   const pendingDeepLink = useRef<string | null>(null);
   /** A full navigation (Gmail return) requested before the page was ready. */
@@ -175,6 +177,7 @@ function Shell() {
       } catch {
         return;
       }
+      if(message.type==='settings-back-state'){settingsBackActive.current=message.active===true;return;}
       if (message.type === 'session') {
         const { session } = message;
         receivedWebSession.current=true;
@@ -201,6 +204,7 @@ function Shell() {
           });
           if (wasSignedIn && Platform.OS === 'android') webRef.current?.clearHistory?.();
           canGoBack.current = false;
+          settingsBackActive.current=false;
         }
       } else if (message.type === 'haptic') {
         if(Platform.OS==='android'&&AppState.currentState==='active'&&['light','medium','success'].includes(message.kind))NativeModules.MyProLocalAi?.haptic?.(message.kind);
@@ -338,6 +342,7 @@ function Shell() {
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if(settingsBackActive.current){replyToWeb({type:'settings-back'});return true;}
       if (canGoBack.current) {
         webRef.current?.goBack();
         return true;
@@ -345,7 +350,7 @@ function Shell() {
       return false;
     });
     return () => sub.remove();
-  }, []);
+  }, [replyToWeb]);
 
   const onNavChange = useCallback((nav: WebViewNavigation) => {
     canGoBack.current = nav.canGoBack;

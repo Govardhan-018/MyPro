@@ -478,7 +478,7 @@
 }
 .pocket-ticket-wrap.flying .pocket-ticket-card {
   animation: pocket-fly 0.27s ease-in both;
-  box-shadow: 0 0 22px -10px var(--p-get);
+  box-shadow: none;
 }
 .pocket-ticket-footer {
   text-align: center;
@@ -517,7 +517,7 @@
   color: var(--p-get);
   animation: pocket-celebrate 1.15s both;
   pointer-events: none;
-  box-shadow: 0 0 24px -12px var(--p-get);
+  box-shadow: none;
 }
 .pocket-notice {
   max-width: calc(100vw - 24px);

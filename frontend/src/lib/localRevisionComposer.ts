@@ -38,6 +38,12 @@ export function collectRevisionEntries(entries:KnowledgeEntry[],item:LibraryItem
   return [...result.values()];
 }
 
+/** Include only useful page context, never the complete read range. */
+export function revisionPageNumbers(entries:KnowledgeEntry[],item:LibraryItem){
+  const pages=entries.filter(e=>e.sourceId===item.id).map(e=>Math.floor(e.page)).filter(p=>Number.isFinite(p)&&p>0);
+  if(item.currentPage&&item.currentPage>0)pages.push(Math.floor(item.currentPage));
+  return [...new Set(pages)].sort((a,b)=>a-b);
+}
 /** Limit material to one exact library ID. Never merge similarly titled books. */
 export function revisionUnits(entries:KnowledgeEntry[],item:LibraryItem,doc:PdfTextDoc|null,includePages:boolean):{units:RevisionUnit[];position:number;coverage:'marks'|'pages'}{
   if(!item.id)throw new Error('Sync this source once before making a revision.');
@@ -53,11 +59,9 @@ export function revisionUnits(entries:KnowledgeEntry[],item:LibraryItem,doc:PdfT
     if(body)units.push({key:'mark:'+entry.id,text:[entry.kind+(podcast?' at '+entry.page+'s':' · Page '+entry.page),entry.heading,body].filter(Boolean).join('\n')});
   }
   if(includePages&&!podcast){
-    if(!doc||doc.scanned||doc.forceOcr)throw new Error('Complete the local book text download/OCR first, or choose saved marks only.');
-    if(position>doc.pageCount)throw new Error('The stored reading position exceeds the downloaded book. Refresh the book or choose saved marks only.');
-    for(let page=1;page<=position;page++){
-      const p=doc.pages[String(page)];
-      if(!p||p.reviewRequired)throw new Error('Page '+page+' is missing or requires OCR review. Download/review it first, or choose saved marks only.');
+    for(const page of revisionPageNumbers(marks,item)){
+      const p=doc?.pages[String(page)];
+      if(!p||p.reviewRequired||doc?.forceOcr)continue;
       const text=[p.heading,...(p.blocks?.length?p.blocks.map(b=>b.text):p.paragraphs)].filter(Boolean).join('\n').trim();
       if(text)units.push({key:'page:'+page,text:'Book text · Page '+page+'\n'+text});
     }
@@ -76,6 +80,7 @@ export async function makeRevisionParts(units:RevisionUnit[],sourceLabel='',maxC
   const parts:RevisionPart[]=[];
   for(const unit of units){
     let text=unit.text.trim(),index=0;
+    if(maxChars<128)throw new Error('Selected model has insufficient context for revision generation.');
     // Repeat the page/mark label for subsequent fragments, preserving citations.
     const firstLine=text.split('\n',1)[0].slice(0,100);
     while(text.length){
@@ -134,20 +139,47 @@ export function localRevisionWordCap(position:number,sourceType:'book'|'podcast'
 export function localRevisionWordCount(text:string){
   return text.match(/[\p{L}\p{N}]+(?:[’'][\p{L}\p{N}]+)*/gu)?.length??0;
 }
-/** A structural check only: it cannot prove the model stayed factual. Reject
- * incomplete or over-budget drafts rather than sync a truncated generation. */
-export function validatedRevisionText(raw:string,allowance=130){
+/** Use complete sentences only; over-budget text is trimmed, not discarded. */
+export function trimRevisionText(raw:string,allowance:number,maxLength=1500){
   const text=raw.trim();
-  if(text.length<12||text.length>1500||localRevisionWordCount(text)>allowance||!/[.!?。！？](?:["'”’)]*)$/.test(text))
-    throw new Error('The local model returned an incomplete or over-budget passage. Your previous revision is safe; try again.');
-  return text;
+  const ends=[...text.matchAll(/[.!?。！？]+(?:["'”’)]*)(?=\s|$)/gu)];
+  for(const end of ends.reverse()){
+    const candidate=text.slice(0,end.index!+end[0].length);
+    if(candidate.length<=maxLength&&localRevisionWordCount(candidate)<=allowance&&localRevisionWordCount(candidate)>0)return candidate;
+  }
+  return '';
 }
+export function revisionCheck(raw:string,allowance:number){
+  const text=raw.trim();
+  if(text.length<12)return 'too-short';
+  if(!/[.!?。！？](?:["'”’)]*)$/.test(text))return 'unfinished-sentence';
+  if(text.length>1500||localRevisionWordCount(text)>allowance)return 'over-budget';
+  return 'ok';
+}
+export function validatedRevisionText(raw:string,allowance=130){
+  const issue=revisionCheck(raw,allowance);
+  if(issue==='ok')return raw.trim();
+  if(issue==='over-budget'){const trimmed=trimRevisionText(raw,allowance);if(trimmed)return trimmed;}
+  throw new Error('The local model returned an incomplete or over-budget passage ('+issue+'). Your previous revision is safe; try again.');
+}
+/** Runtime context configured by the installed native model, not its advertised training window.
+ * Token counts are conservative estimates (native tokenizer statistics are not exposed by this bridge). */
+export function revisionBudget(contextTokens:number,maxInputChars:number,metadataChars:number){
+  const promptReserve=384,outputReserve=256,templateReserve=64;
+  return {contextTokens,promptReserve,outputReserve,maxChars:Math.min(maxInputChars,(contextTokens-promptReserve-outputReserve-templateReserve)*3)-metadataChars-2};
+}
+export function splitRevisionInput(input:string){
+  const midpoint=Math.floor(input.length/2);
+  const before=input.lastIndexOf(' ',midpoint),after=input.indexOf(' ',midpoint);
+  const cut=before>midpoint*.65?before:after>0&&after<input.length*.8?after:midpoint;
+  return [input.slice(0,cut).trim(),input.slice(cut).trim()];
+}
+
 /** Bounded final synthesis takes only the existing section summaries, not the
  * entire PDF again. Allocate an explicit word budget to each batch. */
 export function synthesisBatches(texts:string[],cap:number,maxChars=CHARS){
   const batches:string[]=[];let batch='';
-  for(const text of texts){
-    if(text.length>maxChars)throw new Error('A model section exceeded the synthesis input limit.');
+  for(const text of texts.flatMap(original=>{const chunks:string[]=[];let rest=original;while(rest.length>maxChars){const space=rest.lastIndexOf(' ',maxChars);const end=space>0?space:maxChars;chunks.push(rest.slice(0,end).trim());rest=rest.slice(end).trim();}if(rest)chunks.push(rest);return chunks;})){
     if(batch&&batch.length+text.length+2>maxChars){batches.push(batch);batch='';}
     batch+=(batch?'\n\n':'')+text;
   }

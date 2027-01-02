@@ -1627,7 +1627,7 @@
 
 .color-mode .timeline-fill {
   background: var(--accent);
-  box-shadow: 0 0 14px rgba(113, 183, 245, 0.4);
+  box-shadow: none;
 }
 
 .timeline-labels {

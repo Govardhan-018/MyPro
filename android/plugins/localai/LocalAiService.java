@@ -10,7 +10,7 @@ import java.security.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.lang.reflect.*;
 import org.json.*;
 
@@ -36,10 +36,11 @@ public final class LocalAiService extends Service {
   // retained between sections. Release on background, error or short idle.
   private Object warmEngine;
   private String warmRevision;
+  private boolean warmBenchmark;
   private volatile String backend="";
   private volatile String failedModel="";
   private void closeWarm(){
-    Object e=warmEngine;warmEngine=null;warmRevision=null;backend="";
+    Object e=warmEngine;warmEngine=null;warmRevision=null;warmBenchmark=false;backend="";
     if(e!=null)try{((AutoCloseable)e).close();}catch(Exception ignored){}
   }
   private void releaseWarm(){if(!worker.isShutdown())worker.execute(this::closeWarm);}
@@ -239,7 +240,8 @@ public final class LocalAiService extends Service {
     return guard+"Give one practical, kind coaching step based only on the supplied habit statistics. Streak counts use the stated cycle unit; consistency is percentage of scheduled windows completed, not all calendar days. Null means unavailable. If the target is met, acknowledge it without assigning extra work; if due and unmet, suggest one manageable next action. Do not guess why anything was missed, prescribe health actions or shame the user. At most 65 words.";
   }
   private JSONObject infer(Job j,Model m,String task,String input,int wordLimit,String readerAction)throws Exception{
-    if(warmEngine!=null&&!m.rev.equals(warmRevision))closeWarm();
+    boolean revisionTask=isRevisionTask(task);
+    if(warmEngine!=null&&(!m.rev.equals(warmRevision)||warmBenchmark!=revisionTask))closeWarm();
     ActivityManager.MemoryInfo mem=memory();
     if(Build.VERSION.SDK_INT>=29&&((PowerManager)getSystemService(POWER_SERVICE)).getCurrentThermalStatus()>=PowerManager.THERMAL_STATUS_SEVERE)throw new IOException("Device is too warm for local AI. Try again after cooling.");
     if(mem.lowMemory||mem.availMem<(warmEngine!=null&&m.rev.equals(warmRevision)?RESERVE:m.bytes+RESERVE))throw new IOException("Not enough free RAM. Close other apps or choose a smaller model.");
@@ -254,8 +256,19 @@ public final class LocalAiService extends Service {
           try{
             Object selectedBackend=candidate.equals("GPU")?cls("Backend$GPU").getConstructor().newInstance():cls("Backend$CPU").getConstructor(Integer.class,Integer.class).newInstance(Integer.valueOf(4),null);
             Object config=cls("EngineConfig").getConstructor(String.class,cls("Backend"),cls("Backend"),cls("Backend"),Integer.class,Integer.class,String.class).newInstance(file(m).getAbsolutePath(),selectedBackend,null,null,m.contextTokens,null,":nocache");
-            engine=cls("Engine").getConstructor(cls("EngineConfig")).newInstance(config);
-            cls("Engine").getMethod("initialize").invoke(engine);
+            // Benchmark counters are available on supported LiteRT builds. The flag
+            // is read when creating the engine; keep it scoped to revision jobs.
+            Object flags=null;Method setter=null;Boolean previousFlag=null;
+            if(revisionTask)try{
+              Class<?> flagClass=cls("ExperimentalFlags");flags=flagClass.getField("INSTANCE").get(null);
+              setter=flagClass.getMethod("setEnableBenchmark",boolean.class);
+              previousFlag=(Boolean)flagClass.getMethod("getEnableBenchmark").invoke(flags);
+              setter.invoke(flags,true);
+            }catch(Exception ignored){}
+            try{
+              engine=cls("Engine").getConstructor(cls("EngineConfig")).newInstance(config);
+              cls("Engine").getMethod("initialize").invoke(engine);
+            }finally{if(setter!=null&&previousFlag!=null)try{setter.invoke(flags,previousFlag);}catch(Exception ignored){}}
             backend=candidate;android.util.Log.i("MyProLocalAi","Backend initialized: "+candidate);break;
           }catch(Exception e){
             android.util.Log.w("MyProLocalAi","Backend initialization failed: "+candidate,e);
@@ -274,14 +287,15 @@ public final class LocalAiService extends Service {
       Object cc=cls("ConversationConfig").getConstructor(cls("Contents"),List.class,List.class,cls("SamplerConfig"),boolean.class,List.class,Map.class,cls("LoraConfig"),boolean.class,Integer.class,cls("ThinkingConfig"),boolean.class)
         .newInstance(instructions,Collections.emptyList(),Collections.emptyList(),sampler,false,null,Collections.emptyMap(),null,false,256,thinking,false);
       conversation=cls("Engine").getMethod("createConversation",cls("ConversationConfig")).invoke(engine,cc);
-      final CountDownLatch done=new CountDownLatch(1);final StringBuffer output=new StringBuffer();final AtomicBoolean failed=new AtomicBoolean(),capped=new AtomicBoolean();final AtomicInteger chunks=new AtomicInteger();
+      final CountDownLatch done=new CountDownLatch(1);final StringBuffer output=new StringBuffer();final AtomicBoolean failed=new AtomicBoolean(),capped=new AtomicBoolean();final AtomicReference<String> finishReason=new AtomicReference<>();
       Class<?> callback=cls("MessageCallback");Object cb=java.lang.reflect.Proxy.newProxyInstance(callback.getClassLoader(),new Class<?>[]{callback},(p,method,args)->{
         switch(method.getName()){
           case "onMessage":
             if(!j.canceled&&!capped.get()){
+              try{Object reason=args[0].getClass().getMethod("getFinishReason").invoke(args[0]);if(reason!=null)finishReason.set(reason.toString());}catch(Exception ignored){}
               String chunk=args[0].toString();int left=1500-output.length();
               if(chunk.length()>left){chunk=chunk.substring(0,Math.max(0,left));capped.set(true);}
-              output.append(chunk);event(j,"chunk",new JSONObject().put("text",chunk),false);if(chunks.incrementAndGet()>=256)capped.set(true);
+              output.append(chunk);event(j,"chunk",new JSONObject().put("text",chunk),false);
             }break;
           case "onDone":done.countDown();break;
           case "onError":failed.set(true);done.countDown();break;
@@ -295,13 +309,23 @@ public final class LocalAiService extends Service {
         if(SystemClock.elapsedRealtime()-start>105000){android.os.Process.killProcess(android.os.Process.myPid());throw new IOException("Local model timed out.");}
       }
       if(j.canceled)throw new IOException("Canceled.");
-      if(stopped||failed.get()||capped.get()||output.length()==0)throw new IOException("No usable local response. Try again.");
+      String stopReason=capped.get()?"character-cap":failed.get()?"runtime-error":stopped?"timeout":finishReason.get()!=null?finishReason.get():"runtime-done (reason unavailable)";
+      int inputTokens=(systemPrompt(task,wordLimit,readerAction).length()+input.length()+2)/3;
+      int outputTokens=(output.length()+2)/3;boolean estimated=true;
+      if(revisionTask)try{
+        Object stats=cls("Conversation").getMethod("getBenchmarkInfo").invoke(conversation);
+        int prefill=((Number)stats.getClass().getMethod("getLastPrefillTokenCount").invoke(stats)).intValue();
+        int decode=((Number)stats.getClass().getMethod("getLastDecodeTokenCount").invoke(stats)).intValue();
+        if(prefill>0&&decode>0){inputTokens=prefill;outputTokens=decode;estimated=false;}
+      }catch(Exception ignored){}
+      if(revisionTask)android.util.Log.i("MyProLocalAi","revision tokens estimated="+estimated+" input="+inputTokens+" output="+outputTokens+" context="+m.contextTokens+" stop="+stopReason);
+      if((failed.get()&&!capped.get())||(!capped.get()&&stopped)||output.length()==0||(!revisionTask&&capped.get()))throw new IOException("No usable local response. Try again. ("+stopReason+")");
       keep=!j.canceled;
-      return new JSONObject().put("text",output.toString()).put("model",m.name).put("version",m.rev).put("backend",backend);
+      return new JSONObject().put("text",output.toString()).put("model",m.name).put("version",m.rev).put("backend",backend).put("inputTokens",inputTokens).put("outputTokens",outputTokens).put("contextTokens",m.contextTokens).put("stopReason",stopReason).put("tokenCountsEstimated",estimated);
     }finally{
       if(conversation!=null)try{((AutoCloseable)conversation).close();}catch(Exception ignored){keep=false;}
       if(engine!=null){
-        if(keep&&!j.canceled){warmEngine=engine;warmRevision=m.rev;}
+        if(keep&&!j.canceled){warmEngine=engine;warmRevision=m.rev;warmBenchmark=revisionTask;}
         else {backend="";try{((AutoCloseable)engine).close();}catch(Exception ignored){}}
       }
     }

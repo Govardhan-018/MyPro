@@ -9,7 +9,7 @@
 .dark-app .bottom-nav .mobile-nav-tabs button.active:not(.assistant-tab),.color-mode.dark-app .bottom-nav .mobile-nav-tabs button.active:not(.assistant-tab){background:transparent;box-shadow:none}
 .dark-app .bottom-nav .mobile-nav-tabs button.active:not(.assistant-tab)::before{display:none}
 .dark-app .bottom-nav .mobile-nav-tabs .assistant-tab>span,.color-mode.dark-app .bottom-nav .mobile-nav-tabs .assistant-tab>span{background:var(--accent);color:#101010;box-shadow:none}
-.color-mode .brand img,.brand-color-active .brand-logo-color{filter:drop-shadow(0 0 9px color-mix(in srgb,var(--accent) 28%,transparent))}
+.color-mode .brand img,.brand-color-active .brand-logo-color{filter:none}
 .rolling-cubes-color,.rolling-cubes-mono,.color-mode .rolling-cubes-color,.color-mode .rolling-cubes-mono{filter:none}
 .podcast-backdrop:not(.collapsed){background:rgba(0,0,0,.72);backdrop-filter:none}
 .mypro-podcast-modal,.mypro-podcast-modal.color-mode{background:#171717!important;box-shadow:none;backdrop-filter:none}
@@ -104,12 +104,12 @@ button:focus-visible,[role=button]:focus-visible{outline:2px solid var(--accent)
 .mypro-podcast-modal .master-play-btn[aria-label="Pause"],
 .mypro-podcast-modal .mini-play[aria-label="Pause"],
 .mypro-podcast-modal .artwork-container.playing {
-  box-shadow: 0 0 20px color-mix(in srgb,var(--accent) 23%,transparent);
+  box-shadow: none;
 }
 .habit-done-note.positive .habit-done-note-mark,.sched-success-check { position: relative; flex: none; }
 .habit-done-note.positive .habit-done-note-mark::after,.sched-success-check::after {
   content:""; position:absolute; inset:0; border-radius:inherit;
-  box-shadow:0 0 15px 3px color-mix(in srgb,var(--accent) 32%,transparent);
+  box-shadow:none;
   pointer-events:none; opacity:0; animation:reward-glow 700ms ease-out;
 }
 .sched-success-check { display:grid;place-items:center;border-radius:50%; }

@@ -138,6 +138,7 @@ import { outbox } from "./lib/outbox";
 import { setOfflineOwner } from "./lib/offlineStore";
 import { overlayKnowledgeAnnotations,overlayReaderBookmarks } from "./lib/readerCache";
 import { useOfflineBooks } from "./lib/offlineBooks";
+import { useSettingsNavigation } from './lib/useSettingsNavigation';
 import {OfflineIndicator,PendingDot} from "./components/ui/OfflineIndicator";
 import {offlineOwner} from "./lib/offlineStore";
 import {
@@ -2653,38 +2654,16 @@ function SettingsView({
   /** Shared with App, which needs it for Color Mode — one GET /me, not two. */
   profile: ProfileState;
 }) {
-  const [showStorage, setShowStorage] = useState(false);
-  const [showAi,setShowAi]=useState(()=>{try{const v=sessionStorage.getItem("mypro.open-ai");sessionStorage.removeItem("mypro.open-ai");return v==="1";}catch{return false;}});
-  const settingsTransition = useRef<Animation|null>(null);
-  useLayoutEffect(()=>{
-    document.querySelector(".view-scroll")?.scrollTo({top:0});
-    return()=>{settingsTransition.current?.cancel();settingsTransition.current=null;};
-  },[showStorage,showAi]);
-  const openSettingsPage=(next:"settings"|"ai"|"storage")=>{
-    if(settingsTransition.current)return;
-    const open=()=>{setShowAi(next==="ai");setShowStorage(next==="storage");};
-    const current=document.querySelector(".motion-settings");
-    if(!current||window.matchMedia("(prefers-reduced-motion: reduce)").matches){open();return;}
-    const animation=current.animate([{opacity:1,transform:"translateY(0)"},{opacity:0,transform:"translateY(8px)"}],{duration:150,easing:"cubic-bezier(.22,1,.36,1)",fill:"forwards"});
-    settingsTransition.current=animation;
-    void animation.finished.then(()=>{settingsTransition.current=null;animation.cancel();open();}).catch(()=>{settingsTransition.current=null;});
-  };
-
-  const [librarySearch, setLibrarySearch] = usePreference("librarySearch");
-  // Coming back from Google's consent screen lands here with Mail open, so the
-  // result is shown where the user started.
-  const [open, setOpen] = useState<SettingsSectionId | null>(() => {
-    if (isGmailReturn()) return "mail";
-    // The notification panel's "All notification history" opens this section.
-    try {
-      const wanted = sessionStorage.getItem(SETTINGS_OPEN_KEY);
-      sessionStorage.removeItem(SETTINGS_OPEN_KEY);
-      if (wanted === "notifications") return "notifications";
-    } catch {
-      /* storage blocked */
-    }
+  const settingsNav=useSettingsNavigation(()=>{
+    try{const ai=sessionStorage.getItem("mypro.open-ai");sessionStorage.removeItem("mypro.open-ai");if(ai==="1")return "ai";}catch{}
+    if(isGmailReturn())return "mail";
+    try{const wanted=sessionStorage.getItem(SETTINGS_OPEN_KEY);sessionStorage.removeItem(SETTINGS_OPEN_KEY);if(wanted==="notifications")return "notifications";}catch{}
     return null;
   });
+  const showAi=settingsNav.page==="ai",showStorage=settingsNav.page==="storage";
+  const open=showAi||showStorage?null:settingsNav.page as SettingsSectionId|null;
+  const openSettingsPage=(next:"settings"|"ai"|"storage")=>next==="settings"?settingsNav.close():settingsNav.open(next);
+  const [librarySearch, setLibrarySearch] = usePreference("librarySearch");
   const [confirmDisconnect, setConfirmDisconnect] = useState<string | null>(null);
   // Web push is disabled inside the native shell: the shell already runs its
   // own `registerForPush()` and `armUpcoming()`, so leaving this on would make
@@ -2774,7 +2753,7 @@ function SettingsView({
   const profileDirty =
     name.trim() !== profile.profile.display_name.trim() || (timezone || deviceZone) !== profile.profile.timezone;
   const readCount = notifications.items.filter((item) => Boolean(item.read_at)).length;
-  const toggle = (section: SettingsSectionId) => setOpen((current) => (current === section ? null : section));
+  const toggle = (section: SettingsSectionId) => open===section?settingsNav.close():settingsNav.open(section);
 
   return (
     <div className="page-content foundation-view settings-view motion-settings" onClickCapture={tapFeedback}>
@@ -3968,6 +3947,9 @@ function AppShell({
     displayedRef.current === "assistant" ? assistantRef.current : pageRef.current;
 
   const navigate = useCallback((next: View, options?: { keepFocus?: boolean }) => {
+    // The Settings subpage owns its own history entry; tapping the Settings
+    // tab again must not erase the browser/Android Back target.
+    if(next==="settings"&&displayedRef.current==="settings"&&window.location.hash.startsWith("#settings?panel="))return;
     setView(next);
     // Keep the address bar in step so a refresh returns here. `replaceState`
     // rather than a hash assignment: this records where you are, it does not

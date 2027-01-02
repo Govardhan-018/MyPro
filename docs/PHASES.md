@@ -1336,3 +1336,5 @@ APK and migration execution remain pending; implementation candidate only.
 - Expanded Android model catalog and verification: [LOCAL_AI_CATALOG_2027_01_02.md](LOCAL_AI_CATALOG_2027_01_02.md).
 
 - Settings, local AI, storage and Reader motion redesign: [review and verification](UI_MOTION_REDESIGN_2027_01_02.md).
+
+- Offline revision reliability, contextual marks-first generation, Settings Back and glow/indicator follow-up: [implementation and physical acceptance gates](OFFLINE_REVISION_RELIABILITY_2027_01_02.md).

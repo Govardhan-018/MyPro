@@ -86,7 +86,7 @@
 .mypro-podcast-modal .player-stage {width:100%;gap:10px;margin:0 0 8px;}
 .mypro-podcast-modal .vinyl-artwork-display {width:100%;display:flex;justify-content:center;}
 .mypro-podcast-modal .artwork-container {width:100%;height:auto;max-width:540px;aspect-ratio:16/9;border-radius:17px;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.28);animation:none;isolation:isolate;}
-.mypro-podcast-modal .artwork-container.playing {animation:none;box-shadow:0 12px 34px color-mix(in srgb,var(--accent,#999) 17%,transparent);}
+.mypro-podcast-modal .artwork-container.playing {animation:none;box-shadow:none;}
 .mypro-podcast-modal .artwork-img {display:block;width:100%;height:100%;object-fit:cover;object-position:center;aspect-ratio:16/9;border-radius:0;}
 .mypro-podcast-modal .artwork-placeholder {width:100%;height:100%;display:grid;place-items:center;background:#1d1d1d;}
 .mypro-podcast-modal .player-meta-info {width:100%;text-align:left;}
@@ -230,7 +230,7 @@
 .mypro-podcast-modal.adaptive-aura .player-stage::before {
   content: ""; position: absolute; inset: -16px -22px auto;
   height: 230px; z-index: -1; pointer-events: none;
-  background: radial-gradient(ellipse at 50% 30%,var(--podcast-aura),transparent 74%);
+  background: none;
 }
 .mypro-podcast-modal.adaptive-aura .vinyl-artwork-display { margin: 0; }
 .mypro-podcast-modal.adaptive-aura .artwork-container,
@@ -244,7 +244,7 @@
 }
 .mypro-podcast-modal.adaptive-aura .artwork-container.playing {
   transform: none; border: 0;
-  box-shadow: 0 8px 25px #0004, 0 0 24px var(--podcast-aura);
+  box-shadow: none;
 }
 .mypro-podcast-modal.adaptive-aura .artwork-img { width: 100%; height: 100%; object-fit: cover; }
 .mypro-podcast-modal.adaptive-aura .artwork-placeholder {
@@ -299,7 +299,7 @@
   box-shadow: 0 5px 18px #0003; transition: transform 150ms var(--motion-ease);
 }
 .mypro-podcast-modal.adaptive-aura .master-play-btn[aria-label="Pause"] {
-  box-shadow: 0 5px 18px #0003,0 0 18px var(--podcast-aura);
+  box-shadow: none;
 }
 .mypro-podcast-modal.adaptive-aura .master-play-btn:active:not(:disabled) { transform: scale(.95); }
 .mypro-podcast-modal.adaptive-aura .player-options-row {

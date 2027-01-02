@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import { ApiError, matchesLocalRevision, type LocalRevisionInput } from '@mypro/shared';
 import { drain, type OutboxOp } from './outbox';
-import { LOCAL_REVISION_FORMAT, validatedRevisionText, collectRevisionEntries, makeRevisionParts, planLocalRevision, revisionFingerprint, revisionUnits, localRevisionWordCap, localRevisionWordCount, synthesisBatches } from './localRevisionComposer';
+import { LOCAL_REVISION_FORMAT, validatedRevisionText, collectRevisionEntries, makeRevisionParts, planLocalRevision, revisionFingerprint, revisionUnits, localRevisionWordCap, localRevisionWordCount, synthesisBatches, revisionPageNumbers, revisionBudget, revisionCheck, splitRevisionInput, trimRevisionText } from './localRevisionComposer';
 import type { LibraryItem } from '../types/library';
 import type { KnowledgeEntry } from './useKnowledge';
 
@@ -38,9 +38,10 @@ describe('local revision incremental planning',()=>{
   expect(a.hash).not.toEqual(b.hash);
   expect(planLocalRevision([part('p1','one')],{...old,format_version:1},'rev1')[0].reused).toBeUndefined();
  });
- it('rejects truncated and over-budget generation',()=>{
+ it('rejects truncated generation and trims over-budget responses at sentence ends',()=>{
   expect(validatedRevisionText('A complete sentence.')).toBe('A complete sentence.');
   expect(()=>validatedRevisionText('An unfinished sentence')).toThrow('incomplete');
+  expect(validatedRevisionText('A complete sentence. '+ 'word '.repeat(20)+'done.',15)).toBe('A complete sentence.');
   expect(()=>validatedRevisionText('word '.repeat(20)+'done.',15)).toThrow('over-budget');
  });
  it('splits long material without truncating it and fingerprints changes',async()=>{
@@ -56,7 +57,7 @@ describe('local revision incremental planning',()=>{
   expect(material.units.map(u=>u.text).join(' ')).toContain('Original sentence');
   expect(material.units.map(u=>u.text).join(' ')).toContain('New highlight');
   expect(material.units).toHaveLength(2);
-  expect(()=>revisionUnits(marks,item,null,true)).toThrow('download/OCR');
+  expect(revisionUnits(marks,item,null,true).units).toHaveLength(2);
  });
 });
 describe('local revision word allowance',()=>{
@@ -90,5 +91,25 @@ describe('offline revision sync',()=>{
   expect(matchesLocalRevision({...record,content:'wrong'},'book',old)).toBe(false);
   expect(matchesLocalRevision(record,'other',old)).toBe(false);
   expect(matchesLocalRevision({...record,sections:[{...old.sections[0],parts:[{key:'p1',hash:'wrong'}]},old.sections[1]]},'book',old)).toBe(false);
+ });
+});
+
+describe('targeted revision material and model limits',()=>{
+ it('includes only marked pages and the current page, ignoring missing or OCR-reviewed text',()=>{
+  const distant={...entry,page:98}; const book={...item,currentPage:100};
+  const doc={version:1 as const,pageCount:100,extractedAt:'now',toc:[],pages:{'1':{page:1,paragraphs:['Unmarked old text.']},'98':{page:98,paragraphs:['Bad OCR.'],reviewRequired:true},'100':{page:100,paragraphs:['Current page context.']}}};
+  expect(revisionPageNumbers([distant],book)).toEqual([98,100]);
+  const result=revisionUnits([distant],book,doc,true);
+  expect(result.units.map(u=>u.key)).toEqual(['mark:an-a','page:100']);
+  expect(revisionUnits([distant],book,doc,false).units.map(u=>u.key)).toEqual(['mark:an-a']);
+  expect(()=>revisionUnits([],book,null,true)).toThrow('No readable material');
+ });
+ it('reserves context and detects unfinished vs over-budget passages',()=>{
+  const small=revisionBudget(1280,2400,150),large=revisionBudget(2048,2400,150);
+  expect(small.maxChars).toBeLessThan(large.maxChars);
+  expect(Math.ceil((small.maxChars+150)/3)+384+256+64).toBeLessThanOrEqual(1280);
+  expect(revisionCheck('An unfinished passage',130)).toBe('unfinished-sentence');
+  expect(trimRevisionText('A complete sentence. An unfinished passage',130)).toBe('A complete sentence.');
+  expect(splitRevisionInput('one two three four five six').join(' ')).toBe('one two three four five six');
  });
 });

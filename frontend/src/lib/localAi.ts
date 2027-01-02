@@ -5,7 +5,7 @@ export type ModelState = "not downloaded"|"downloading"|"paused"|"verifying"|"re
 export type ReaderAction = "explain"|"simpler"|"example"|"summarize"|"define"|"quiz"|"ask";
 export interface LocalModel { id: string; name: string; version: string; bytes: number; license?: string; installed: boolean; supported: boolean; received?: number; state?: ModelState; resumeRequested?:boolean; description?:string; recommendedRamGB?:number; minimumRamGiB?:number; contextTokens?:number; maxInputChars?:number; experimental?:boolean; storedBytes?:number; hasFiles?:boolean }
 export interface LocalAiStatus { models: LocalModel[]; selected: string; freeBytes: number; busy: boolean; backend?: string; totalBytes?: number; modelStorageBytes?: number; canDownload?:boolean; deviceRamBytes?:number; availableRamBytes?:number }
-export interface LocalAiResult { text: string; model: string; version: string; backend?: string }
+export interface LocalAiResult { text: string; model: string; version: string; backend?: string; inputTokens?:number; outputTokens?:number; contextTokens?:number; stopReason?:string; tokenCountsEstimated?:boolean }
 type Action = 'status' | 'download' | 'select' | 'remove' | 'infer' | 'cancel' | 'pause';
 type Params = { model?: string; task?: 'reader' | 'habit' | 'revision' | 'revision-synthesis'; input?: string; target?: string; wordLimit?: number; readerAction?: ReaderAction };
 let counter = 0;

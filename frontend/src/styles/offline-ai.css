@@ -189,3 +189,34 @@
 .motion-settings .settings-collapse {transition:none;}
 .motion-settings .settings-collapse.is-open .settings-panel {animation:settings-reveal 200ms var(--settings-ease);}
 @media(prefers-reduced-motion:reduce){.motion-settings > .page-heading,.motion-settings .settings-collapse.is-open .settings-panel{animation:none!important;}}
+
+/* Flat controls across the app; keep the central assistant's soft halo.
+   Focus outlines and semantic health/error/selection colors are retained. */
+.dark-app button:not(.assistant-tab),.dark-app [role="button"]:not(.assistant-tab),
+.dark-app button:not(.assistant-tab)::before,.dark-app button:not(.assistant-tab)::after {
+  box-shadow:none!important;
+}
+.dark-app button:not(.assistant-tab) svg {filter:none!important;}
+.dark-app .revision-regenerate,.dark-app .revision-regenerate:hover:not(:disabled) {
+  border:1px solid var(--line);background:var(--surface-2,#171717);
+}
+.revision-screen .revision-meta {flex-wrap:wrap;}
+.revision-screen .revision-history-refresh {margin-top:14px;}
+.revision-screen .data-banner-error .revision-regenerate {margin:8px 0 0 8px;}
+.offline-indicator {opacity:0;visibility:hidden;pointer-events:none;transition:opacity 180ms ease,visibility 180ms; }
+.offline-indicator.is-visible {opacity:1;visibility:visible;pointer-events:auto;}
+.offline-cloud-button {display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;background:transparent;color:var(--muted,rgba(255,255,255,.72));box-shadow:none;filter:none;}
+.offline-review-popover {opacity:0;visibility:hidden;pointer-events:none;box-shadow:none;transition:opacity 180ms ease,visibility 180ms;}
+.offline-review-popover.is-open {opacity:1;visibility:visible;pointer-events:auto;}
+.dark-app .hsheet-swatches button.selected,.dark-app .hl-swatch.active {outline:1px solid currentColor;outline-offset:2px;}
+
+/* Neutralize decorative tinted button borders while keeping selection fills,
+   meaningful focus outlines and error/destructive colors. */
+.color-mode .color-mode-button,.color-mode .library-filters button.active,
+.color-mode .add-type-grid button.active,.color-mode .health-documents button,
+.color-mode .health-upload,.color-mode .revision-action-secondary,
+.color-mode .book-opening-retry,.cal-picker-panel button.selected {
+  border-color:var(--line);
+}
+.dark-app .primary-button,.dark-app .secondary-button,.dark-app .color-mode-button,
+.dark-app .revision-action-primary,.dark-app .revision-action-secondary {background-image:none;}
