@@ -28,10 +28,11 @@ export function swipeBlocked(target: EventTarget | null, root: HTMLElement): boo
 export const edgeBlocked = (x: number, viewportWidth: number) => x <= EDGE_PX || x >= viewportWidth - EDGE_PX;
 
 export function modalBlocked(): boolean {
+  // Fading popovers remain mounted but inert when closed; only active dialogs block swipes.
   if (document.body.style.overflow === "hidden") return true;
   return Array.from(document.querySelectorAll(
     '.bottom-nav.expanded, .bottom-nav.dragging, .modal-backdrop:not(.collapsed), [role="dialog"]:not([aria-modal="false"]), dialog[open]',
-  )).some((el) => !el.closest('[hidden], [aria-hidden="true"]'));
+  )).some((el) => !el.closest('[hidden], [aria-hidden="true"], [inert]'));
 }
 
 export function swipeAxis(dx: number, dy: number): "x" | "y" | null {
